@@ -7,9 +7,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>FinOS</string>
+	<string>naives accountant</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Unlock FinOS securely using Face ID or Touch ID.</string>
+	<string>Unlock naives accountant securely using Face ID or Touch ID.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan receipts with your camera for AI expense capture.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

@@ -1,20 +1,89 @@
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
-import 'core/repository/finance_repository.dart';
+
 import 'core/state/fin_os_store.dart';
 import 'core/theme/fin_theme.dart';
+import 'data/naives_repository.dart';
 import 'features/shell/fin_shell.dart';
+import 'presentation/screens/naives_shell.dart';
+import 'presentation/state/naives_store.dart';
+import 'presentation/theme/naives_theme.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  final repo = kIsWeb
-      ? InMemoryFinanceRepository()
-      : SqliteFinanceRepository();
-  final store = FinOsStore(repository: repo);
-  await store.init();
-  runApp(FinOsApp(store: store));
+  runApp(const NaivesAccountantApp());
 }
 
+/// Naives Accountant v3.0 — Production Application Entrypoint.
+class NaivesAccountantApp extends StatefulWidget {
+  const NaivesAccountantApp({
+    super.key,
+    this.storeOverride,
+    this.startWithSplash = true,
+  });
+
+  final NaivesStore? storeOverride;
+  final bool startWithSplash;
+
+  @override
+  State<NaivesAccountantApp> createState() => _NaivesAccountantAppState();
+}
+
+class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
+  late NaivesStore _store;
+  late bool _ownsStore;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.storeOverride != null) {
+      _store = widget.storeOverride!;
+      _ownsStore = false;
+    } else {
+      _store = NaivesStore(repository: NaivesRepository());
+      _ownsStore = true;
+      _store.init(startWithSplash: widget.startWithSplash);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant NaivesAccountantApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.storeOverride != null &&
+        widget.storeOverride != oldWidget.storeOverride) {
+      _store = widget.storeOverride!;
+      _ownsStore = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_ownsStore) {
+      _store.repository.close();
+      _store.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _store,
+      builder: (context, _) {
+        final isSumiDark = !_store.ready || _store.settings.isSumiDark;
+        return MaterialApp(
+          title: 'naives accountant',
+          debugShowCheckedModeBanner: false,
+          theme: NaivesTheme.build(NaivesColors.washiLight),
+          darkTheme: NaivesTheme.build(NaivesColors.sumiDark),
+          themeMode: isSumiDark ? ThemeMode.dark : ThemeMode.light,
+          home: NaivesShell(store: _store),
+        );
+      },
+    );
+  }
+}
+
+/// Legacy v1 FinOS shell retained strictly for non-destructive v1 regression tests.
 class FinOsApp extends StatelessWidget {
   const FinOsApp({super.key, required this.store});
 
@@ -24,17 +93,14 @@ class FinOsApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: store,
-      builder: (context, _) {
-        return MaterialApp(
-          title: 'FinOS',
-          debugShowCheckedModeBanner: false,
-          theme: FinTheme.light(),
-          darkTheme: FinTheme.dark(),
-          themeMode:
-              store.config.darkMode ? ThemeMode.dark : ThemeMode.light,
-          home: FinShell(store: store),
-        );
-      },
+      builder: (context, _) => MaterialApp(
+        title: 'FinOS',
+        debugShowCheckedModeBanner: false,
+        theme: FinTheme.light(),
+        darkTheme: FinTheme.dark(),
+        themeMode: store.config.darkMode ? ThemeMode.dark : ThemeMode.light,
+        home: FinShell(store: store),
+      ),
     );
   }
 }

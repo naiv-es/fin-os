@@ -1,0 +1,1075 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../domain/idr_formatters.dart';
+import '../../domain/models.dart';
+import '../../domain/wib_clock.dart';
+import '../state/naives_store.dart';
+import '../theme/naives_theme.dart';
+import '../widgets/idr_input_formatter.dart';
+import 'quick_record_sheet.dart';
+
+/// 1. Live USD/IDR FX Editor Sheet (preserves historical frozen trade_fx_rate).
+Future<void> showFxRateSheet(
+  BuildContext context, {
+  required NaivesStore store,
+  required ToastCallback onToast,
+}) {
+  final ctrl = TextEditingController(
+    text: IdrFormatters.formatInt(store.settings.usdIdr),
+  );
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) {
+      final c = NaivesColors.of(ctx);
+      return SafeArea(
+        top: false,
+        child: Container(
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            border: Border(top: BorderSide(color: c.borderStrong)),
+          ),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            16,
+            16,
+            18 + MediaQuery.of(ctx).viewInsets.bottom,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Edit Live USD / IDR Rate',
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w800,
+                  color: c.ink,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Updates live valuation & FX P&L. Historical IDR cost basis stays frozen at trade-date FX!',
+                style: TextStyle(fontSize: 11.5, color: c.ink2),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                keyboardType: TextInputType.number,
+                inputFormatters: [IdrThousandsInputFormatter()],
+                decoration: const InputDecoration(labelText: '1 USD in IDR'),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 2,
+                    child: ElevatedButton(
+                      onPressed: () async {
+                        final v = IdrFormatters.readFormattedInt(ctrl.text);
+                        if (v < 5000) {
+                          onToast('Enter a valid IDR rate (>= 5.000)');
+                          return;
+                        }
+                        await store.setUsdIdr(v);
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        onToast(
+                          'Live FX updated: 1 USD = Rp ${IdrFormatters.formatInt(v)} (Historical cost preserved)',
+                        );
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: c.sage,
+                        foregroundColor: const Color(0xFF101412),
+                      ),
+                      child: const Text(
+                        'Update Live FX',
+                        style: TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// 2. Full Account & Credit Card CRUD Sheet (with opening_balance_date + safe delete/archive).
+Future<void> showAccountCrudSheet(
+  BuildContext context, {
+  required NaivesStore store,
+  required ToastCallback onToast,
+  Account? editing,
+}) {
+  final nameCtrl = TextEditingController(text: editing?.name ?? '');
+  final instCtrl = TextEditingController(text: editing?.institution ?? '');
+  final openCtrl = TextEditingController(
+    text: IdrFormatters.formatInt(editing?.openingBalanceIdr ?? 0),
+  );
+  final limCtrl = TextEditingController(
+    text: IdrFormatters.formatInt(editing?.creditLimitIdr ?? 15000000),
+  );
+  final stmtCtrl = TextEditingController(
+    text: (editing?.statementDay ?? 18).toString(),
+  );
+  final dueCtrl = TextEditingController(
+    text: (editing?.dueDay ?? 5).toString(),
+  );
+  var type = editing?.accountType ?? AccountType.bank;
+  var openDate = editing?.openingBalanceDate ?? store.clock.todayIso();
+  var fundAccId = editing?.defaultFundingAccountId ?? 'bca';
+
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final c = NaivesColors.of(ctx);
+        final banks = store.snapshot.accounts
+            .where((a) => !a.isArchived && a.accountType == AccountType.bank)
+            .toList();
+        return SafeArea(
+          top: false,
+          child: Container(
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+              border: Border(top: BorderSide(color: c.borderStrong)),
+            ),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              14,
+              16,
+              18 + MediaQuery.of(ctx).viewInsets.bottom,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    editing != null ? 'Edit Account' : 'Add Account / Card',
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                      color: c.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Account Name',
+                      hintText: 'e.g. SeaBank / OVO / Hyundai',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: instCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Institution',
+                            hintText: 'Bank / App',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<AccountType>(
+                          isExpanded: true,
+                          initialValue: type,
+                          decoration: const InputDecoration(labelText: 'Type'),
+                          items: AccountType.values
+                              .map((t) => DropdownMenuItem(
+                                    value: t,
+                                    child: Text(
+                                      t.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) setState(() => type = v);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 6,
+                        child: TextField(
+                          controller: openCtrl,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [IdrThousandsInputFormatter()],
+                          decoration: const InputDecoration(
+                            labelText: 'Opening Balance (IDR)',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 5,
+                        child: InkWell(
+                          onTap: () async {
+                            final picked = await showDatePicker(
+                              context: ctx,
+                              initialDate:
+                                  DateTime.tryParse(openDate) ??
+                                      store.clock.nowWib(),
+                              firstDate: DateTime(2000),
+                              lastDate: DateTime(2035),
+                            );
+                            if (picked != null) {
+                              setState(() {
+                                openDate = WibClock.formatIsoDate(picked);
+                              });
+                            }
+                          },
+                          child: InputDecorator(
+                            decoration: const InputDecoration(
+                              labelText: 'As-Of Cutoff',
+                            ),
+                            child: Text(
+                              openDate,
+                              style: NaivesTheme.tabular(ctx, fontSize: 12),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (type == AccountType.cc) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 5,
+                          child: TextField(
+                            controller: limCtrl,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [IdrThousandsInputFormatter()],
+                            decoration: const InputDecoration(
+                              labelText: 'Credit Limit',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: stmtCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration:
+                                const InputDecoration(labelText: 'Stmt Day'),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: dueCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration:
+                                const InputDecoration(labelText: 'Due Day'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    if (banks.isNotEmpty)
+                      DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        initialValue: banks.any((b) => b.id == fundAccId)
+                            ? fundAccId
+                            : banks.first.id,
+                        decoration: const InputDecoration(
+                          labelText: 'Default Funding Bank',
+                        ),
+                        items: banks
+                            .map((b) => DropdownMenuItem(
+                                  value: b.id,
+                                  child: Text(
+                                    b.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setState(() => fundAccId = v);
+                        },
+                      ),
+                  ],
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      if (editing != null) ...[
+                        OutlinedButton(
+                          onPressed: () async {
+                            final deleted =
+                                await store.deleteAccountIfUnlinked(editing.id);
+                            if (!ctx.mounted) return;
+                            if (deleted) {
+                              Navigator.of(ctx).pop();
+                              onToast(
+                                'Deleted ${editing.name}',
+                                onUndo: () => store.saveAccount(editing),
+                              );
+                            } else {
+                              await store.archiveAccount(editing.id);
+                              if (!ctx.mounted) return;
+                              Navigator.of(ctx).pop();
+                              onToast(
+                                'Account has linked ledger rows — archived ${editing.name} instead',
+                                onUndo: () => store.archiveAccount(
+                                  editing.id,
+                                  archived: false,
+                                ),
+                              );
+                            }
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: c.vermilion,
+                            side: BorderSide(color: c.vermilion),
+                          ),
+                          child: const Text('Delete / Archive'),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: () async {
+                            final name = nameCtrl.text.trim();
+                            if (name.isEmpty) {
+                              onToast('Account name required');
+                              return;
+                            }
+                            final nowTs = store.clock.nowIsoTimestamp();
+                            final obj = Account(
+                              id: editing?.id ??
+                                  'acc_${DateTime.now().microsecondsSinceEpoch}',
+                              name: name,
+                              institution: instCtrl.text.trim().isEmpty
+                                  ? name
+                                  : instCtrl.text.trim(),
+                              accountType: type,
+                              openingBalanceIdr:
+                                  IdrFormatters.readFormattedInt(openCtrl.text),
+                              openingBalanceDate: openDate,
+                              creditLimitIdr: type == AccountType.cc
+                                  ? IdrFormatters.readFormattedInt(limCtrl.text)
+                                  : null,
+                              statementDay: type == AccountType.cc
+                                  ? (int.tryParse(stmtCtrl.text) ?? 18)
+                                      .clamp(1, 31)
+                                  : null,
+                              dueDay: type == AccountType.cc
+                                  ? (int.tryParse(dueCtrl.text) ?? 5)
+                                      .clamp(1, 31)
+                                  : null,
+                              defaultFundingAccountId:
+                                  type == AccountType.cc ? fundAccId : null,
+                              lastReconciledAt: editing?.lastReconciledAt ??
+                                  store.clock.todayIso(),
+                              sortOrder: editing?.sortOrder ?? 50,
+                              createdAt: editing?.createdAt ?? nowTs,
+                              updatedAt: nowTs,
+                            );
+                            await store.saveAccount(obj);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            onToast(
+                              '${editing != null ? 'Updated' : 'Added'} ${obj.name}',
+                            );
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: c.sage,
+                            foregroundColor: const Color(0xFF101412),
+                          ),
+                          child: Text(
+                            editing != null ? 'Save Changes' : 'Create Account',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+/// 3. Cicilan Plan CRUD Sheet.
+Future<void> showCicilanCrudSheet(
+  BuildContext context, {
+  required NaivesStore store,
+  required ToastCallback onToast,
+  CicilanPlan? editing,
+}) {
+  final ccList = store.snapshot.accounts
+      .where((a) => !a.isArchived && a.accountType == AccountType.cc)
+      .toList();
+  if (ccList.isEmpty) {
+    onToast('Add a Credit Card account first before creating a Cicilan plan.');
+    return Future.value();
+  }
+
+  final titleCtrl = TextEditingController(text: editing?.title ?? '');
+  final principalCtrl = TextEditingController(
+    text: editing != null ? IdrFormatters.formatInt(editing.principalIdr) : '',
+  );
+  final monthsCtrl = TextEditingController(
+    text: (editing?.totalMonths ?? 12).toString(),
+  );
+  var ccId = editing?.ccAccountId ?? ccList.first.id;
+  var catId = editing?.categoryId ?? 'lifestyle';
+
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final c = NaivesColors.of(ctx);
+        final cats = store.snapshot.categories
+            .where((x) => !x.isArchived && x.categoryGroup == CategoryGroup.expense)
+            .toList();
+        return SafeArea(
+          top: false,
+          child: Container(
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+              border: Border(top: BorderSide(color: c.borderStrong)),
+            ),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              14,
+              16,
+              18 + MediaQuery.of(ctx).viewInsets.bottom,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    editing != null ? 'Edit Cicilan Plan' : 'New 0% Cicilan Plan',
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                      color: c.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: titleCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Plan Title',
+                      hintText: 'e.g. Xiaomi 15T 0% Cicilan',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: ccList.any((a) => a.id == ccId)
+                        ? ccId
+                        : ccList.first.id,
+                    decoration: const InputDecoration(labelText: 'Credit Card'),
+                    items: ccList
+                        .map((a) => DropdownMenuItem(
+                              value: a.id,
+                              child: Text(a.name),
+                            ))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setState(() => ccId = v);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 6,
+                        child: TextField(
+                          controller: principalCtrl,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [IdrThousandsInputFormatter()],
+                          decoration: const InputDecoration(
+                            labelText: 'Total Principal (IDR)',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 4,
+                        child: TextField(
+                          controller: monthsCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration:
+                              const InputDecoration(labelText: 'Tenor (Mo)'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: cats.any((x) => x.id == catId)
+                        ? catId
+                        : cats.first.id,
+                    decoration: const InputDecoration(labelText: 'Category'),
+                    items: cats
+                        .map((x) => DropdownMenuItem(
+                              value: x.id,
+                              child: Text('${x.emoticon} ${x.name}'),
+                            ))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setState(() => catId = v);
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      if (editing != null) ...[
+                        OutlinedButton(
+                          onPressed: () async {
+                            await store.deleteCicilan(editing.id);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            onToast(
+                              'Deleted ${editing.title}',
+                              onUndo: () => store.saveCicilan(editing),
+                            );
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: c.vermilion,
+                            side: BorderSide(color: c.vermilion),
+                          ),
+                          child: const Text('Delete'),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: () async {
+                            final title = titleCtrl.text.trim();
+                            final principal = IdrFormatters.readFormattedInt(
+                              principalCtrl.text,
+                            );
+                            final months =
+                                (int.tryParse(monthsCtrl.text) ?? 12)
+                                    .clamp(1, 120);
+                            if (title.isEmpty || principal <= 0) {
+                              onToast('Enter title and valid principal');
+                              return;
+                            }
+                            final monthly = principal ~/ months;
+                            final rem = principal - (monthly * months);
+                            final nowTs = store.clock.nowIsoTimestamp();
+                            final today = store.clock.todayIso();
+                            final plan = CicilanPlan(
+                              id: editing?.id ??
+                                  'ci_${DateTime.now().microsecondsSinceEpoch}',
+                              ccAccountId: ccId,
+                              title: title,
+                              categoryId: catId,
+                              principalIdr: principal,
+                              totalMonths: months,
+                              paidMonths: editing?.paidMonths ?? 0,
+                              monthlyIdr: monthly > 0 ? monthly : principal,
+                              remainderIdr: rem,
+                              startDate: editing?.startDate ?? today,
+                              nextDueDate: editing?.nextDueDate ?? today,
+                              isPaidOff: editing?.isPaidOff ?? false,
+                              createdAt: editing?.createdAt ?? nowTs,
+                              updatedAt: nowTs,
+                            );
+                            await store.saveCicilan(plan);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            onToast(
+                              '${editing != null ? 'Updated' : 'Created'} ${plan.title}',
+                            );
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: c.sage,
+                            foregroundColor: const Color(0xFF101412),
+                          ),
+                          child: Text(
+                            editing != null ? 'Save Plan' : 'Create Cicilan',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+/// 4. Portfolio Holding CRUD + Activity Logger Sheet (with frozen trade_fx_rate).
+Future<void> showHoldingCrudSheet(
+  BuildContext context, {
+  required NaivesStore store,
+  required ToastCallback onToast,
+  PortfolioHolding? editing,
+}) {
+  final symCtrl = TextEditingController(text: editing?.symbol ?? '');
+  final nameCtrl = TextEditingController(text: editing?.name ?? '');
+  final brokerCtrl = TextEditingController(text: editing?.broker ?? 'Stockbit');
+  final qtyCtrl = TextEditingController(
+    text: editing != null ? editing.quantity.toString() : '',
+  );
+  final avgCtrl = TextEditingController(
+    text: editing != null ? editing.avgCostNative.toString() : '',
+  );
+  final pxCtrl = TextEditingController(
+    text: editing != null ? editing.currentPriceNative.toString() : '',
+  );
+  final tfxCtrl = TextEditingController(
+    text: IdrFormatters.formatInt(
+      editing?.tradeFxRate ?? 1,
+    ),
+  );
+  var assetClass = editing?.assetClass ?? PortfolioAssetClass.idxStocks;
+  var currency = editing?.currency ?? Currency.idr;
+
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final c = NaivesColors.of(ctx);
+        return SafeArea(
+          top: false,
+          child: Container(
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+              border: Border(top: BorderSide(color: c.borderStrong)),
+            ),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              14,
+              16,
+              18 + MediaQuery.of(ctx).viewInsets.bottom,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    editing != null ? 'Edit Holding' : 'Add Portfolio Asset',
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                      color: c.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 4,
+                        child: TextField(
+                          controller: symCtrl,
+                          textCapitalization: TextCapitalization.characters,
+                          decoration: const InputDecoration(
+                            labelText: 'Ticker',
+                            hintText: 'BBCA.JK / VOO',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 6,
+                        child: TextField(
+                          controller: nameCtrl,
+                          decoration: const InputDecoration(labelText: 'Name'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 5,
+                        child: DropdownButtonFormField<PortfolioAssetClass>(
+                          isExpanded: true,
+                          initialValue: assetClass,
+                          decoration: const InputDecoration(labelText: 'Class'),
+                          items: PortfolioAssetClass.values
+                              .map((cls) => DropdownMenuItem(
+                                    value: cls,
+                                    child: Text(
+                                      cls.dbValue,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) setState(() => assetClass = v);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        flex: 4,
+                        child: TextField(
+                          controller: brokerCtrl,
+                          decoration:
+                              const InputDecoration(labelText: 'Broker'),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        flex: 3,
+                        child: DropdownButtonFormField<Currency>(
+                          isExpanded: true,
+                          initialValue: currency,
+                          decoration: const InputDecoration(labelText: 'Cur'),
+                          items: Currency.values
+                              .map((cur) => DropdownMenuItem(
+                                    value: cur,
+                                    child: Text(cur.dbValue),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(() {
+                                currency = v;
+                                if (v == Currency.usd &&
+                                    IdrFormatters.readFormattedInt(
+                                            tfxCtrl.text) <=
+                                        1) {
+                                  tfxCtrl.text = IdrFormatters.formatInt(
+                                    store.settings.usdIdr,
+                                  );
+                                } else if (v == Currency.idr) {
+                                  tfxCtrl.text = '1';
+                                }
+                              });
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: qtyCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: const InputDecoration(labelText: 'Qty'),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: TextField(
+                          controller: avgCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration:
+                              const InputDecoration(labelText: 'Avg Cost'),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: TextField(
+                          controller: pxCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration:
+                              const InputDecoration(labelText: 'Live Price'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: tfxCtrl,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [IdrThousandsInputFormatter()],
+                    decoration: const InputDecoration(
+                      labelText:
+                          'Frozen Trade-Date FX (1 for IDR, e.g. 15.800 for USD)',
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      if (editing != null) ...[
+                        OutlinedButton(
+                          onPressed: () async {
+                            await store.deleteHolding(editing.id);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            onToast(
+                              'Removed ${editing.symbol}',
+                              onUndo: () => store.saveHolding(editing),
+                            );
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: c.vermilion,
+                            side: BorderSide(color: c.vermilion),
+                          ),
+                          child: const Text('Delete'),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: () async {
+                            final sym = symCtrl.text.trim().toUpperCase();
+                            final qty = double.tryParse(qtyCtrl.text) ?? 0;
+                            final px = double.tryParse(pxCtrl.text) ?? 0;
+                            final avg = double.tryParse(avgCtrl.text) ?? px;
+                            if (sym.isEmpty || qty <= 0 || px <= 0) {
+                              onToast('Enter valid ticker, qty, and price');
+                              return;
+                            }
+                            final rawTfx =
+                                IdrFormatters.readFormattedInt(tfxCtrl.text);
+                            final tfx = currency == Currency.usd
+                                ? (rawTfx >= 1000
+                                    ? rawTfx
+                                    : store.settings.usdIdr)
+                                : 1;
+                            final obj = PortfolioHolding(
+                              id: editing?.id ??
+                                  'as_${DateTime.now().microsecondsSinceEpoch}',
+                              symbol: sym,
+                              name: nameCtrl.text.trim().isEmpty
+                                  ? sym
+                                  : nameCtrl.text.trim(),
+                              assetClass: assetClass,
+                              broker: brokerCtrl.text.trim().isEmpty
+                                  ? 'Stockbit'
+                                  : brokerCtrl.text.trim(),
+                              currency: currency,
+                              quantity: qty,
+                              avgCostNative: avg > 0 ? avg : px,
+                              currentPriceNative: px,
+                              tradeFxRate: tfx,
+                              updatedAt: store.clock.nowIsoTimestamp(),
+                            );
+                            await store.saveHolding(obj);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            onToast(
+                              '${editing != null ? 'Updated' : 'Added'} $sym',
+                            );
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: c.sage,
+                            foregroundColor: const Color(0xFF101412),
+                          ),
+                          child: Text(
+                            editing != null ? 'Update Holding' : 'Add Holding',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+/// 5. Category & Monthly Budget Manager Sheet.
+Future<void> showCategoriesBudgetsSheet(
+  BuildContext context, {
+  required NaivesStore store,
+  required ToastCallback onToast,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final c = NaivesColors.of(ctx);
+        final cats = store.snapshot.categories
+            .where((x) => !x.isArchived && x.categoryGroup == CategoryGroup.expense)
+            .toList();
+        return SafeArea(
+          top: false,
+          child: Container(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+            ),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+              border: Border(top: BorderSide(color: c.borderStrong)),
+            ),
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Categories & Monthly Caps',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: c.ink,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      icon: Icon(Icons.close_rounded, color: c.ink2),
+                    ),
+                  ],
+                ),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: cats.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                    itemBuilder: (_, i) {
+                      final cat = cats[i];
+                      return ListTile(
+                        dense: true,
+                        tileColor: c.elevated,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(color: c.border),
+                        ),
+                        leading: Text(
+                          cat.emoticon,
+                          style: const TextStyle(fontSize: 18),
+                        ),
+                        title: Text(
+                          cat.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.ink,
+                          ),
+                        ),
+                        subtitle: Text(
+                          cat.monthlyBudgetIdr != null &&
+                                  cat.monthlyBudgetIdr! > 0
+                              ? 'Cap ${IdrFormatters.formatRp(cat.monthlyBudgetIdr!)}'
+                              : 'No cap',
+                          style: NaivesTheme.tabular(
+                            ctx,
+                            fontSize: 11,
+                            color: c.ink2,
+                          ),
+                        ),
+                        trailing: Icon(
+                          Icons.edit_rounded,
+                          size: 16,
+                          color: c.ink2,
+                        ),
+                        onTap: () async {
+                          final capCtrl = TextEditingController(
+                            text: IdrFormatters.formatInt(
+                              cat.monthlyBudgetIdr ?? 0,
+                            ),
+                          );
+                          final updated = await showDialog<int>(
+                            context: ctx,
+                            builder: (dCtx) => AlertDialog(
+                              title: Text('${cat.emoticon} ${cat.name} Cap'),
+                              content: TextField(
+                                controller: capCtrl,
+                                keyboardType: TextInputType.number,
+                                inputFormatters: [IdrThousandsInputFormatter()],
+                                decoration: const InputDecoration(
+                                  labelText: 'Monthly Cap (IDR)',
+                                ),
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.of(dCtx).pop(),
+                                  child: const Text('Cancel'),
+                                ),
+                                ElevatedButton(
+                                  onPressed: () => Navigator.of(dCtx).pop(
+                                    IdrFormatters.readFormattedInt(
+                                      capCtrl.text,
+                                    ),
+                                  ),
+                                  child: const Text('Save'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (updated != null) {
+                            await store.saveCategory(
+                              cat.copyWith(monthlyBudgetIdr: updated),
+                            );
+                            setState(() {});
+                            onToast(
+                              'Updated ${cat.name} cap to ${IdrFormatters.formatRp(updated)}',
+                            );
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}

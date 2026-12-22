@@ -46,7 +46,20 @@ class _NaivesMascotState extends State<NaivesMascot>
       _ctrl = AnimationController(
         vsync: this,
         duration: const Duration(milliseconds: 2400),
-      )..repeat(reverse: true);
+      );
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (_ctrl != null) {
+      if (reduceMotion) {
+        if (_ctrl!.isAnimating) _ctrl!.stop();
+      } else {
+        if (!_ctrl!.isAnimating) _ctrl!.repeat(reverse: true);
+      }
     }
   }
 

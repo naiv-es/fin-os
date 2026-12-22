@@ -46,3 +46,12 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Naives Accountant — Local DBs, encrypted snapshots & private financial statements
+*.db
+*.db-wal
+*.db-shm
+*.naives.enc
+*.pre_v3_backup_*
+upload/
+personal_statements/

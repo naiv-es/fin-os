@@ -1,0 +1,1568 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../data/naives_ocr_service.dart';
+import '../../domain/idr_formatters.dart';
+import '../../domain/models.dart';
+import '../../domain/wib_clock.dart';
+import '../mascot/naives_mascot.dart';
+import '../motion/naives_motion.dart';
+import '../state/naives_store.dart';
+import '../theme/naives_theme.dart';
+import 'crud_sheets.dart';
+import 'quick_record_sheet.dart';
+
+/// Tab 4: Tools, Close & Identity —
+/// [0] Close (Evaluation Scorecard, 5-Step Closing Ritual, MoM Drift, SPT 31 Dec Export)
+/// [1] Import (Auto-Capture Approval Inbox, BYOK Gemini 2.5 Flash OCR, RFC-4180 CSV Importer)
+/// [2] Vault (HyperOS 3.1 Notification & Battery Health, M4 Opt-In Auto-Capture & Household Sync,
+///            Keystore OCR key, Biometric Lock, Categories/Caps, AES-256-GCM Backup/Restore, Theme/Privacy)
+/// [3] Mascot (3D Floating Hero, 6 LINE WebP Stickers / v3 SVGs, Android Adaptive Icon)
+class ToolsTab extends StatefulWidget {
+  const ToolsTab({
+    super.key,
+    required this.store,
+    required this.onToast,
+    required this.onOpenQuickRecord,
+  });
+
+  final NaivesStore store;
+  final ToastCallback onToast;
+  final void Function({TxType presetType}) onOpenQuickRecord;
+
+  @override
+  State<ToolsTab> createState() => _ToolsTabState();
+}
+
+class _ToolsTabState extends State<ToolsTab> {
+  final TextEditingController _csvCtrl = TextEditingController(
+    text:
+        'Date,Description,Amount,Ref\n22/12/2026,"PLANET BAN, Ceger","-Rp 35.000,00",REF276482\n22/12/2026,"Fore Coffee Bintaro","-Rp 29.000,00",REF991122',
+  );
+  String _csvAccId = 'cc_bri';
+
+  @override
+  void dispose() {
+    _csvCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final st = widget.store;
+    final sub = st.toolsSubIndex;
+
+    return NaivesTabStage(
+      key: ValueKey('tools_$sub'),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(15, 13, 15, 100),
+        children: [
+          Text(
+            'Tools, Close & Identity',
+            style: TextStyle(
+              fontSize: 16.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
+              color: c.ink,
+            ),
+          ),
+          const SizedBox(height: 10),
+          NaivesSegmentBar(
+            labels: const ['Close', 'Import', 'Vault', 'Mascot'],
+            selectedIndex: sub,
+            onChanged: st.setToolsSub,
+          ),
+          const SizedBox(height: 12),
+          if (sub == 0) _buildCloseSub(context),
+          if (sub == 1) _buildImportSub(context),
+          if (sub == 2) _buildVaultSub(context),
+          if (sub == 3) _buildMascotSub(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCloseSub(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final st = widget.store;
+    final comp = st.computed;
+    final masked = st.settings.privacyMode;
+    final isLocked = st.isPeriodLocked(st.selectedYm);
+    final unpostedRec = st.unpostedRecurringForMonth;
+    final pendingCount = st.activePendingCaptures.length;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Evaluation Scorecard
+        NaivesSemanticCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: c.sageBg,
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(color: c.sage),
+                    ),
+                    child: Text(
+                      comp.grade,
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w900,
+                        color: c.sage,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${WibClock.formatMonthLabel(st.selectedYm)} Scorecard',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: c.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          isLocked
+                              ? '🔒 Period Closed & Locked'
+                              : 'Draft Close • Ready for 5-Min Ritual',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 10.5, color: c.ink2),
+                        ),
+                      ],
+                    ),
+                  ),
+                  NaivesMascot(
+                    mood: comp.grade == 'A'
+                        ? MascotMood.vaultZen
+                        : comp.grade == 'B'
+                            ? MascotMood.overviewCalm
+                            : MascotMood.cashAlert,
+                    size: 50,
+                    preferLineSticker: st.settings.preferLineSticker,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 11),
+              Row(
+                children: [
+                  Expanded(
+                    child: NaivesKpiBox(
+                      label: 'Savings Rate',
+                      value: IdrFormatters.formatBpsPercent(comp.savingsRateBps),
+                      stripColor: c.sage,
+                      valueColor: c.sage,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: NaivesKpiBox(
+                      label: 'Trace Acc.',
+                      value: IdrFormatters.formatBpsPercent(
+                        comp.tracingAccuracyBps,
+                      ),
+                      stripColor: c.indigo,
+                      valueColor: c.indigo,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: NaivesKpiBox(
+                      label: 'Runway',
+                      value: '${comp.runwayMonths.toStringAsFixed(1)} mo',
+                      stripColor: c.sage,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Divider(color: c.border, height: 1),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Exclude Family Support from FIRE Burn',
+                      style: TextStyle(fontSize: 11.5, color: c.ink2),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionChip(
+                    label: st.settings.excludeFamilyFromFire
+                        ? 'ON (Personal)'
+                        : 'OFF (All)',
+                    onTap: st.toggleExcludeFamily,
+                  ),
+                ],
+              ),
+              if (comp.momDriftCallouts.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: c.ochreBg,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'MoM Category Drift (> +20% vs 3M avg)',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: c.ochre,
+                        ),
+                      ),
+                      ...comp.momDriftCallouts.take(3).map((d) {
+                        final cat = st.categoryById(d.categoryId);
+                        return Text(
+                          '• ${cat.emoticon} ${cat.name}: +${d.deltaPct.round()}% (${IdrFormatters.formatCompactRp(d.currentIdr, masked: masked)})',
+                          style: TextStyle(fontSize: 11, color: c.ink),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 5-Step Guided Monthly Closing Ritual
+        NaivesSemanticCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '5-Minute Monthly Closing Ritual',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: c.ink,
+                ),
+              ),
+              const SizedBox(height: 10),
+              _CloseStepRow(
+                label: '1. Flip Clearing == Rp 0 & Inbox Empty',
+                trailing: NaivesPill(
+                  text: comp.flipClearingBalanceIdr == 0 && pendingCount == 0
+                      ? 'Clear ✓'
+                      : '$pendingCount Pending',
+                  color: comp.flipClearingBalanceIdr == 0 && pendingCount == 0
+                      ? c.sage
+                      : c.ochre,
+                  background:
+                      comp.flipClearingBalanceIdr == 0 && pendingCount == 0
+                          ? c.sageBg
+                          : c.ochreBg,
+                ),
+              ),
+              _CloseStepRow(
+                label:
+                    '2. Recurring Bills Posted (${st.snapshot.recurringRules.length - unpostedRec.length}/${st.snapshot.recurringRules.length})',
+                trailing: unpostedRec.isNotEmpty
+                    ? _ActionChip(
+                        label: 'Post ${unpostedRec.length} Due',
+                        accent: c.sage,
+                        onTap: () async {
+                          final posted = await st.postAllDueRecurring();
+                          widget.onToast(
+                            'Posted ${posted.length} due recurring bill(s)',
+                          );
+                        },
+                      )
+                    : NaivesPill(
+                        text: 'Done ✓',
+                        color: c.sage,
+                        background: c.sageBg,
+                      ),
+              ),
+              _CloseStepRow(
+                label: '3. Core Bank & CC Checkpoints',
+                trailing: _ActionChip(
+                  label: 'Reconcile →',
+                  onTap: () {
+                    st.setTab(1);
+                    st.setCashSub(0);
+                  },
+                ),
+              ),
+              _CloseStepRow(
+                label:
+                    '4. Mark-to-Market FX (${IdrFormatters.formatInt(st.settings.usdIdr)})',
+                trailing: _ActionChip(
+                  label: 'Edit FX',
+                  onTap: () => showFxRateSheet(
+                    context,
+                    store: st,
+                    onToast: widget.onToast,
+                  ),
+                ),
+              ),
+              _CloseStepRow(
+                label: '5. Lock Period & Stamp Snapshot',
+                trailing: _ActionChip(
+                  label: isLocked ? 'Unlock Period' : 'Close & Lock ✓',
+                  accent: isLocked ? c.ochre : c.sage,
+                  onTap: () async {
+                    await st.toggleLockMonth(st.selectedYm);
+                    final nowLocked = st.isPeriodLocked(st.selectedYm);
+                    widget.onToast(
+                      nowLocked
+                          ? 'Closed & locked ${WibClock.formatMonthLabel(st.selectedYm)} (Grade ${comp.grade})'
+                          : 'Unlocked ${WibClock.formatMonthLabel(st.selectedYm)}',
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // SPT Tahunan 31 Dec Export
+        NaivesSemanticCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'SPT Tahunan Snapshot (31 Dec)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: c.ink,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      final spt = st.buildSptExport();
+                      Clipboard.setData(ClipboardData(text: spt.csvContent));
+                      widget.onToast(
+                        'Copied SPT 31 Dec Harta & Kewajiban CSV to clipboard!',
+                      );
+                    },
+                    child: Text(
+                      'Copy CSV',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.sage,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      final spt = st.buildSptExport();
+                      Clipboard.setData(
+                        ClipboardData(text: spt.markdownContent),
+                      );
+                      widget.onToast(
+                        'Copied SPT 31 Dec Markdown summary to clipboard!',
+                      );
+                    },
+                    child: Text(
+                      'Copy MD',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.indigo,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              _SptRow(
+                'Harta: Cash, Banks & RDN',
+                IdrFormatters.formatRp(
+                  comp.liquidCashIdr + comp.rdnCashIdr,
+                  masked: masked,
+                ),
+              ),
+              _SptRow(
+                'Harta: Investasi (IDX, US, RDPU, Crypto, P2P)',
+                IdrFormatters.formatRp(
+                  comp.holdingsMarketValueIdr,
+                  masked: masked,
+                ),
+              ),
+              _SptRow(
+                'Harta: Kendaraan (Excl. from FIRE)',
+                IdrFormatters.formatRp(comp.fixedAssetsIdr, masked: masked),
+              ),
+              _SptRow(
+                'Kewajiban: CC & Unbilled Cicilan',
+                IdrFormatters.formatRp(comp.shortTermDebtIdr, masked: masked),
+                color: c.vermilion,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildImportSub(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final st = widget.store;
+    final pending = st.activePendingCaptures;
+    final activeAccs = st.snapshot.accounts
+        .where((a) => !a.isArchived && a.accountType != AccountType.fixedAsset)
+        .toList();
+    if (!activeAccs.any((a) => a.id == _csvAccId) && activeAccs.isNotEmpty) {
+      _csvAccId = activeAccs.first.id;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Pending Captures Approval Inbox
+        NaivesSemanticCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Auto-Capture Approval Inbox (${pending.length})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: c.ink,
+                      ),
+                    ),
+                  ),
+                  NaivesPill(
+                    text: 'Never Auto-Posts',
+                    color: c.indigo,
+                    background: c.indigoBg,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (pending.isEmpty)
+                Text(
+                  'Inbox clear. Twin BRImo QRIS + Notification BRI alerts automatically merge here.',
+                  style: TextStyle(fontSize: 11.5, color: c.ink2),
+                )
+              else
+                ...pending.map((p) => Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: c.elevated,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: c.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  p.parsedMerchant,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: c.ink,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '-${IdrFormatters.formatRp(p.parsedAmountIdr)}',
+                                style: NaivesTheme.tabular(
+                                  context,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: c.vermilion,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            p.rawBody,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 10.5, color: c.ink2),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                flex: 2,
+                                child: SizedBox(
+                                  height: 36,
+                                  child: ElevatedButton(
+                                    onPressed: () async {
+                                      final tx =
+                                          await st.approvePendingCapture(p.id);
+                                      if (tx != null) {
+                                        widget.onToast(
+                                          'Approved ${p.parsedMerchant} (${IdrFormatters.formatRp(p.parsedAmountIdr)})',
+                                          onUndo: () =>
+                                              st.undoApprovePendingCapture(
+                                            captureId: p.id,
+                                            txId: tx.id,
+                                          ),
+                                        );
+                                      }
+                                    },
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: c.sage,
+                                      foregroundColor: const Color(0xFF101412),
+                                      elevation: 0,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      '✓ Approve to Ledger',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: SizedBox(
+                                  height: 36,
+                                  child: OutlinedButton(
+                                    onPressed: () async {
+                                      await st.dismissPendingCapture(p.id);
+                                      widget.onToast(
+                                        'Dismissed pending capture',
+                                      );
+                                    },
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: c.ink,
+                                      side: BorderSide(color: c.border),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'Dismiss',
+                                      style: TextStyle(fontSize: 11.5),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    )),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // BYOK AI Receipt Scanner + Twin-Alert Simulator
+        NaivesSemanticCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'BYOK AI Receipt Scanner',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: c.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Model: ${st.settings.ocrModel} • OS Keystore',
+                          style: TextStyle(fontSize: 11, color: c.ink2),
+                        ),
+                      ],
+                    ),
+                  ),
+                  NaivesMascot(
+                    mood: MascotMood.importDetective,
+                    size: 52,
+                    preferLineSticker: st.settings.preferLineSticker,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () => widget.onOpenQuickRecord(
+                        presetType: TxType.expense,
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: c.sage,
+                        foregroundColor: const Color(0xFF101412),
+                        elevation: 0,
+                      ),
+                      child: const Text(
+                        '📷 Scan Receipt',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () async {
+                        final merged = await st.simulateTwinBriAlert();
+                        if (merged != null) {
+                          widget.onToast(
+                            'Twin BRImo + KK BRI merged into 1 inbox item: ${merged.parsedMerchant}',
+                          );
+                        }
+                      },
+                      child: const Text(
+                        'Test BRImo Dedupe',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // RFC-4180 Indonesian Bank / CC CSV Importer
+        NaivesSemanticCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'RFC-4180 Indonesian CSV Importer',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: c.ink,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                'Handles quoted commas ("PLANET BAN, Ceger"), trailing decimals (Rp 41.062,00), and SHA-256 UNIQUE dedupe.',
+                style: TextStyle(fontSize: 11, color: c.ink2),
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: _csvAccId,
+                decoration: const InputDecoration(labelText: 'Target Account'),
+                items: activeAccs
+                    .map((a) => DropdownMenuItem(
+                          value: a.id,
+                          child: Text(
+                            a.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) setState(() => _csvAccId = v);
+                },
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _csvCtrl,
+                maxLines: 4,
+                style: NaivesTheme.tabular(context, fontSize: 11.5),
+                decoration: const InputDecoration(
+                  labelText: 'Paste Bank / CC CSV Rows',
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                height: 44,
+                child: ElevatedButton(
+                  onPressed: () async {
+                    final res = await st.importBankCsv(
+                      rawCsv: _csvCtrl.text,
+                      accountId: _csvAccId,
+                    );
+                    widget.onToast(
+                      'Imported ${res.added} row(s), skipped ${res.skipped} duplicate(s)',
+                    );
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: c.sage,
+                    foregroundColor: const Color(0xFF101412),
+                    elevation: 0,
+                  ),
+                  child: const Text(
+                    'Import & Dedupe CSV',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildVaultSub(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final st = widget.store;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 1. HyperOS 3.1 Notification & Battery Health Card (M3)
+        NaivesSemanticCard(
+          stripColor: c.sage,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Xiaomi 15T • HyperOS 3.1 Health',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: c.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '4 WIB Channels: CC Due (H-5/H-2/H-0), Sunday 19:30, 1st Close, Pace/Flip.',
+                          style: TextStyle(fontSize: 10.5, color: c.ink2),
+                        ),
+                      ],
+                    ),
+                  ),
+                  NaivesMascot(
+                    mood: MascotMood.vaultZen,
+                    size: 46,
+                    preferLineSticker: st.settings.preferLineSticker,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  'WIB Local Reminders',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.ink,
+                  ),
+                ),
+                subtitle: Text(
+                  'Android 16 inexactAllowWhileIdle + Boot restore',
+                  style: TextStyle(fontSize: 10.5, color: c.ink2),
+                ),
+                value: st.settings.notificationsEnabled,
+                onChanged: (v) async {
+                  if (v) await st.notifications.requestPermission();
+                  await st.updateSettings(
+                    st.settings.copyWith(notificationsEnabled: v),
+                  );
+                },
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () async {
+                        await st.notifications.requestPermission();
+                        await st.notifications.sendTestReminder();
+                        widget.onToast('Sent test WIB notification');
+                      },
+                      child: const Text(
+                        'Test Alert',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () {
+                        st.autoCapture.openAppDetailsSettings();
+                        widget.onToast(
+                          'HyperOS: Battery Saver -> No restrictions • Autostart -> ON',
+                        );
+                      },
+                      child: const Text(
+                        'HyperOS Battery',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 2. Milestone 4 Feature-Flagged Opt-In Modules (Auto-Capture & Household Sync)
+        NaivesSemanticCard(
+          stripColor: c.indigo,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Optional Automation (Feature-Flagged)',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: c.ink,
+                ),
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  'Opt-In Bank Notification Listener',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.ink,
+                  ),
+                ),
+                subtitle: Text(
+                  'Whitelisted: BRImo, myBCA, Livin\', Krom, GoPay, ShopeePay -> Approval Inbox only.',
+                  style: TextStyle(fontSize: 10.5, color: c.ink2),
+                ),
+                value: st.settings.autoCaptureEnabled,
+                onChanged: (v) async {
+                  await st.updateSettings(
+                    st.settings.copyWith(autoCaptureEnabled: v),
+                  );
+                  widget.onToast(
+                    v
+                        ? 'Auto-Capture ON (10s Android 16 step: App Info -> ⋮ -> Allow restricted settings -> Enable Listener)'
+                        : 'Auto-Capture OFF (App remains 100% functional)',
+                  );
+                },
+              ),
+              if (st.settings.autoCaptureEnabled)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () =>
+                              st.autoCapture.openNotificationListenerSettings(),
+                          child: const Text(
+                            'Notification Access',
+                            style: TextStyle(fontSize: 11),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () =>
+                              st.autoCapture.openAppDetailsSettings(),
+                          child: const Text(
+                            'Allow Restricted (A16)',
+                            style: TextStyle(fontSize: 11),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  'E2E Encrypted Household Sync',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.ink,
+                  ),
+                ),
+                subtitle: Text(
+                  'Syncs only household & family_support owner_scope via AES-256-GCM.',
+                  style: TextStyle(fontSize: 10.5, color: c.ink2),
+                ),
+                value: st.settings.householdSyncEnabled,
+                onChanged: (v) async {
+                  await st.updateSettings(
+                    st.settings.copyWith(householdSyncEnabled: v),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 3. Security, BYOK Keystore & Encrypted Backup
+        NaivesSemanticCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Vault, Security & Preferences',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: c.ink,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () => _showBackupDialog(context),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: c.sage,
+                        foregroundColor: const Color(0xFF101412),
+                        elevation: 0,
+                      ),
+                      child: const Text(
+                        '🔒 Backup',
+                        style: TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => _showRestoreDialog(context),
+                      child: const Text('↺ Restore'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Divider(color: c.border, height: 1),
+              const SizedBox(height: 8),
+              _PrefRow(
+                'Biometric App Lock',
+                _ActionChip(
+                  label: st.settings.biometricLock ? 'ON 🔒' : 'OFF',
+                  onTap: () => st.updateSettings(
+                    st.settings.copyWith(
+                      biometricLock: !st.settings.biometricLock,
+                    ),
+                  ),
+                ),
+              ),
+              _PrefRow(
+                'BYOK Vision OCR (${st.settings.ocrModel})',
+                _ActionChip(
+                  label: 'Configure',
+                  onTap: () => _showOcrConfigDialog(context),
+                ),
+              ),
+              _PrefRow(
+                'Categories & Monthly Caps',
+                _ActionChip(
+                  label: 'Manage',
+                  onTap: () => showCategoriesBudgetsSheet(
+                    context,
+                    store: st,
+                    onToast: widget.onToast,
+                  ),
+                ),
+              ),
+              _PrefRow(
+                'Theme (Washi / Sumi)',
+                _ActionChip(
+                  label: st.settings.isSumiDark
+                      ? '🌙 Sumi Dark'
+                      : '📜 Washi Light',
+                  onTap: st.toggleTheme,
+                ),
+              ),
+              _PrefRow(
+                'Mascot Style',
+                _ActionChip(
+                  label: st.settings.preferLineSticker
+                      ? '✨ LINE Stickers'
+                      : '✏️ v3 SVG',
+                  onTap: st.toggleMascotStyle,
+                ),
+              ),
+              _PrefRow(
+                'Privacy Mask (👁)',
+                _ActionChip(
+                  label: st.settings.privacyMode ? 'MASKED' : 'VISIBLE',
+                  onTap: st.togglePrivacy,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                onPressed: () async {
+                  await st.resetBooks(includeDemoData: false);
+                  widget.onToast(
+                    'Started fresh personal books (Rp 0 opening balances)',
+                  );
+                },
+                child: const Text('Start Fresh Books'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: () async {
+                  await st.resetBooks(includeDemoData: true);
+                  widget.onToast('Reset to verified v3.0 demo data');
+                },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: c.vermilion,
+                  backgroundColor: c.vermilionBg,
+                  side: BorderSide(color: c.vermilion),
+                ),
+                child: const Text('Reset Demo Data'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMascotSub(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final st = widget.store;
+    const stickers = [
+      (MascotMood.overviewCalm, 'Overview'),
+      (MascotMood.cashAlert, 'CC Alert'),
+      (MascotMood.portfolioGrow, 'Portfolio'),
+      (MascotMood.importDetective, 'OCR Scan'),
+      (MascotMood.vaultZen, 'Vault Zen'),
+      (MascotMood.quickLog, 'Quick Log'),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        NaivesSemanticCard(
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '3D FLOATING CHIBI HERO',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                        color: c.ink2,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  GestureDetector(
+                    onTap: st.openSplash,
+                    child: Text(
+                      'Launch Splash ↗',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.sage,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              NaivesFloatHero(
+                amplitude: 5,
+                child: Image.asset(
+                  'assets/mascot/naives_3d_floating.webp',
+                  width: 168,
+                  height: 168,
+                  fit: BoxFit.contain,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Comma Hair • Right-Cheek Mole • One Rolled Sleeve',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: c.ink,
+                ),
+              ),
+              Text(
+                'Zero-gravity diagonal pose with swirling banknotes & gold coins',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 10.5, color: c.ink2),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        NaivesSemanticCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '6 Functional LINE Stickers',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: c.ink,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _ActionChip(
+                    label: st.settings.preferLineSticker
+                        ? 'LINE WebP'
+                        : 'v3 SVG',
+                    onTap: st.toggleMascotStyle,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              GridView.count(
+                crossAxisCount: 3,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 0.88,
+                children: stickers.map((s) {
+                  return Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: c.elevated,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: c.border),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        NaivesMascot(
+                          mood: s.$1,
+                          size: 62,
+                          preferLineSticker: st.settings.preferLineSticker,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          s.$2,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.ink,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        NaivesSemanticCard(
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: SvgPicture.asset(
+                  'assets/mascot/mascot_app_icon.svg',
+                  width: 56,
+                  height: 56,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Android Adaptive Icon (HyperOS 3.1)',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '66% safe-zone centered bust on #14161A Sumi ledger grid — zero squircle clipping on Xiaomi 15T.',
+                      style: TextStyle(fontSize: 10.5, color: c.ink2),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showBackupDialog(BuildContext context) async {
+    final passCtrl = TextEditingController();
+    final pass = await showDialog<String>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Encrypted .naives.enc Backup'),
+        content: TextField(
+          controller: passCtrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Backup Passphrase (>= 6 chars)',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(dCtx).pop(passCtrl.text),
+            child: const Text('Encrypt & Copy'),
+          ),
+        ],
+      ),
+    );
+    if (pass == null || pass.trim().length < 6) return;
+    final enc = await widget.store.exportEncryptedBackup(pass);
+    await Clipboard.setData(ClipboardData(text: enc));
+    widget.onToast(
+      'Copied AES-256-GCM .naives.enc backup (${enc.length} chars) to clipboard!',
+    );
+  }
+
+  Future<void> _showRestoreDialog(BuildContext context) async {
+    final envCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Restore .naives.enc Backup'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: envCtrl,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Paste Encrypted JSON Envelope',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: passCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Passphrase'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(dCtx).pop(true),
+            child: const Text('Decrypt & Restore'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.store.restoreEncryptedBackup(envCtrl.text, passCtrl.text);
+      widget.onToast('Restored books cleanly from encrypted backup!');
+    } catch (e) {
+      widget.onToast('Restore failed: $e');
+    }
+  }
+
+  Future<void> _showOcrConfigDialog(BuildContext context) async {
+    final st = widget.store;
+    final existingKey = await st.security.readOcrApiKey() ?? '';
+    if (!context.mounted) return;
+    final keyCtrl = TextEditingController(text: existingKey);
+    final modelCtrl = TextEditingController(text: st.settings.ocrModel);
+    var provider = st.settings.ocrProvider;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setState) => AlertDialog(
+          title: const Text('BYOK Vision OCR (OS Keystore)'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: provider,
+                  decoration: const InputDecoration(labelText: 'Provider'),
+                  items: const [
+                    DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
+                    DropdownMenuItem(
+                      value: 'openrouter',
+                      child: Text('OpenRouter / OpenAI-Compatible'),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => provider = v);
+                  },
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: modelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Model ID',
+                    hintText: NaivesOcrService.defaultModel,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: keyCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'API Key (Stored in Keystore only)',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                await st.security.saveOcrApiKey(keyCtrl.text);
+                await st.updateSettings(st.settings.copyWith(
+                  ocrProvider: provider,
+                  ocrModel: modelCtrl.text.trim().isEmpty
+                      ? NaivesOcrService.defaultModel
+                      : modelCtrl.text.trim(),
+                  ocrBaseUrl: provider == 'gemini'
+                      ? 'https://generativelanguage.googleapis.com/v1beta'
+                      : 'https://openrouter.ai/api/v1',
+                ));
+                if (dCtx.mounted) Navigator.of(dCtx).pop();
+                widget.onToast('Saved BYOK OCR settings to OS Keystore');
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CloseStepRow extends StatelessWidget {
+  const _CloseStepRow({required this.label, required this.trailing});
+  final String label;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11.5, color: c.ink),
+            ),
+          ),
+          const SizedBox(width: 8),
+          trailing,
+        ],
+      ),
+    );
+  }
+}
+
+class _SptRow extends StatelessWidget {
+  const _SptRow(this.label, this.value, {this.color});
+  final String label;
+  final String value;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11.5, color: c.ink2),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            value,
+            style: NaivesTheme.tabular(
+              context,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: color ?? c.ink,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PrefRow extends StatelessWidget {
+  const _PrefRow(this.label, this.trailing);
+  final String label;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: c.ink),
+            ),
+          ),
+          const SizedBox(width: 8),
+          trailing,
+        ],
+      ),
+    );
+  }
+}
+
+class _ActionChip extends StatelessWidget {
+  const _ActionChip({
+    required this.label,
+    required this.onTap,
+    this.accent,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final Color? accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        height: 29,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: c.elevated,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: accent ?? c.border),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: accent ?? c.ink,
+          ),
+        ),
+      ),
+    );
+  }
+}

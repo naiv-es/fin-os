@@ -1,0 +1,938 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../domain/idr_formatters.dart';
+import '../../domain/models.dart';
+import '../mascot/naives_mascot.dart';
+import '../motion/naives_motion.dart';
+import '../state/naives_store.dart';
+import '../theme/naives_theme.dart';
+import 'crud_sheets.dart';
+import 'quick_record_sheet.dart';
+import 'reconcile_sheet.dart';
+
+/// Tab 2: Cashflow & Cards — Wallets & CC (with Reconcile & exact Pay Bill routing),
+/// Atomic Cicilan (Post Bill / Atomic Undo / Early Payoff), and searchable/filterable Ledger.
+class CashTab extends StatelessWidget {
+  const CashTab({
+    super.key,
+    required this.store,
+    required this.onToast,
+    required this.onOpenQuickRecord,
+  });
+
+  final NaivesStore store;
+  final ToastCallback onToast;
+  final void Function({
+    TxType presetType,
+    LedgerTransaction? editing,
+    String? targetCcId,
+  }) onOpenQuickRecord;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final comp = store.computed;
+    final masked = store.settings.privacyMode;
+    final activeAccounts =
+        store.snapshot.accounts.where((a) => !a.isArchived).toList();
+    final liquidAccs =
+        activeAccounts.where((a) => a.accountType.isLiquid).toList();
+    final ccAccs =
+        activeAccounts.where((a) => a.accountType == AccountType.cc).toList();
+    final transitAccs = activeAccounts
+        .where((a) =>
+            a.accountType == AccountType.clearing ||
+            a.accountType == AccountType.rdn)
+        .toList();
+
+    return NaivesTabStage(
+      key: ValueKey('cash_${store.cashSubIndex}'),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(15, 13, 15, 100),
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Cashflow & Cards',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
+                    color: c.ink,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: () {
+                  if (store.cashSubIndex == 1) {
+                    showCicilanCrudSheet(
+                      context,
+                      store: store,
+                      onToast: onToast,
+                    );
+                  } else {
+                    showAccountCrudSheet(
+                      context,
+                      store: store,
+                      onToast: onToast,
+                    );
+                  }
+                },
+                child: Text(
+                  store.cashSubIndex == 1 ? '+ Cicilan' : '+ Account',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: c.sage,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          NaivesSegmentBar(
+            labels: const ['Wallets & CC', 'Cicilan', 'Ledger'],
+            selectedIndex: store.cashSubIndex,
+            onChanged: store.setCashSub,
+          ),
+          const SizedBox(height: 12),
+
+          if (store.cashSubIndex == 0) ...[
+            // Wallets & Liquid Banks
+            _SectionEyebrow(
+              'LIQUID BANKS, E-WALLETS & CASH (${IdrFormatters.formatCompactRp(comp.liquidCashIdr, masked: masked)})',
+            ),
+            const SizedBox(height: 8),
+            ...liquidAccs.map((a) {
+              final bal = comp.positions[a.id]?.balanceIdr ?? 0;
+              final emo = a.accountType == AccountType.ewallet
+                  ? '📱'
+                  : a.accountType == AccountType.cash
+                      ? '💵'
+                      : '🏦';
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: NaivesSemanticCard(
+                  stripColor: c.sage,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 10,
+                  ),
+                  onTap: () => showAccountCrudSheet(
+                    context,
+                    store: store,
+                    onToast: onToast,
+                    editing: a,
+                  ),
+                  child: Row(
+                    children: [
+                      _EmoBadge(emo),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              a.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: c.ink,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Wrap(
+                              spacing: 5,
+                              runSpacing: 3,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                NaivesPill(text: a.institution),
+                                Text(
+                                  'Chk ${a.lastReconciledAt ?? '—'}',
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    color: c.ink2,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            IdrFormatters.formatRp(bal, masked: masked),
+                            style: NaivesTheme.tabular(
+                              context,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          GestureDetector(
+                            onTap: () => showReconcileSheet(
+                              context,
+                              store: store,
+                              accountId: a.id,
+                              onToast: onToast,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Text(
+                                'Reconcile',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: c.sage,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+
+            const SizedBox(height: 6),
+            _SectionEyebrow(
+              'CREDIT CARDS (${IdrFormatters.formatCompactRp(comp.shortTermDebtIdr, masked: masked)} USED)',
+            ),
+            const SizedBox(height: 8),
+            ...ccAccs.map((a) {
+              final p = comp.positions[a.id]!;
+              final barColor = p.utilizationPct >= 60
+                  ? c.vermilion
+                  : p.utilizationPct >= 30
+                      ? c.ochre
+                      : c.sage;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 9),
+                child: NaivesSemanticCard(
+                  stripColor: c.vermilion,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () => showAccountCrudSheet(
+                                context,
+                                store: store,
+                                onToast: onToast,
+                                editing: a,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${a.name} ✎',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: c.ink,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Wrap(
+                                    spacing: 5,
+                                    children: [
+                                      if (a.statementDay != null)
+                                        NaivesPill(
+                                          text: 'Stmt ${a.statementDay}',
+                                        ),
+                                      if (a.dueDay != null)
+                                        NaivesPill(
+                                          text: 'Due ${a.dueDay}',
+                                          color: c.ochre,
+                                          background: c.ochreBg,
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          _SmallChipBtn(
+                            label: 'Check',
+                            onTap: () => showReconcileSheet(
+                              context,
+                              store: store,
+                              accountId: a.id,
+                              onToast: onToast,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          _SmallChipBtn(
+                            label: 'Pay Bill',
+                            accent: c.sage,
+                            onTap: () => onOpenQuickRecord(
+                              presetType: TxType.ccPayment,
+                              targetCcId: a.id,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Used ${IdrFormatters.formatCompactRp(p.balanceIdr, masked: masked)} (${p.utilizationPct}%)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: NaivesTheme.tabular(
+                                context,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: c.vermilion,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Avail ${IdrFormatters.formatCompactRp(p.availableLimitIdr, masked: masked)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: NaivesTheme.tabular(
+                                context,
+                                fontSize: 11,
+                                color: c.ink2,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(99),
+                        child: LinearProgressIndicator(
+                          value: (p.utilizationPct / 100.0).clamp(0.0, 1.0),
+                          minHeight: 7,
+                          backgroundColor: c.elevated,
+                          color: barColor,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Current bill: ${IdrFormatters.formatRp(p.statementDebtIdr, masked: masked)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: NaivesTheme.tabular(
+                                context,
+                                fontSize: 10,
+                                color: c.ink2,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Unbilled cicilan: ${IdrFormatters.formatRp(p.cicilanRemainingIdr, masked: masked)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: NaivesTheme.tabular(
+                                context,
+                                fontSize: 10,
+                                color: c.ink2,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+
+            const SizedBox(height: 6),
+            const _SectionEyebrow('CLEARING RAIL & INVESTMENT CUSTODY'),
+            const SizedBox(height: 8),
+            ...transitAccs.map((a) {
+              final bal = comp.positions[a.id]?.balanceIdr ?? 0;
+              final isRdn = a.accountType == AccountType.rdn;
+              final isHangingFlip =
+                  a.accountType == AccountType.clearing && bal != 0;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: NaivesSemanticCard(
+                  stripColor: isRdn ? c.indigo : c.neutralStrip,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 10,
+                  ),
+                  onTap: () => showAccountCrudSheet(
+                    context,
+                    store: store,
+                    onToast: onToast,
+                    editing: a,
+                  ),
+                  child: Row(
+                    children: [
+                      _EmoBadge(isRdn ? '🏛️' : '⇄'),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              a.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: c.ink,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Wrap(
+                              spacing: 5,
+                              children: [
+                                NaivesPill(text: a.institution),
+                                if (isHangingFlip)
+                                  NaivesPill(
+                                    text: 'Hanging Transfer!',
+                                    color: c.vermilion,
+                                    background: c.vermilionBg,
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            IdrFormatters.formatRp(bal, masked: masked),
+                            style: NaivesTheme.tabular(
+                              context,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          GestureDetector(
+                            onTap: () => showReconcileSheet(
+                              context,
+                              store: store,
+                              accountId: a.id,
+                              onToast: onToast,
+                            ),
+                            child: Text(
+                              'Reconcile',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: c.sage,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ] else if (store.cashSubIndex == 1) ...[
+            // Atomic Cicilan Tab
+            NaivesSemanticCard(
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Atomic Cicilan Tracking (Zero Drift)',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Post Bill stamps linked_cicilan_id; Atomic Undo deletes the linked ledger bill cleanly.',
+                          style: TextStyle(fontSize: 10.5, color: c.ink2),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  NaivesMascot(
+                    mood: MascotMood.cashAlert,
+                    size: 52,
+                    preferLineSticker: store.settings.preferLineSticker,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            ...store.snapshot.cicilanPlans.map((ci) {
+              final rem = ci.remainingPrincipalIdr;
+              final pct = (ci.paidMonths / ci.totalMonths).clamp(0.0, 1.0);
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 9),
+                child: NaivesSemanticCard(
+                  stripColor: c.indigo,
+                  onTap: () => showCicilanCrudSheet(
+                    context,
+                    store: store,
+                    onToast: onToast,
+                    editing: ci,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              ci.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: c.ink,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          NaivesPill(
+                            text: '${ci.paidMonths}/${ci.totalMonths} mo',
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(99),
+                        child: LinearProgressIndicator(
+                          value: pct,
+                          minHeight: 7,
+                          backgroundColor: c.elevated,
+                          color: c.indigo,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Rem ${IdrFormatters.formatRp(rem, masked: masked)}',
+                                  style: NaivesTheme.tabular(
+                                    context,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: c.vermilion,
+                                  ),
+                                ),
+                                Text(
+                                  '${IdrFormatters.formatRp(ci.monthlyIdr, masked: masked)} / mo',
+                                  style: NaivesTheme.tabular(
+                                    context,
+                                    fontSize: 10.5,
+                                    color: c.ink2,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (ci.paidMonths > 0) ...[
+                            _SmallChipBtn(
+                              label: 'Atomic Undo',
+                              onTap: () async {
+                                final removed = await store.undoCicilan(ci.id);
+                                onToast(
+                                  'Atomically reverted ${ci.title} #${ci.paidMonths}${removed != null ? ' + deleted ledger bill' : ''}',
+                                  onUndo: () => store.postCicilan(ci.id),
+                                );
+                              },
+                            ),
+                            const SizedBox(width: 5),
+                          ],
+                          if (!ci.isPaidOff && ci.paidMonths < ci.totalMonths)
+                            _SmallChipBtn(
+                              label: 'Post Bill',
+                              accent: c.sage,
+                              onTap: () async {
+                                final tx = await store.postCicilan(ci.id);
+                                if (tx != null) {
+                                  onToast(
+                                    'Posted ${ci.title} (${ci.paidMonths + 1}/${ci.totalMonths})',
+                                    onUndo: () => store.undoCicilan(ci.id),
+                                  );
+                                }
+                              },
+                            )
+                          else
+                            NaivesPill(
+                              text: 'Paid Off',
+                              color: c.sage,
+                              background: c.sageBg,
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ] else ...[
+            // Searchable & Filterable Ledger
+            _LedgerSubView(
+              store: store,
+              onEditTx: (tx) => onOpenQuickRecord(
+                presetType: tx.txType,
+                editing: tx,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _LedgerSubView extends StatelessWidget {
+  const _LedgerSubView({required this.store, required this.onEditTx});
+
+  final NaivesStore store;
+  final ValueChanged<LedgerTransaction> onEditTx;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final masked = store.settings.privacyMode;
+    final q = store.ledgerSearch.trim().toLowerCase();
+
+    final filtered = store.snapshot.transactions.where((t) {
+      if (store.ledgerFilterAcc != 'all' &&
+          t.accountId != store.ledgerFilterAcc &&
+          t.toAccountId != store.ledgerFilterAcc) {
+        return false;
+      }
+      if (store.ledgerFilterType == 'untraced') {
+        if (!t.isUntraced) return false;
+      } else if (store.ledgerFilterType != 'all' &&
+          t.txType.dbValue != store.ledgerFilterType) {
+        return false;
+      }
+      if (q.isNotEmpty) {
+        final catName = store.categoryById(t.categoryId).name.toLowerCase();
+        if (!t.merchant.toLowerCase().contains(q) && !catName.contains(q)) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+
+    return Column(
+      children: [
+        TextFormField(
+          initialValue: store.ledgerSearch,
+          decoration: const InputDecoration(
+            hintText: '🔍 Search merchant or category...',
+          ),
+          onChanged: store.setLedgerSearch,
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: store.ledgerFilterAcc,
+                decoration: const InputDecoration(labelText: 'Account'),
+                items: [
+                  const DropdownMenuItem(
+                    value: 'all',
+                    child: Text('All Accounts'),
+                  ),
+                  ...store.snapshot.accounts.map((a) => DropdownMenuItem(
+                        value: a.id,
+                        child: Text(
+                          a.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      )),
+                ],
+                onChanged: (v) {
+                  if (v != null) store.setLedgerFilterAcc(v);
+                },
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: store.ledgerFilterType,
+                decoration: const InputDecoration(labelText: 'Type'),
+                items: const [
+                  DropdownMenuItem(value: 'all', child: Text('All Types')),
+                  DropdownMenuItem(value: 'expense', child: Text('Expenses')),
+                  DropdownMenuItem(value: 'income', child: Text('Income')),
+                  DropdownMenuItem(value: 'transfer', child: Text('Transfers')),
+                  DropdownMenuItem(
+                    value: 'cc_payment',
+                    child: Text('CC Payments'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'untraced',
+                    child: Text('Untraced Drift'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) store.setLedgerFilterType(v);
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (filtered.isEmpty)
+          NaivesSemanticCard(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              children: [
+                NaivesMascot(
+                  mood: MascotMood.quickLog,
+                  size: 68,
+                  preferLineSticker: store.settings.preferLineSticker,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'No matching entries',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.ink,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  'Clear filters or tap + below to trace a rupiah.',
+                  style: TextStyle(fontSize: 11.5, color: c.ink2),
+                ),
+              ],
+            ),
+          )
+        else
+          ...filtered.map((t) {
+            final cat = store.categoryById(t.categoryId);
+            final acc = store.accountById(t.accountId);
+            final isIn = t.txType.isInflow;
+            final isNeutral = t.txType.isBalanceSheetTransfer;
+            final strip = isIn
+                ? c.sage
+                : isNeutral
+                    ? c.indigo
+                    : t.isUntraced
+                        ? c.ochre
+                        : c.vermilion;
+            final prefix = isIn
+                ? '+'
+                : isNeutral
+                    ? '⇄ '
+                    : (t.txType == TxType.reconciliationAdj &&
+                            t.reconciliationSignedDeltaIdr > 0
+                        ? '+'
+                        : '-');
+
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: NaivesSemanticCard(
+                stripColor: strip,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+                onTap: () => onEditTx(t),
+                child: Row(
+                  children: [
+                    _EmoBadge(cat.emoticon),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            t.merchant,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: c.ink,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Wrap(
+                            spacing: 5,
+                            runSpacing: 3,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              NaivesPill(text: acc?.institution ?? t.accountId),
+                              Text(
+                                t.txDate,
+                                style: NaivesTheme.tabular(
+                                  context,
+                                  fontSize: 10,
+                                  color: c.ink2,
+                                ),
+                              ),
+                              if (t.splits.isNotEmpty)
+                                NaivesPill(
+                                  text: 'Split',
+                                  color: c.indigo,
+                                  background: c.indigoBg,
+                                ),
+                              if (t.feeIdr > 0)
+                                NaivesPill(
+                                  text:
+                                      'Fee ${IdrFormatters.formatCompactRp(t.feeIdr, masked: masked)}',
+                                  color: c.ochre,
+                                  background: c.ochreBg,
+                                ),
+                              if (t.isUntraced)
+                                NaivesPill(
+                                  text: 'Untraced',
+                                  color: c.ochre,
+                                  background: c.ochreBg,
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '$prefix${IdrFormatters.formatRp(t.amountIdr, masked: masked)}',
+                      style: NaivesTheme.tabular(
+                        context,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: strip,
+                      ),
+                    ),
+                    const SizedBox(width: 3),
+                    Icon(Icons.chevron_right_rounded, color: c.ink3, size: 18),
+                  ],
+                ),
+              ),
+            );
+          }),
+      ],
+    );
+  }
+}
+
+class _SectionEyebrow extends StatelessWidget {
+  const _SectionEyebrow(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 10,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.8,
+        color: c.ink2,
+      ),
+    );
+  }
+}
+
+class _EmoBadge extends StatelessWidget {
+  const _EmoBadge(this.emo);
+  final String emo;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Container(
+      width: 35,
+      height: 35,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: c.elevated,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: c.border),
+      ),
+      child: Text(emo, style: const TextStyle(fontSize: 15)),
+    );
+  }
+}
+
+class _SmallChipBtn extends StatelessWidget {
+  const _SmallChipBtn({
+    required this.label,
+    required this.onTap,
+    this.accent,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final Color? accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        height: 30,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: c.elevated,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: accent ?? c.border),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+            color: accent ?? c.ink,
+          ),
+        ),
+      ),
+    );
+  }
+}
