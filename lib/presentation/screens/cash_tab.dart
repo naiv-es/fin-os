@@ -108,11 +108,11 @@ class CashTab extends StatelessWidget {
             const SizedBox(height: 8),
             ...liquidAccs.map((a) {
               final bal = comp.positions[a.id]?.balanceIdr ?? 0;
-              final emo = a.accountType == AccountType.ewallet
-                  ? '📱'
+              final iconData = a.accountType == AccountType.ewallet
+                  ? Icons.smartphone_rounded
                   : a.accountType == AccountType.cash
-                      ? '💵'
-                      : '🏦';
+                      ? Icons.payments_outlined
+                      : Icons.account_balance_rounded;
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: NaivesSemanticCard(
@@ -129,7 +129,7 @@ class CashTab extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      _EmoBadge(emo),
+                      _IconBadge(iconData, color: c.sage),
                       const SizedBox(width: 9),
                       Expanded(
                         child: Column(
@@ -236,15 +236,28 @@ class CashTab extends StatelessWidget {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    '${a.name} ✎',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
-                                      color: c.ink,
-                                    ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          a.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: c.ink,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        Icons.edit_outlined,
+                                        size: 13,
+                                        color: c.ink2,
+                                      ),
+                                    ],
                                   ),
                                   const SizedBox(height: 4),
                                   Wrap(
@@ -390,7 +403,12 @@ class CashTab extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      _EmoBadge(isRdn ? '🏛️' : '⇄'),
+                      _IconBadge(
+                        isRdn
+                            ? Icons.account_balance_wallet_outlined
+                            : Icons.swap_horiz_rounded,
+                        color: isRdn ? c.indigo : c.ink2,
+                      ),
                       const SizedBox(width: 9),
                       Expanded(
                         child: Column(
@@ -661,7 +679,8 @@ class _LedgerSubView extends StatelessWidget {
         TextFormField(
           initialValue: store.ledgerSearch,
           decoration: const InputDecoration(
-            hintText: '🔍 Search merchant or category...',
+            prefixIcon: Icon(Icons.search_rounded, size: 18),
+            hintText: 'Search merchant or category...',
           ),
           onChanged: store.setLedgerSearch,
         ),
@@ -764,7 +783,7 @@ class _LedgerSubView extends StatelessWidget {
             final prefix = isIn
                 ? '+'
                 : isNeutral
-                    ? '⇄ '
+                    ? ''
                     : (t.txType == TxType.reconciliationAdj &&
                             t.reconciliationSignedDeltaIdr > 0
                         ? '+'
@@ -873,6 +892,28 @@ class _SectionEyebrow extends StatelessWidget {
         letterSpacing: 0.8,
         color: c.ink2,
       ),
+    );
+  }
+}
+
+class _IconBadge extends StatelessWidget {
+  const _IconBadge(this.icon, {required this.color});
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Container(
+      width: 35,
+      height: 35,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: c.elevated,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: c.border),
+      ),
+      child: Icon(icon, size: 17, color: color),
     );
   }
 }

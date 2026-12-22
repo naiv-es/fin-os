@@ -239,26 +239,28 @@ class PortfolioTab extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        '🇮🇩 IDR $idrPct% (${IdrFormatters.formatCompactRp(comp.idrExposureIdr, masked: masked)})',
+                        'IDR $idrPct% (${IdrFormatters.formatCompactRp(comp.idrExposureIdr, masked: masked)})',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: NaivesTheme.tabular(
                           context,
                           fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w700,
+                          color: c.sage,
                         ),
                       ),
                     ),
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
-                        '🇺🇸 USD $usdPct% (${IdrFormatters.formatCompactRp(comp.usdExposureIdr, masked: masked)})',
+                        'USD $usdPct% (${IdrFormatters.formatCompactRp(comp.usdExposureIdr, masked: masked)})',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: NaivesTheme.tabular(
                           context,
                           fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w700,
+                          color: c.indigo,
                         ),
                       ),
                     ),
@@ -388,7 +390,7 @@ class PortfolioTab extends StatelessWidget {
                             children: [
                               NaivesPill(text: h.broker),
                               Text(
-                                'Qty ${h.quantity}${h.currency == Currency.usd ? ' • FX ${IdrFormatters.formatInt(h.tradeFxRate)}' : ''}',
+                                'Qty ${h.quantity == h.quantity.truncateToDouble() ? IdrFormatters.formatInt(h.quantity.round()) : h.quantity}${h.currency == Currency.usd ? ' • FX ${IdrFormatters.formatInt(h.tradeFxRate)}' : ''}',
                                 style: NaivesTheme.tabular(
                                   context,
                                   fontSize: 10.5,

@@ -55,3 +55,12 @@ app.*.map.json
 *.pre_v3_backup_*
 upload/
 personal_statements/
+
+# Android release signing keys & Play Store bundles (NEVER commit!)
+android/build/
+android/key.properties
+*.jks
+*.keystore
+*.p12
+*.aab
+

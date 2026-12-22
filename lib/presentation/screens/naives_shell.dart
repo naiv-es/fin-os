@@ -263,7 +263,8 @@ class _NaivesShellState extends State<NaivesShell> {
                           const SizedBox(width: 6),
                           _HeaderChip(
                             label:
-                                'USD ${IdrFormatters.formatInt(st.settings.usdIdr)} ✎',
+                                'USD ${IdrFormatters.formatInt(st.settings.usdIdr)}',
+                            trailingIcon: Icons.edit_outlined,
                             onTap: () => showFxRateSheet(
                               context,
                               store: st,
@@ -272,7 +273,9 @@ class _NaivesShellState extends State<NaivesShell> {
                           ),
                           const SizedBox(width: 5),
                           _HeaderChip(
-                            label: st.settings.privacyMode ? '🙈' : '👁',
+                            icon: st.settings.privacyMode
+                                ? Icons.visibility_off_outlined
+                                : Icons.visibility_outlined,
                             tooltip: 'Toggle Privacy Mask',
                             onTap: () {
                               HapticFeedback.selectionClick();
@@ -281,7 +284,9 @@ class _NaivesShellState extends State<NaivesShell> {
                           ),
                           const SizedBox(width: 5),
                           _HeaderChip(
-                            label: '◐',
+                            icon: st.settings.isSumiDark
+                                ? Icons.light_mode_outlined
+                                : Icons.dark_mode_outlined,
                             tooltip: 'Toggle Sumi Dark / Washi Light',
                             onTap: () {
                               HapticFeedback.selectionClick();
@@ -382,12 +387,16 @@ class _NaivesShellState extends State<NaivesShell> {
 
 class _HeaderChip extends StatelessWidget {
   const _HeaderChip({
-    required this.label,
+    this.label,
+    this.icon,
+    this.trailingIcon,
     required this.onTap,
     this.tooltip,
   });
 
-  final String label;
+  final String? label;
+  final IconData? icon;
+  final IconData? trailingIcon;
   final VoidCallback onTap;
   final String? tooltip;
 
@@ -402,19 +411,30 @@ class _HeaderChip extends StatelessWidget {
         borderRadius: BorderRadius.circular(999),
         child: Container(
           height: 31,
-          padding: const EdgeInsets.symmetric(horizontal: 9),
+          padding: EdgeInsets.symmetric(horizontal: label != null ? 9 : 8),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
             border: Border.all(color: c.border),
           ),
-          child: Text(
-            label,
-            style: NaivesTheme.tabular(
-              context,
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) Icon(icon, size: 15, color: c.ink),
+              if (label != null)
+                Text(
+                  label!,
+                  style: NaivesTheme.tabular(
+                    context,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              if (trailingIcon != null) ...[
+                const SizedBox(width: 4),
+                Icon(trailingIcon, size: 12, color: c.ink2),
+              ],
+            ],
           ),
         ),
       ),

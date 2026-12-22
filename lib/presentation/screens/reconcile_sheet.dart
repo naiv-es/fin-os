@@ -255,13 +255,25 @@ class _ReconcileSheetBodyState extends State<_ReconcileSheetBody> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        '🕵️ Missing-Data Detective Clues',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                          color: c.ochre,
-                        ),
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.manage_search_rounded,
+                            size: 15,
+                            color: c.ochre,
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              'Missing-Data Detective Clues',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                                color: c.ochre,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 4),
                       if (diag.clues.isEmpty)
@@ -289,13 +301,25 @@ class _ReconcileSheetBodyState extends State<_ReconcileSheetBody> {
                     color: c.sageBg,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Text(
-                    '✓ Zero drift! Books match bank statement to the exact rupiah.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: c.sage,
-                    ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.check_circle_outline_rounded,
+                        size: 16,
+                        color: c.sage,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Zero drift! Books match bank statement to the exact rupiah.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: c.sage,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
 
@@ -364,7 +388,7 @@ class _ReconcileSheetBodyState extends State<_ReconcileSheetBody> {
                         ),
                         child: Text(
                           isZeroDrift
-                              ? 'Mark Reconciled ✓'
+                              ? 'Mark Reconciled'
                               : 'Post Audited Drift Plug',
                           style: const TextStyle(fontWeight: FontWeight.w800),
                         ),

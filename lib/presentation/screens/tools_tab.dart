@@ -139,7 +139,7 @@ class _ToolsTabState extends State<ToolsTab> {
                         const SizedBox(height: 2),
                         Text(
                           isLocked
-                              ? '🔒 Period Closed & Locked'
+                              ? 'Period Closed & Locked'
                               : 'Draft Close • Ready for 5-Min Ritual',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -233,7 +233,7 @@ class _ToolsTabState extends State<ToolsTab> {
                       ...comp.momDriftCallouts.take(3).map((d) {
                         final cat = st.categoryById(d.categoryId);
                         return Text(
-                          '• ${cat.emoticon} ${cat.name}: +${d.deltaPct.round()}% (${IdrFormatters.formatCompactRp(d.currentIdr, masked: masked)})',
+                          '• ${cat.name}: +${d.deltaPct.round()}% (${IdrFormatters.formatCompactRp(d.currentIdr, masked: masked)})',
                           style: TextStyle(fontSize: 11, color: c.ink),
                         );
                       }),
@@ -264,7 +264,7 @@ class _ToolsTabState extends State<ToolsTab> {
                 label: '1. Flip Clearing == Rp 0 & Inbox Empty',
                 trailing: NaivesPill(
                   text: comp.flipClearingBalanceIdr == 0 && pendingCount == 0
-                      ? 'Clear ✓'
+                      ? 'Clear'
                       : '$pendingCount Pending',
                   color: comp.flipClearingBalanceIdr == 0 && pendingCount == 0
                       ? c.sage
@@ -290,7 +290,7 @@ class _ToolsTabState extends State<ToolsTab> {
                         },
                       )
                     : NaivesPill(
-                        text: 'Done ✓',
+                        text: 'Done',
                         color: c.sage,
                         background: c.sageBg,
                       ),
@@ -298,7 +298,7 @@ class _ToolsTabState extends State<ToolsTab> {
               _CloseStepRow(
                 label: '3. Core Bank & CC Checkpoints',
                 trailing: _ActionChip(
-                  label: 'Reconcile →',
+                  label: 'Reconcile',
                   onTap: () {
                     st.setTab(1);
                     st.setCashSub(0);
@@ -320,7 +320,7 @@ class _ToolsTabState extends State<ToolsTab> {
               _CloseStepRow(
                 label: '5. Lock Period & Stamp Snapshot',
                 trailing: _ActionChip(
-                  label: isLocked ? 'Unlock Period' : 'Close & Lock ✓',
+                  label: isLocked ? 'Unlock Period' : 'Close & Lock',
                   accent: isLocked ? c.ochre : c.sage,
                   onTap: () async {
                     await st.toggleLockMonth(st.selectedYm);
@@ -547,7 +547,7 @@ class _ToolsTabState extends State<ToolsTab> {
                                       ),
                                     ),
                                     child: const Text(
-                                      '✓ Approve to Ledger',
+                                      'Approve to Ledger',
                                       style: TextStyle(
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w800,
@@ -629,7 +629,7 @@ class _ToolsTabState extends State<ToolsTab> {
               Row(
                 children: [
                   Expanded(
-                    child: ElevatedButton(
+                    child: ElevatedButton.icon(
                       onPressed: () => widget.onOpenQuickRecord(
                         presetType: TxType.expense,
                       ),
@@ -638,8 +638,12 @@ class _ToolsTabState extends State<ToolsTab> {
                         foregroundColor: const Color(0xFF101412),
                         elevation: 0,
                       ),
-                      child: const Text(
-                        '📷 Scan Receipt',
+                      icon: const Icon(
+                        Icons.document_scanner_outlined,
+                        size: 16,
+                      ),
+                      label: const Text(
+                        'Scan Receipt',
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w800,
@@ -890,7 +894,7 @@ class _ToolsTabState extends State<ToolsTab> {
                   );
                   widget.onToast(
                     v
-                        ? 'Auto-Capture ON (10s Android 16 step: App Info -> ⋮ -> Allow restricted settings -> Enable Listener)'
+                        ? 'Auto-Capture ON (10s Android 16 step: App Info -> Menu -> Allow restricted settings -> Enable Listener)'
                         : 'Auto-Capture OFF (App remains 100% functional)',
                   );
                 },
@@ -968,24 +972,26 @@ class _ToolsTabState extends State<ToolsTab> {
               Row(
                 children: [
                   Expanded(
-                    child: ElevatedButton(
+                    child: ElevatedButton.icon(
                       onPressed: () => _showBackupDialog(context),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: c.sage,
                         foregroundColor: const Color(0xFF101412),
                         elevation: 0,
                       ),
-                      child: const Text(
-                        '🔒 Backup',
+                      icon: const Icon(Icons.lock_outline_rounded, size: 16),
+                      label: const Text(
+                        'Backup',
                         style: TextStyle(fontWeight: FontWeight.w800),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: OutlinedButton(
+                    child: OutlinedButton.icon(
                       onPressed: () => _showRestoreDialog(context),
-                      child: const Text('↺ Restore'),
+                      icon: const Icon(Icons.restore_rounded, size: 16),
+                      label: const Text('Restore'),
                     ),
                   ),
                 ],
@@ -996,7 +1002,7 @@ class _ToolsTabState extends State<ToolsTab> {
               _PrefRow(
                 'Biometric App Lock',
                 _ActionChip(
-                  label: st.settings.biometricLock ? 'ON 🔒' : 'OFF',
+                  label: st.settings.biometricLock ? 'ON' : 'OFF',
                   onTap: () => st.updateSettings(
                     st.settings.copyWith(
                       biometricLock: !st.settings.biometricLock,
@@ -1025,9 +1031,7 @@ class _ToolsTabState extends State<ToolsTab> {
               _PrefRow(
                 'Theme (Washi / Sumi)',
                 _ActionChip(
-                  label: st.settings.isSumiDark
-                      ? '🌙 Sumi Dark'
-                      : '📜 Washi Light',
+                  label: st.settings.isSumiDark ? 'Sumi Dark' : 'Washi Light',
                   onTap: st.toggleTheme,
                 ),
               ),
@@ -1035,13 +1039,13 @@ class _ToolsTabState extends State<ToolsTab> {
                 'Mascot Style',
                 _ActionChip(
                   label: st.settings.preferLineSticker
-                      ? '✨ LINE Stickers'
-                      : '✏️ v3 SVG',
+                      ? 'LINE Stickers'
+                      : 'v3 SVG',
                   onTap: st.toggleMascotStyle,
                 ),
               ),
               _PrefRow(
-                'Privacy Mask (👁)',
+                'Privacy Mask',
                 _ActionChip(
                   label: st.settings.privacyMode ? 'MASKED' : 'VISIBLE',
                   onTap: st.togglePrivacy,
@@ -1124,7 +1128,7 @@ class _ToolsTabState extends State<ToolsTab> {
                   GestureDetector(
                     onTap: st.openSplash,
                     child: Text(
-                      'Launch Splash ↗',
+                      'Launch Splash',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,

@@ -522,13 +522,24 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                           side: BorderSide(color: c.border),
                         ),
                       ),
-                      child: Text(
-                        _ocrBusy ? '...' : '📷 OCR',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: c.ink,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.document_scanner_outlined,
+                            size: 14,
+                            color: c.sage,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            _ocrBusy ? '...' : 'OCR',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: c.ink,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   const SizedBox(width: 6),
@@ -930,23 +941,46 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                           borderRadius: BorderRadius.circular(11),
                           border: isOk ? null : Border.all(color: c.border),
                         ),
-                        child: Text(
-                          isOk
-                              ? (widget.editing != null ? 'Save' : '✓ Log')
-                              : k,
-                          style: NaivesTheme.tabular(
-                            context,
-                            fontSize: is000 ? 13 : 15,
-                            fontWeight: FontWeight.w800,
-                            color: isOk
-                                ? const Color(0xFF101412)
-                                : is000
-                                    ? c.sage
-                                    : isOp
-                                        ? c.indigo
-                                        : c.ink,
-                          ),
-                        ),
+                        child: k == '⌫'
+                            ? Icon(
+                                Icons.backspace_outlined,
+                                size: 18,
+                                color: c.indigo,
+                              )
+                            : isOk
+                                ? Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.check_rounded,
+                                        size: 16,
+                                        color: Color(0xFF101412),
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        widget.editing != null ? 'Save' : 'Log',
+                                        style: NaivesTheme.tabular(
+                                          context,
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w800,
+                                          color: const Color(0xFF101412),
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Text(
+                                    k,
+                                    style: NaivesTheme.tabular(
+                                      context,
+                                      fontSize: is000 ? 13 : 15,
+                                      fontWeight: FontWeight.w800,
+                                      color: is000
+                                          ? c.sage
+                                          : isOp
+                                              ? c.indigo
+                                              : c.ink,
+                                    ),
+                                  ),
                       ),
                     ),
                   );

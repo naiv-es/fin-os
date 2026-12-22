@@ -210,14 +210,14 @@ void main() {
       await tester.pumpAndSettle();
 
       // 2. Privacy Eye masks Rp totals
-      await tester.tap(find.text('👁'));
+      await tester.tap(find.byTooltip('Toggle Privacy Mask'));
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 80)),
       );
       await tester.pumpAndSettle();
       expect(find.text('Rp •••••••'), findsWidgets);
 
-      await tester.tap(find.text('🙈'));
+      await tester.tap(find.byTooltip('Toggle Privacy Mask'));
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 80)),
       );
@@ -239,7 +239,7 @@ void main() {
       await tester.pump();
       expect(find.text('Rp 50.000'), findsOneWidget);
 
-      await tester.tap(find.text('✓ Log'));
+      await tester.tap(find.text('Log'));
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 120)),
       );

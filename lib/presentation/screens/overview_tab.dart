@@ -174,7 +174,11 @@ class OverviewTab extends StatelessWidget {
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: c.border),
                     ),
-                    child: const Text('📥', style: TextStyle(fontSize: 15)),
+                    child: Icon(
+                      Icons.inbox_rounded,
+                      size: 17,
+                      color: c.ochre,
+                    ),
                   ),
                   const SizedBox(width: 9),
                   Expanded(
@@ -345,7 +349,8 @@ class OverviewTab extends StatelessWidget {
           Row(
             children: [
               _QuickPill(
-                label: '📷 OCR',
+                icon: Icons.document_scanner_outlined,
+                label: 'OCR',
                 onTap: () {
                   store.setTab(3);
                   store.setToolsSub(1);
@@ -353,12 +358,14 @@ class OverviewTab extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               _QuickPill(
-                label: '⇄ Move',
+                icon: Icons.swap_horiz_rounded,
+                label: 'Move',
                 onTap: () => onOpenQuickRecord(presetType: TxType.transfer),
               ),
               const SizedBox(width: 6),
               _QuickPill(
-                label: '💳 Pay CC',
+                icon: Icons.credit_card_rounded,
+                label: 'Pay CC',
                 onTap: () => onOpenQuickRecord(
                   presetType: TxType.ccPayment,
                   targetCcId: 'cc_bri',
@@ -366,7 +373,8 @@ class OverviewTab extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               _QuickPill(
-                label: '📋 Close',
+                icon: Icons.fact_check_outlined,
+                label: 'Close',
                 onTap: () {
                   store.setTab(3);
                   store.setToolsSub(0);
@@ -665,8 +673,13 @@ class OverviewTab extends StatelessWidget {
 }
 
 class _QuickPill extends StatelessWidget {
-  const _QuickPill({required this.label, required this.onTap});
+  const _QuickPill({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
 
+  final IconData icon;
   final String label;
   final VoidCallback onTap;
 
@@ -690,14 +703,21 @@ class _QuickPill extends StatelessWidget {
             ),
             child: FittedBox(
               fit: BoxFit.scaleDown,
-              child: Text(
-                label,
-                maxLines: 1,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: c.ink,
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 14, color: c.sage),
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: c.ink,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
