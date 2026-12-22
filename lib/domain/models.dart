@@ -1303,6 +1303,34 @@ class NaivesLedgerSnapshot {
   final List<ReconciliationLog> reconciliationLogs;
   final List<MonthlyClosing> monthlyClosings;
 
+  NaivesLedgerSnapshot copyWith({
+    NaivesSettings? settings,
+    List<Account>? accounts,
+    List<CategoryItem>? categories,
+    List<CicilanPlan>? cicilanPlans,
+    List<LedgerTransaction>? transactions,
+    List<RecurringRule>? recurringRules,
+    List<PortfolioHolding>? holdings,
+    List<PortfolioActivity>? activities,
+    List<PendingCapture>? pendingCaptures,
+    List<ReconciliationLog>? reconciliationLogs,
+    List<MonthlyClosing>? monthlyClosings,
+  }) {
+    return NaivesLedgerSnapshot(
+      settings: settings ?? this.settings,
+      accounts: accounts ?? this.accounts,
+      categories: categories ?? this.categories,
+      cicilanPlans: cicilanPlans ?? this.cicilanPlans,
+      transactions: transactions ?? this.transactions,
+      recurringRules: recurringRules ?? this.recurringRules,
+      holdings: holdings ?? this.holdings,
+      activities: activities ?? this.activities,
+      pendingCaptures: pendingCaptures ?? this.pendingCaptures,
+      reconciliationLogs: reconciliationLogs ?? this.reconciliationLogs,
+      monthlyClosings: monthlyClosings ?? this.monthlyClosings,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         'schema_version': 3,
         'settings': settings.toKeyValues(),

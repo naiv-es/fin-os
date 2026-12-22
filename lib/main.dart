@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/state/fin_os_store.dart';
 import 'core/theme/fin_theme.dart';
+import 'data/in_memory_naives_repository.dart';
 import 'data/naives_repository.dart';
 import 'features/shell/fin_shell.dart';
 import 'presentation/screens/naives_shell.dart';
@@ -39,7 +41,8 @@ class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
       _store = widget.storeOverride!;
       _ownsStore = false;
     } else {
-      _store = NaivesStore(repository: NaivesRepository());
+      final repo = kIsWeb ? InMemoryNaivesRepository() : NaivesRepository();
+      _store = NaivesStore(repository: repo);
       _ownsStore = true;
       _store.init(startWithSplash: widget.startWithSplash);
     }
@@ -76,6 +79,46 @@ class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
           theme: NaivesTheme.build(NaivesColors.washiLight),
           darkTheme: NaivesTheme.build(NaivesColors.sumiDark),
           themeMode: isSumiDark ? ThemeMode.dark : ThemeMode.light,
+          builder: kIsWeb
+              ? (context, child) {
+                  if (child == null) return const SizedBox.shrink();
+                  return LayoutBuilder(
+                    builder: (ctx, constraints) {
+                      if (constraints.maxWidth <= 500) return child;
+                      final frameH = constraints.maxHeight.clamp(680.0, 915.0);
+                      return ColoredBox(
+                        color: isSumiDark
+                            ? const Color(0xFF0A0B0D)
+                            : const Color(0xFFE7E2D8),
+                        child: Center(
+                          child: Container(
+                            width: 412,
+                            height: frameH,
+                            clipBehavior: Clip.antiAlias,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(28),
+                              border: Border.all(
+                                color: isSumiDark
+                                    ? const Color(0xFF282B31)
+                                    : const Color(0xFFD0C9BC),
+                                width: 1.5,
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x55000000),
+                                  blurRadius: 36,
+                                  offset: Offset(0, 14),
+                                ),
+                              ],
+                            ),
+                            child: child,
+                          ),
+                        ),
+                      );
+                    },
+                  );
+                }
+              : null,
           home: NaivesShell(store: _store),
         );
       },
