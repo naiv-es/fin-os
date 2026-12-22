@@ -1,3 +1,3 @@
 {
-  "install": "flutter pub get"
+  "install": "python3 -m pip install --quiet --upgrade pillow pytest"
 }

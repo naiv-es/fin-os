@@ -1,36 +1,56 @@
 ---
-description: Consolidated FinOS architecture constitution — exact-math Two-Ledger SQLite engine, Indonesian Cashflow + Global Portfolio specs, Xiaomi 15T ergonomics, iOS readiness, and Antigravity Mobile rules.
+description: Consolidated architecture constitution, zero-breakage engineering guardrails, Indonesian financial topology, Japanese Washi/Sumi UI standards, and Antigravity Mobile execution rules for Naives Accountant (v3.0).
 ---
 
-# FinOS Constitution (Antigravity Mobile Edition)
+# Naives Accountant — Root Constitution (Antigravity Mobile & Desktop)
 
-## 1. Core Architecture: Two-Ledger Local-First Finance Engine
-FinOS is a zero-server, offline-first Flutter application (`android`, `ios`, `web`) with a strict internal two-ledger separation and zero double-counting:
+**Brand Name:** `naives accountant`
+**Slogan:** *"We are all naive about money, so we trace it."*
+**Target Device:** Xiaomi 15T (Android 16 / HyperOS 3.1, 6.83" 120Hz AMOLED, 2772x1280, 19.5:9)
+**Single Source of Truth:** Local-First Flutter APK (`sqflite` / SQLite v3, pure integer math, zero mandatory paid services).
 
-1. **Ledger 1 — Operational Cashflow (`cash_accounts`, `cash_transactions`, `installment_plans`, `category_budgets`):**
-   - Owns Indonesian Banks (BCA, Mandiri, BNI, BRI, Jago, Blu, SeaBank), E-Wallets/QRIS (GoPay, OVO, Dana, ShopeePay), Cash, Credit Cards, Cicilan/PayLater, Recurring Bills, and Monthly Budgets.
-   - **Credit Card & Cicilan Rule (Non-Negotiable):** A Rp 12,000,000 12x cicilan IMMEDIATELY increases CC/Cicilan liability (reducing available limit and Net Worth by Rp 12,000,000), while only Rp 1,000,000/month counts against Monthly Cashflow Budget as each installment posts.
-   - **Investment Funding Boundary:** Transfers from a bank account into a brokerage use `TransactionType.investmentFunding` (never counted as spending).
+---
 
-2. **Ledger 2 — Capital & Wealth Portfolio (`investment_assets`, `investment_activities`, `long_term_liabilities`, `net_worth_snapshots`):**
-   - Owns IDX Stocks (`.JK`), Reksadana & SBN, Gold, US Stocks/ETFs, Crypto, Real Estate, and Long-Term Loans (KPR, KKB).
-   - **Multi-Currency:** Base `IDR`, secondary `USD` with cached `USD/IDR` rate.
-   - **Cost Basis:** Weighted Average Cost calculated from exact lot activities (`BUY`, `SELL`, `DIVIDEND`, `FEE`, `TAX`), preserving raw lot history for future FIFO toggle.
-   - **Net-Worth Bridge (Zero Double-Counting):**
-     `Net Worth = (Liquid Cash - CC & Cicilan Liabilities) + Investment Portfolio + Property - Long-Term Loans`.
+## 1. Zero-Breakage Engineering Guardrails (Non-Negotiable)
+1. **Strict 3-Layer Isolation:**
+   - `lib/domain/`: Pure Dart accounting engine, integer IDR math, double-entry postings, IDR formatters, RFC-4180 CSV parser, SHA-256 & BRImo/KK-BRI dedupe, reconciliation drift engine, and evaluation scorecard (**ZERO Flutter UI imports**).
+   - `lib/data/`: SQLite repositories and transactional versioned migrations (`docs/SQLITE_SCHEMA_V3.sql`). NEVER `DROP TABLE` user data; copy DB snapshot before any `onUpgrade`.
+   - `lib/presentation/`: Screens, Washi/Sumi theme tokens, lightweight charts, calculator Quick Record sheet, LINE/3D mascot widgets, and 120Hz GPU-only motion. UI refactors MUST NEVER touch `lib/domain/` math.
+2. **Mandatory Verification Gate:** Run `flutter analyze` (0 errors, 0 warnings) AND `flutter test` (100% pass) after every milestone. Never weaken or delete an existing test.
+3. **Incremental Delivery:** Execute ONE milestone per branch/PR (`M1 -> M2 -> M3 -> M4`). Wait for one-handed mobile review approval between milestones.
+4. **Zero Fabrication & Secrets Hygiene:** Never invent user account numbers, CC billing days, or API keys. Never commit secrets to Git or `.agents/environment.json`. Keep BYOK Gemini Vision API key strictly in OS Keystore/Keychain (`flutter_secure_storage`).
 
-3. **Exact Arithmetic (Zero Floating-Point Drift):**
-   - Store all money values in SQLite as exact integer minor units (`int` scaled: IDR whole Rupiah `scale=1`, USD cents `scale=100`, quantities in `1e-8` units) and compute via `BigInt` / `MoneyAmount` helpers. Never accumulate ledger balances with IEEE-754 `double`.
+---
 
-4. **Swappable Repository Boundary:**
-   - All UI and store logic talks to `FinanceRepository` (`SqliteFinanceRepository` now → drop-in `FirestoreFinanceRepository` later).
+## 2. Accounting Invariants (Zero Double-Counting)
+- **Pure Integer Math:** Store ALL IDR amounts as exact `int` (zero `double` drift). Store USD holdings with frozen purchase-time `trade_fx_rate` (`int`) so changing live `usd_idr` updates Market/FX P&L cleanly without mutating historical IDR cost basis.
+- **Opening Balance Cutoff (`opening_balance_date`):** Transactions strictly earlier than an account's `opening_balance_date` MUST NOT mutate its current balance.
+- **Balanced Two-Leg Postings:**
+  - `transfer`: Requires `account_id` + `to_account_id` + optional `fee_idr` (booked separately to `fees` expense). Net Worth delta == `-fee_idr`.
+  - `cc_payment`: Dynamically routes to the exact tapped CC (`cc_bri` -> default `bri`, `cc_bca` -> default `bca`), allowing custom or full statement payment. NEVER hardcode `bca`.
+  - `investment_funding` / `rdn_withdrawal`: Balance-sheet transfer between Bank and RDN/RDL (Net Worth neutral).
+  - `installment_bill`: Unpaid cicilan principal locks CC limit & Net Worth immediately; posting monthly bill tags `linked_cicilan_id` + `installment_no`. Undoing a cicilan installment MUST atomically delete the linked `installment_bill` transaction.
+  - `reconciliation_adj`: Tagged `is_untraced = 1`; feeds **Tracing Accuracy %** (`100% - |Untraced| / TotalOutflow`).
+  - `transaction_splits`: Support multi-source split-tender expenses (e.g., Google Play Balance + ShopeePay).
+- **Period Filtering & Live WIB Clock:** Always derive current dates from `Asia/Jakarta` (WIB, UTC+7). Store ISO `YYYY-MM-DD`. Filter monthly cashflow strictly by selected `YYYY-MM`.
+- **Indonesian Format & Parser:**
+  - Unified `id_ID` locale everywhere (`Rp 185.732.270`, compact `Rp 53,5 Jt` / `Rp 3,00 M`, live typing `IdrThousandsInputFormatter`).
+  - RFC-4180 CSV parser handling quoted commas (`"PLANET BAN, Ceger"`) and trailing decimals (`Rp 41.062,00` -> `41062`, `IDR 400,000.00` -> `400000`).
+  - `UNIQUE(source_hash)` + BRImo QRIS & Kartu Kredit BRI twin-alert merger via `(last6(ref_no), exact_amount_idr, iso_date)`.
 
-## 2. Security, OCR, CSV & Prices
-- **Biometric Lock:** `local_auth` (`FlutterFragmentActivity` on Android, `NSFaceIDUsageDescription` on iOS).
-- **BYOK AI Receipt OCR:** Store user API keys strictly in `flutter_secure_storage` (Keystore/Keychain). Never hardcode keys or commit `.env` secrets.
-- **CSV Importer:** Never fabricate bank CSV headers; provide Indonesian number/date normalization (`Rp`, `1.250.000`, comma decimals, debit/credit inversion) + interactive column mapper + savable presets.
-- **Encrypted Backups:** AES-256-GCM + PBKDF2-HMAC-SHA256 password-protected JSON export/restore + CSV export.
+---
 
-## 3. Xiaomi 15T & iOS Ergonomics
-- 6.83" AMOLED (`2772x1280`, 120Hz): true OLED dark surface (`#0B0F14`–`#121821`), `FontFeature.tabularFigures()`, bottom-35% thumb-zone `<5s` Quick Capture, `>= 48dp` tap targets, `SafeArea`.
-- Verification command: `flutter analyze && flutter test`
+## 3. Personalized Indonesian Topology & Visual Identity
+- **Accounts:** Krom Bank (primary liquidity hub), Bank BCA (myBCA), Bank BRI (BRImo), Bank Mandiri (Livin'), Bank Jago, ShopeePay, GoPay, Google Play Balance, Cash Wallet, Kartu Kredit BRI (primary daily QRIS CC), Kartu Kredit BCA, Flip Clearing Rail (zero-sum transit), BCA RDN TAPRES (Stockbit), BCA RDL TAPRES (P2P).
+- **Investments & Fixed Assets:** Stockbit (IDX), XTB (Global USD), Gotrade/Alpaca (US USD), Bibit/Bareksa (RDPU/SBN/FR), Indodax (Crypto), Modalku (P2P). Vehicles/fixed assets stay strictly separate from Investable FIRE Net Worth (included only in SPT 31 Dec export).
+- **Washi & Sumi Aesthetic:** Matte Sumi Dark (`#111214` canvas, `#191B1F` surface, `#F2EFE9` ink, `#6EA887` sage, `#DF7365` vermilion, `#7A9CC6` indigo, `#D9A65B` ochre) + Washi Light (`#F6F3EC`), 2.5% cached procedural micro-felt paper grain, `tabularFigures()`, 3px left-edge semantic strips, docked center `+` bottom nav (zero floating FAB overlaps), Privacy Eye `👁` mask.
+- **Canonical Mascot Identity:** Chibi accountant with dark **comma hair / middle part**, round wire-rim glasses, deadpan squinted eyes, small dark **beauty mark strictly on character's anatomical right cheek (viewer's left)**, off-white formal shirt, sage tie, and **only right sleeve rolled up**. Assets live in `assets/mascot/` (floating 3D diagonal WebP hero + 6 sliced LINE WebP stickers + v3 SVG fallbacks).
+- **120Hz Motion Rules:** GPU-composited `Transform` & `Opacity` ONLY, 140–240ms `Curves.easeOutCubic`, isolated in `RepaintBoundary`, gated by `MediaQuery.maybeDisableAnimationsOf(context)`.
+
+---
+
+## 4. Antigravity Mobile Execution Protocol
+- Detect runtime first: in **Remote Agents** (cloud sandbox), edit, lint, run `flutter test`, and open clean Git branches/PRs; in **Remote Control**, run device/APK builds.
+- Present short scannable checklists for one-handed mobile review on Xiaomi 15T.
+- Batch clarifying questions into ONE numbered message if critical parameters (such as exact CC statement/due days) are missing.
+- Inspect `preview/naives_accountant_prototype_v3.html` as the exact visual, ergonomic, and functional reference before coding UI screens.
