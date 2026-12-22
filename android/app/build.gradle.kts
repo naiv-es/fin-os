@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.finos.fin_os"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
