@@ -421,6 +421,7 @@ class SyncEngine {
       }
 
       await repository.markPendingOpStatus(op.opId, PendingOpStatus.inFlight);
+      Map<String, Object?> mergedLocal = const {};
       try {
         final decoded =
             Map<String, Object?>.from(jsonDecode(op.payloadJson) as Map);
@@ -431,14 +432,20 @@ class SyncEngine {
           op.entityTable,
           op.entityId,
         );
-        final mergedLocal = <String, Object?>{
+        if (op.opType == PendingOpType.delete && fullLocal == null) {
+          // Local row was purged completely; skip so a partial delete never wedges the queue.
+          await repository.markPendingOpStatus(op.opId, PendingOpStatus.synced);
+          continue;
+        }
+        mergedLocal = <String, Object?>{
           ...?fullLocal,
           ...decoded,
         };
-        mergedLocal['household_id'] =
-            (mergedLocal['household_id'] as String?) ?? s.householdId!;
+        // Always scope pushed rows to the currently authenticated household.
+        mergedLocal['household_id'] = s.householdId!;
+        final rawOwner = (mergedLocal['owner_user_id'] as String?)?.trim();
         mergedLocal['owner_user_id'] =
-            (mergedLocal['owner_user_id'] as String?) ?? s.userId;
+            (rawOwner != null && rawOwner.isNotEmpty) ? rawOwner : s.userId;
         mergedLocal['visibility'] =
             (mergedLocal['visibility'] as String?) ?? 'shared';
         mergedLocal['updated_at_ms'] = op.updatedAtMs;
@@ -448,7 +455,37 @@ class SyncEngine {
         }
 
         final pgRow = SyncableTables.toPostgresRow(op.entityTable, mergedLocal);
-        await gateway.upsertRemoteRow(table: op.entityTable, row: pgRow);
+        try {
+          await gateway.upsertRemoteRow(table: op.entityTable, row: pgRow);
+        } catch (e) {
+          final msg = e.toString();
+          final isRls42501 =
+              msg.contains('42501') || msg.contains('row-level security');
+          final isShared =
+              (mergedLocal['visibility'] as String?) != 'private';
+          final isForeignOwner =
+              (mergedLocal['owner_user_id'] as String?) != s.userId;
+          final isDupSourceHash = op.entityTable == 'transactions' &&
+              (msg.contains('23505') || msg.contains('idx_pg_tx_source_hash'));
+
+          if (isDupSourceHash) {
+            // Identical CSV import already exists in this household; treat as synced.
+            await repository.markPendingOpStatus(
+              op.opId,
+              PendingOpStatus.synced,
+            );
+            pushed++;
+            continue;
+          } else if (isRls42501 && isShared && isForeignOwner) {
+            // Recover from orphaned owner_user_id (e.g. pre-reset test account).
+            // Private partner rows remain strictly blocked by Postgres UPDATE RLS.
+            final retryRow = Map<String, dynamic>.from(pgRow)
+              ..['owner_user_id'] = s.userId;
+            await gateway.upsertRemoteRow(table: op.entityTable, row: retryRow);
+          } else {
+            rethrow;
+          }
+        }
 
         // When flushing a transaction, also flush any child splits idempotently.
         if (op.entityTable == 'transactions') {
@@ -457,20 +494,42 @@ class SyncEngine {
             for (final rawSp in rawSplits) {
               if (rawSp is Map) {
                 final spLocal = Map<String, Object?>.from(rawSp);
-                spLocal['household_id'] =
-                    (spLocal['household_id'] as String?) ?? s.householdId!;
+                spLocal['household_id'] = s.householdId!;
+                final spOwner = (spLocal['owner_user_id'] as String?)?.trim();
                 spLocal['owner_user_id'] =
-                    (spLocal['owner_user_id'] as String?) ?? s.userId;
+                    (spOwner != null && spOwner.isNotEmpty) ? spOwner : s.userId;
                 spLocal['visibility'] =
                     (spLocal['visibility'] as String?) ?? 'shared';
                 spLocal['updated_at_ms'] = op.updatedAtMs;
                 if (op.opType == PendingOpType.delete) {
                   spLocal['deleted_at_ms'] = op.updatedAtMs;
                 }
-                await gateway.upsertRemoteRow(
-                  table: 'transaction_splits',
-                  row: SyncableTables.toPostgresRow('transaction_splits', spLocal),
-                );
+                final spPg =
+                    SyncableTables.toPostgresRow('transaction_splits', spLocal);
+                try {
+                  await gateway.upsertRemoteRow(
+                    table: 'transaction_splits',
+                    row: spPg,
+                  );
+                } catch (e) {
+                  final msg = e.toString();
+                  final isRls42501 =
+                      msg.contains('42501') || msg.contains('row-level security');
+                  final spShared =
+                      (spLocal['visibility'] as String?) != 'private';
+                  if (isRls42501 &&
+                      spShared &&
+                      spPg['owner_user_id'] != s.userId) {
+                    final retrySp = Map<String, dynamic>.from(spPg)
+                      ..['owner_user_id'] = s.userId;
+                    await gateway.upsertRemoteRow(
+                      table: 'transaction_splits',
+                      row: retrySp,
+                    );
+                  } else {
+                    rethrow;
+                  }
+                }
               }
             }
           }
@@ -480,7 +539,9 @@ class SyncEngine {
         pushed++;
       } catch (e) {
         failed++;
-        lastErr = e.toString();
+        final vis = mergedLocal['visibility'] ?? 'shared';
+        lastErr =
+            '[table=${op.entityTable}, id=${op.entityId}, vis=$vis] $e';
         await repository.markPendingOpStatus(
           op.opId,
           PendingOpStatus.failed,

@@ -50,13 +50,13 @@ create table if not exists public.household_invites (
 create index if not exists idx_hh_invites_expiry
   on public.household_invites(household_id, expires_at desc);
 
--- Helper: fast SECURITY DEFINER membership check for RLS policies.
+-- Helper: fast SECURITY DEFINER membership checks for RLS policies.
 create or replace function public.is_household_member(p_household_id text)
 returns boolean
 language sql
 security definer
 stable
-set search_path = public
+set search_path = public, extensions
 as $$
   select exists (
     select 1
@@ -66,7 +66,27 @@ as $$
   );
 $$;
 
--- Helper: server-side LWW monotonic guard (UTC milliseconds).
+create or replace function public.is_user_in_household(
+  p_household_id text,
+  p_user_id uuid
+)
+returns boolean
+language sql
+security definer
+stable
+set search_path = public, extensions
+as $$
+  select exists (
+    select 1
+    from public.household_members hm
+    where hm.household_id = p_household_id
+      and hm.user_id = p_user_id
+  );
+$$;
+
+-- Helper: server-side LWW monotonic guard (UTC milliseconds) + owner/visibility guard.
+-- Keeps original owner_user_id immutable on updates and prevents non-owners from
+-- flipping a shared row to private.
 create or replace function public.enforce_lww_updated_at_ms()
 returns trigger
 language plpgsql
@@ -74,6 +94,13 @@ as $$
 begin
   if new.updated_at_ms < old.updated_at_ms then
     return old;
+  end if;
+  -- Owner identity and household membership of an existing row are immutable.
+  new.owner_user_id := old.owner_user_id;
+  new.household_id := old.household_id;
+  -- Only the row owner may change visibility between shared and private.
+  if auth.uid() is not null and auth.uid() <> old.owner_user_id then
+    new.visibility := old.visibility;
   end if;
   return new;
 end;
@@ -371,10 +398,12 @@ begin
       tbl, tbl
     );
 
-    -- INSERT: household member AND owner_user_id matches auth.uid()
+    -- INSERT / UPSERT: household member AND (own row OR shared row owned by same-household member).
+    -- Required because PostgreSQL evaluates INSERT WITH CHECK on INSERT ... ON CONFLICT DO UPDATE.
+    -- Private rows remain strictly restricted to owner_user_id = auth.uid().
     execute format('drop policy if exists "%s_rls_insert" on public.%I;', tbl, tbl);
     execute format(
-      'create policy "%s_rls_insert" on public.%I for insert with check (public.is_household_member(household_id) and owner_user_id = auth.uid());',
+      'create policy "%s_rls_insert" on public.%I for insert with check (public.is_household_member(household_id) and (owner_user_id = auth.uid() or (visibility = ''shared'' and public.is_user_in_household(household_id, owner_user_id))));',
       tbl, tbl
     );
 
@@ -695,6 +724,7 @@ grant select, insert, update on table
 to authenticated;
 
 grant execute on function public.is_household_member(text) to authenticated;
+grant execute on function public.is_user_in_household(text, uuid) to authenticated;
 grant execute on function public.create_household(text, text) to authenticated;
 grant execute on function public.ensure_default_household(text, text) to authenticated;
 grant execute on function public.create_household_invite(text, text, integer) to authenticated;
