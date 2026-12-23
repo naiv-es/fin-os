@@ -14,6 +14,7 @@ import '../../domain/csv_dedupe_engine.dart';
 import '../../domain/ledger_engine.dart';
 import '../../domain/models.dart';
 import '../../domain/seed_data.dart';
+import '../../domain/sync_rules.dart';
 import '../../domain/wib_clock.dart';
 
 /// Unified presentation state controller coordinating pure Dart domain math,
@@ -30,16 +31,20 @@ class NaivesStore extends ChangeNotifier {
     HouseholdSyncGateway? syncGateway,
     SyncEngine? syncEngine,
     WibClock? clock,
+    HouseholdIdentity? identityOverride,
   })  : security = security ?? NaivesSecurityService(),
         ocr = ocr ?? NaivesOcrService(clock: clock),
         notifications = notifications ?? NaivesNotificationService(clock: clock),
         autoCapture = autoCapture ?? NaivesAutoCaptureService(clock: clock),
         householdSync = householdSync ?? NaivesHouseholdSyncAdapter(),
-        clock = clock ?? WibClock() {
+        clock = clock ?? WibClock(),
+        identity = identityOverride ?? HouseholdIdentity.forPlatform(isWeb: kIsWeb) {
     this.syncEngine = syncEngine ??
         SyncEngine(
           repository: repository,
           gateway: syncGateway ?? SupabaseHouseholdGateway(),
+          autoJoinDefaultHousehold: true,
+          defaultIdentity: identity,
           onLocalDataChanged: () => reload(scheduleRemotePush: false),
           onStateChanged: () {
             if (_ready) {
@@ -58,6 +63,7 @@ class NaivesStore extends ChangeNotifier {
   final NaivesHouseholdSyncAdapter householdSync;
   late final SyncEngine syncEngine;
   final WibClock clock;
+  final HouseholdIdentity identity;
 
   bool _ready = false;
   bool _locked = false;
@@ -265,7 +271,19 @@ class NaivesStore extends ChangeNotifier {
     final s = await syncEngine.signUp(
       email: email,
       password: password,
-      displayName: displayName,
+      displayName: displayName.trim().isEmpty ? identity.selfName : displayName,
+    );
+    await reload(scheduleRemotePush: false);
+    return s;
+  }
+
+  Future<HouseholdSession> ensureDefaultHousehold({
+    String? displayName,
+    String? preferredRole,
+  }) async {
+    final s = await syncEngine.ensureDefaultHousehold(
+      displayName: displayName ?? identity.selfName,
+      preferredRole: preferredRole ?? identity.preferredRole,
     );
     await reload(scheduleRemotePush: false);
     return s;

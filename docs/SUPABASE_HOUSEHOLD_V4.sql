@@ -397,6 +397,7 @@ end $$;
 -- ----------------------------------------------------------------------------
 -- 4. SECURITY DEFINER RPCs: Create Household, 6-Digit Invite, Join & Keep-Alive
 -- ----------------------------------------------------------------------------
+drop function if exists public.create_household(text, text);
 create or replace function public.create_household(
   p_name text,
   p_display_name text default ''
@@ -404,7 +405,7 @@ create or replace function public.create_household(
 returns jsonb
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   v_uid uuid := auth.uid();
@@ -447,6 +448,102 @@ begin
 end;
 $$;
 
+-- Zero-friction single-household auto-join for Vian (Android APK) & Shella (Web PWA).
+-- Strict 2-member cap + advisory lock prevents race conditions or extra sign-ins.
+drop function if exists public.ensure_default_household(text, text);
+create or replace function public.ensure_default_household(
+  p_display_name text default '',
+  p_preferred_role text default 'owner'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_clean_name text := coalesce(nullif(trim(p_display_name), ''), 'Member');
+  v_existing_hh text;
+  v_existing_name text;
+  v_existing_role text;
+  v_existing_display text;
+  v_target_hh text;
+  v_target_name text;
+  v_member_count integer;
+  v_has_owner boolean;
+  v_assigned_role text;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('naives_default_household_lock'));
+
+  select hm.household_id, h.name, hm.role, hm.display_name
+    into v_existing_hh, v_existing_name, v_existing_role, v_existing_display
+  from public.household_members hm
+  join public.households h on h.id = hm.household_id
+  where hm.user_id = v_uid
+  limit 1;
+
+  if v_existing_hh is not null then
+    if coalesce(trim(v_existing_display), '') = '' and v_clean_name <> 'Member' then
+      update public.household_members
+      set display_name = v_clean_name
+      where household_id = v_existing_hh and user_id = v_uid;
+      v_existing_display := v_clean_name;
+    end if;
+    return jsonb_build_object(
+      'household_id', v_existing_hh,
+      'name', v_existing_name,
+      'role', v_existing_role,
+      'display_name', coalesce(nullif(trim(v_existing_display), ''), v_clean_name)
+    );
+  end if;
+
+  select id, name
+    into v_target_hh, v_target_name
+  from public.households
+  order by case when id = 'naives-household-main' then 0 else 1 end, created_at asc
+  limit 1;
+
+  if v_target_hh is null then
+    v_target_hh := 'naives-household-main';
+    v_target_name := 'Vian & Shella';
+    insert into public.households(id, name, created_by)
+    values (v_target_hh, v_target_name, v_uid);
+  end if;
+
+  select count(*), coalesce(bool_or(role = 'owner'), false)
+    into v_member_count, v_has_owner
+  from public.household_members
+  where household_id = v_target_hh;
+
+  if v_member_count >= 2 then
+    raise exception 'Household already has 2 members';
+  end if;
+
+  if p_preferred_role = 'owner' and not v_has_owner then
+    v_assigned_role := 'owner';
+  elsif not v_has_owner and v_member_count = 0 and p_preferred_role <> 'partner' then
+    v_assigned_role := 'owner';
+  else
+    v_assigned_role := case when p_preferred_role = 'partner' or v_has_owner then 'partner' else 'owner' end;
+  end if;
+
+  insert into public.household_members(household_id, user_id, role, display_name)
+  values (v_target_hh, v_uid, v_assigned_role, v_clean_name);
+
+  return jsonb_build_object(
+    'household_id', v_target_hh,
+    'name', v_target_name,
+    'role', v_assigned_role,
+    'display_name', v_clean_name
+  );
+end;
+$$;
+
+drop function if exists public.create_household_invite(text, text, integer);
 create or replace function public.create_household_invite(
   p_household_id text,
   p_code_hash text,
@@ -455,7 +552,7 @@ create or replace function public.create_household_invite(
 returns jsonb
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   v_uid uuid := auth.uid();
@@ -496,6 +593,7 @@ begin
 end;
 $$;
 
+drop function if exists public.join_household_by_code(text, text);
 create or replace function public.join_household_by_code(
   p_code text,
   p_display_name text default ''
@@ -503,7 +601,7 @@ create or replace function public.join_household_by_code(
 returns jsonb
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   v_uid uuid := auth.uid();
@@ -564,6 +662,7 @@ begin
 end;
 $$;
 
+drop function if exists public.health_ping();
 create or replace function public.health_ping()
 returns jsonb
 language sql
@@ -574,6 +673,9 @@ as $$
 $$;
 
 grant execute on function public.create_household(text, text) to authenticated;
+grant execute on function public.ensure_default_household(text, text) to authenticated;
 grant execute on function public.create_household_invite(text, text, integer) to authenticated;
 grant execute on function public.join_household_by_code(text, text) to authenticated;
 grant execute on function public.health_ping() to anon, authenticated;
+
+notify pgrst, 'reload schema';

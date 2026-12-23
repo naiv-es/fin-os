@@ -12,6 +12,42 @@ import 'models.dart';
 /// - FK-safe sync table ordering and primary key mapping
 ///
 /// ZERO Flutter or Supabase imports (Gate 1 strict domain isolation).
+/// Platform-aware default household identity mapping:
+/// - Android / Native APK -> Vian (`owner`)
+/// - Web PWA              -> Shella (`partner`)
+class HouseholdIdentity {
+  const HouseholdIdentity({
+    required this.selfName,
+    required this.partnerName,
+    required this.preferredRole,
+    required this.platformLabel,
+  });
+
+  final String selfName;
+  final String partnerName;
+  final String preferredRole;
+  final String platformLabel;
+
+  static const String defaultHouseholdName = 'Vian & Shella';
+
+  static const HouseholdIdentity vianAndroid = HouseholdIdentity(
+    selfName: 'Vian',
+    partnerName: 'Shella',
+    preferredRole: 'owner',
+    platformLabel: 'Android APK',
+  );
+
+  static const HouseholdIdentity shellaWeb = HouseholdIdentity(
+    selfName: 'Shella',
+    partnerName: 'Vian',
+    preferredRole: 'partner',
+    platformLabel: 'Web PWA',
+  );
+
+  static HouseholdIdentity forPlatform({required bool isWeb}) =>
+      isWeb ? shellaWeb : vianAndroid;
+}
+
 class SyncableTables {
   SyncableTables._();
 
@@ -47,18 +83,47 @@ class SyncableTables {
     'monthly_closings': {'is_locked'},
   };
 
+  /// Text columns that are `NOT NULL DEFAULT ''` in Postgres but nullable in SQLite.
+  static const Map<String, Set<String>> nonNullTextColumnsByTable = {
+    'transactions': {'note'},
+    'portfolio_activities': {'note'},
+    'reconciliation_logs': {'note'},
+  };
+
+  /// Orders `accounts` rows so parent funding accounts (`default_funding_account_id == null`)
+  /// are always inserted/pushed before child credit cards referencing them.
+  static List<T> sortAccountsForFkOrder<T>(
+    List<T> items,
+    String? Function(T) getFundingAccountId,
+  ) {
+    final parents = <T>[];
+    final children = <T>[];
+    for (final item in items) {
+      final ref = getFundingAccountId(item);
+      if (ref == null || ref.isEmpty) {
+        parents.add(item);
+      } else {
+        children.add(item);
+      }
+    }
+    return [...parents, ...children];
+  }
+
   /// Converts a local SQLite row map (`0`/`1` ints) to a Postgres/Supabase JSON payload.
   static Map<String, dynamic> toPostgresRow(
     String table,
     Map<String, Object?> localRow,
   ) {
     final boolCols = booleanColumnsByTable[table] ?? const <String>{};
+    final nonNullTextCols = nonNullTextColumnsByTable[table] ?? const <String>{};
     final out = <String, dynamic>{};
     for (final entry in localRow.entries) {
       if (entry.key == 'splits') continue;
       final v = entry.value;
       if (boolCols.contains(entry.key) && v != null) {
         out[entry.key] = v is bool ? v : ((v as num).toInt() != 0);
+      } else if (nonNullTextCols.contains(entry.key) && v == null) {
+        out[entry.key] = '';
       } else {
         out[entry.key] = v;
       }
@@ -72,6 +137,7 @@ class SyncableTables {
     Map<String, dynamic> remoteRow,
   ) {
     final boolCols = booleanColumnsByTable[table] ?? const <String>{};
+    final nonNullTextCols = nonNullTextColumnsByTable[table] ?? const <String>{};
     final out = <String, Object?>{};
     for (final entry in remoteRow.entries) {
       if (entry.key == 'splits') continue;
@@ -84,6 +150,8 @@ class SyncableTables {
         } else {
           out[entry.key] = (v.toString() == 'true' || v.toString() == '1') ? 1 : 0;
         }
+      } else if (nonNullTextCols.contains(entry.key) && v == null) {
+        out[entry.key] = '';
       } else {
         out[entry.key] = v;
       }

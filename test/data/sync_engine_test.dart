@@ -146,6 +146,60 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
   }
 
   @override
+  Future<HouseholdSession> ensureDefaultHousehold({
+    String displayName = '',
+    String preferredRole = 'owner',
+  }) async {
+    final s = _session;
+    if (s == null) throw StateError('Not signed in');
+    final existingMem = server.memberByUser[s.userId];
+    if (existingMem != null) {
+      final hh = server.households[existingMem.householdId]!;
+      _session = s.copyWith(
+        householdId: hh.id,
+        householdName: hh.name,
+        role: existingMem.role,
+        displayName: displayName.trim().isEmpty ? s.displayName : displayName.trim(),
+      );
+      return _session!;
+    }
+    String hhId;
+    String hhName;
+    if (server.households.containsKey('naives-household-main')) {
+      hhId = 'naives-household-main';
+      hhName = server.households[hhId]!.name;
+    } else if (server.households.isNotEmpty) {
+      final first = server.households.values.first;
+      hhId = first.id;
+      hhName = first.name;
+    } else {
+      hhId = 'naives-household-main';
+      hhName = HouseholdIdentity.defaultHouseholdName;
+      server.households[hhId] = (id: hhId, name: hhName);
+    }
+    final existingMembers = server.memberByUser.values
+        .where((m) => m.householdId == hhId)
+        .toList();
+    if (existingMembers.length >= 2) {
+      throw StateError('Household already has 2 members');
+    }
+    final hasOwner = existingMembers.any((m) => m.role == 'owner');
+    final role = (!hasOwner && preferredRole == 'owner')
+        ? 'owner'
+        : (!hasOwner && existingMembers.isEmpty && preferredRole != 'partner')
+            ? 'owner'
+            : (preferredRole == 'partner' || hasOwner ? 'partner' : 'owner');
+    server.memberByUser[s.userId] = (householdId: hhId, role: role);
+    _session = s.copyWith(
+      householdId: hhId,
+      householdName: hhName,
+      role: role,
+      displayName: displayName.trim().isEmpty ? 'Member' : displayName.trim(),
+    );
+    return _session!;
+  }
+
+  @override
   Future<HouseholdInviteResult> generateInviteCode({
     required String householdId,
     int ttlMinutes = 15,
@@ -636,6 +690,159 @@ void main() {
         await store.syncEngine.dispose();
         await repo.close();
       });
+    });
+  });
+
+  group('Sub-Phase 4E — Auto-Identity & DB Relation Integrity', () {
+    test('HouseholdIdentity maps native APK -> Vian (owner) and Web PWA -> Shella (partner)', () {
+      final android = HouseholdIdentity.forPlatform(isWeb: false);
+      final web = HouseholdIdentity.forPlatform(isWeb: true);
+      expect(android.selfName, 'Vian');
+      expect(android.partnerName, 'Shella');
+      expect(android.preferredRole, 'owner');
+      expect(web.selfName, 'Shella');
+      expect(web.partnerName, 'Vian');
+      expect(web.preferredRole, 'partner');
+    });
+
+    test('toPostgresRow coalesces nullable note to empty string and sortAccountsForFkOrder puts banks before CCs', () {
+      for (final tbl in ['transactions', 'portfolio_activities', 'reconciliation_logs']) {
+        final pg = SyncableTables.toPostgresRow(tbl, {'id': 'x', 'note': null});
+        expect(pg['note'], '');
+      }
+      final ordered = SyncableTables.sortAccountsForFkOrder<Map<String, Object?>>(
+        [
+          {'id': 'cc_bri', 'default_funding_account_id': 'bri'},
+          {'id': 'cc_bca', 'default_funding_account_id': 'bca'},
+          {'id': 'bri', 'default_funding_account_id': null},
+          {'id': 'bca', 'default_funding_account_id': null},
+        ],
+        (r) => r['default_funding_account_id'] as String?,
+      );
+      expect(ordered.map((r) => r['id']).toList(), ['bri', 'bca', 'cc_bri', 'cc_bca']);
+    });
+
+    test('Zero-invite auto-join links Vian & Shella, blocks 3rd user, and prevents seed overwrite', () async {
+      final server = FakeSupabaseServer();
+      final repoVian = NaivesRepository.inMemory();
+      final repoShella = NaivesRepository.inMemory();
+      final repoStranger = NaivesRepository.inMemory();
+      await repoVian.init();
+      await repoShella.init();
+      await repoStranger.init();
+
+      final snapV = await repoVian.loadOrSeed(includeDemoData: false);
+      await repoShella.loadOrSeed(includeDemoData: false);
+      await repoStranger.loadOrSeed(includeDemoData: false);
+
+      // Vian customizes krom opening balance before connecting.
+      final kromVian = snapV.accounts.firstWhere((a) => a.id == 'krom');
+      await repoVian.upsertAccount(
+        kromVian.copyWith(openingBalanceIdr: 99999999),
+      );
+
+      final syncVian = SyncEngine(
+        repository: repoVian,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.vianAndroid,
+      );
+      final syncShella = SyncEngine(
+        repository: repoShella,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.shellaWeb,
+      );
+      final syncStranger = SyncEngine(
+        repository: repoStranger,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.shellaWeb,
+      );
+
+      // Vian signs up -> auto-creates & joins 'Vian & Shella' as owner.
+      final vSess = await syncVian.signUp(email: 'vian@example.com', password: 'password123');
+      expect(vSess.householdId, 'naives-household-main');
+      expect(vSess.householdName, 'Vian & Shella');
+      expect(vSess.role, 'owner');
+      expect(vSess.displayName, 'Vian');
+
+      // Shella signs up on Web -> auto-joins SAME household as partner without any code!
+      final sSess = await syncShella.signUp(email: 'shella@example.com', password: 'password123');
+      expect(sSess.householdId, 'naives-household-main');
+      expect(sSess.role, 'partner');
+      expect(sSess.displayName, 'Shella');
+
+      // Seed-collision protection: Shella MUST receive Vian's 99,999,999 krom balance!
+      final shellaSnap = await repoShella.loadSnapshot();
+      final kromOnShella = shellaSnap!.accounts.firstWhere((a) => a.id == 'krom');
+      expect(kromOnShella.openingBalanceIdr, 99999999);
+
+      // 3rd user MUST be blocked by strict 2-member household cap.
+      await expectLater(
+        syncStranger.signUp(email: 'stranger@example.com', password: 'password123'),
+        throwsA(predicate((e) => e.toString().contains('2 members'))),
+      );
+
+      await syncVian.dispose();
+      await syncShella.dispose();
+      await syncStranger.dispose();
+      await repoVian.close();
+      await repoShella.close();
+      await repoStranger.close();
+      server.dispose();
+    });
+
+    test('Editing a split-tender transaction enqueues delete tombstones for removed splits', () async {
+      final repo = NaivesRepository.inMemory(
+        householdId: 'naives-household-main',
+        ownerUserId: 'user-vian',
+      );
+      await repo.init();
+      final snap = await repo.loadOrSeed(includeDemoData: false);
+      final catId = snap.categories.first.id;
+
+      final txId = UuidV7.generate();
+      final sp1 = TransactionSplit(
+        id: 'sp-1',
+        transactionId: txId,
+        accountId: 'gopay',
+        amountIdr: 40000,
+      );
+      final sp2 = TransactionSplit(
+        id: 'sp-2',
+        transactionId: txId,
+        accountId: 'shopeepay',
+        amountIdr: 60000,
+      );
+      final tx = LedgerTransaction(
+        id: txId,
+        txDate: '2026-12-23',
+        txType: TxType.expense,
+        accountId: 'gopay',
+        amountIdr: 100000,
+        categoryId: catId,
+        merchant: 'Lunch Split',
+        createdAt: '2026-12-23T10:00:00+07:00',
+        updatedAt: '2026-12-23T10:00:00+07:00',
+        splits: [sp1, sp2],
+      );
+      await repo.upsertTransaction(tx);
+
+      // Remove sp-2 and put full 100000 on sp-1.
+      await repo.upsertTransaction(
+        tx.copyWith(
+          splits: [TransactionSplit(id: 'sp-1', transactionId: txId, accountId: 'gopay', amountIdr: 100000)],
+        ),
+      );
+
+      final ops = await repo.loadFlushablePendingOps();
+      final sp2DeleteOps = ops.where(
+        (o) => o.entityTable == 'transaction_splits' && o.entityId == 'sp-2' && o.opType == PendingOpType.delete,
+      );
+      expect(sp2DeleteOps.length, 1);
+
+      await repo.close();
     });
   });
 }

@@ -44,23 +44,25 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
     String? hhId;
     String? hhName;
     String? role;
+    String? displayName;
     try {
       final rows = await _client
           .from('household_members')
-          .select('household_id, role, households(name)')
+          .select('household_id, role, display_name, households(name)')
           .eq('user_id', user.id)
           .limit(1);
       if (rows.isNotEmpty) {
         final r = rows.first;
         hhId = r['household_id'] as String?;
         role = r['role'] as String?;
+        displayName = r['display_name'] as String?;
         final hh = r['households'];
         if (hh is Map<String, dynamic>) {
           hhName = hh['name'] as String?;
         }
       }
     } catch (_) {
-      // Member may not have created/joined a household yet.
+      // Member may not have joined a household yet.
     }
 
     _cachedSession = HouseholdSession(
@@ -69,6 +71,7 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
       householdId: hhId,
       householdName: hhName,
       role: role,
+      displayName: displayName,
     );
     return _cachedSession;
   }
@@ -110,9 +113,10 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
           : {'display_name': displayName.trim()},
     );
     final user = res.user;
-    if (user == null) {
+    if (user == null || res.session == null) {
       throw StateError(
-        'Account created. Check your email to confirm before signing in.',
+        'Account created. Please confirm your email first, or turn off '
+        '"Confirm email" in Supabase → Authentication → Providers → Email.',
       );
     }
     return (await _hydrateSessionFromUser(user))!;
@@ -153,6 +157,38 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
       householdId: map['household_id'] as String?,
       householdName: map['name'] as String? ?? cleanName,
       role: map['role'] as String? ?? 'owner',
+      displayName: displayName.trim().isEmpty
+          ? _cachedSession?.displayName
+          : displayName.trim(),
+    );
+    return _cachedSession!;
+  }
+
+  @override
+  Future<HouseholdSession> ensureDefaultHousehold({
+    String displayName = '',
+    String preferredRole = 'owner',
+  }) async {
+    final res = await _client.rpc<dynamic>(
+      'ensure_default_household',
+      params: {
+        'p_display_name': displayName.trim(),
+        'p_preferred_role': preferredRole.trim().isEmpty
+            ? 'owner'
+            : preferredRole.trim(),
+      },
+    );
+    final map = Map<String, dynamic>.from(res as Map);
+    final user = _client.auth.currentUser;
+    _cachedSession = HouseholdSession(
+      userId: user?.id ?? _cachedSession?.userId ?? '',
+      email: user?.email ?? _cachedSession?.email ?? '',
+      householdId: map['household_id'] as String?,
+      householdName: map['name'] as String? ??
+          HouseholdIdentity.defaultHouseholdName,
+      role: map['role'] as String? ?? preferredRole,
+      displayName: (map['display_name'] as String?) ??
+          (displayName.trim().isEmpty ? null : displayName.trim()),
     );
     return _cachedSession!;
   }

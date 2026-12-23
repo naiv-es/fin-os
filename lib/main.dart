@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -76,6 +78,7 @@ class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
         return MaterialApp(
           title: 'naives accountant',
           debugShowCheckedModeBanner: false,
+          scrollBehavior: const _NaivesScrollBehavior(),
           theme: NaivesTheme.build(NaivesColors.washiLight),
           darkTheme: NaivesTheme.build(NaivesColors.sumiDark),
           themeMode: isSumiDark ? ThemeMode.dark : ThemeMode.light,
@@ -146,4 +149,17 @@ class FinOsApp extends StatelessWidget {
       ),
     );
   }
+}
+
+class _NaivesScrollBehavior extends MaterialScrollBehavior {
+  const _NaivesScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.invertedStylus,
+      };
 }

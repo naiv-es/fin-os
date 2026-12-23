@@ -8,12 +8,11 @@ import '../screens/quick_record_sheet.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
 
-/// Vault Onboarding & Live Sync Card for Supabase Household v4 (Sub-Phase 4B):
-/// - Email/Password Sign-In & Sign-Up
-/// - Create Household
-/// - Generate 6-Digit Partner Invite Code (15-min SHA-256 hashed)
-/// - Join Household via `join_household_by_code` RPC
-/// - Manual Sync Now & Pending Outbox status
+/// Zero-Friction Household Sync Card (v4):
+/// - Auto-identifies Android APK as **Vian** (`owner`) and Web PWA as **Shella** (`partner`).
+/// - Automatically joins/creates the shared **Vian & Shella** household on sign-in/sign-up
+///   via `ensure_default_household()` (zero 6-digit invite codes required).
+/// - Keeps manual 6-digit invite flow collapsed under "Advanced" for optional fallback.
 class HouseholdSyncCard extends StatefulWidget {
   const HouseholdSyncCard({
     super.key,
@@ -31,28 +30,30 @@ class HouseholdSyncCard extends StatefulWidget {
 class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
-  final _displayNameCtrl = TextEditingController();
-  final _householdNameCtrl = TextEditingController(text: 'Our Household');
   final _inviteCodeCtrl = TextEditingController();
   bool _busy = false;
+  String? _inlineError;
 
   @override
   void dispose() {
     _emailCtrl.dispose();
     _passCtrl.dispose();
-    _displayNameCtrl.dispose();
-    _householdNameCtrl.dispose();
     _inviteCodeCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _runAction(Future<void> Function() fn) async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _inlineError = null;
+    });
     try {
       await fn();
     } catch (e) {
-      widget.onToast(e.toString().replaceFirst('Exception: ', ''));
+      final msg = e.toString().replaceFirst('Exception: ', '').replaceFirst('StateError: ', '');
+      if (mounted) setState(() => _inlineError = msg);
+      widget.onToast(msg);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -62,20 +63,22 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
     final st = widget.store;
+    final id = st.identity;
     final syncState = st.syncState;
     final session = st.householdSession;
     final invite = st.activeInvite;
+    final resolvedDisplayName = (session?.displayName?.trim().isNotEmpty ?? false)
+        ? session!.displayName!.trim()
+        : id.selfName;
 
     final (pillText, pillColor, pillBg) = switch (syncState) {
       SyncEngineState.offlineUnconfigured => ('Local-Only', c.ink2, c.elevated),
       SyncEngineState.signedOut => ('Signed Out', c.ochre, c.ochreBg),
-      SyncEngineState.needsHousehold => ('Setup Needed', c.indigo, c.indigoBg),
+      SyncEngineState.needsHousehold => ('Tap to Link', c.indigo, c.indigoBg),
       SyncEngineState.syncing => ('Syncing...', c.indigo, c.indigoBg),
       SyncEngineState.error => ('Sync Error', c.vermilion, c.vermilionBg),
       SyncEngineState.idle => (
-          st.pendingOpsCount > 0
-              ? '${st.pendingOpsCount} Pending'
-              : 'Synced',
+          st.pendingOpsCount > 0 ? '${st.pendingOpsCount} Pending' : 'Synced',
           c.sage,
           c.sageBg,
         ),
@@ -104,8 +107,8 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Android APK + iPhone 16 PWA • Realtime LWW + Private RLS',
-                      maxLines: 2,
+                      '${id.selfName} • ${id.platformLabel} → ${HouseholdIdentity.defaultHouseholdName}',
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 10.5, color: c.ink2),
                     ),
@@ -122,11 +125,27 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
           ),
           const SizedBox(height: 10),
 
+          if (_inlineError != null) ...[
+            Container(
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: c.vermilionBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: c.vermilion.withValues(alpha: 0.4)),
+              ),
+              child: Text(
+                _inlineError!,
+                style: TextStyle(fontSize: 11, color: c.vermilion, height: 1.3),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+
           if (syncState == SyncEngineState.offlineUnconfigured) ...[
             Text(
-              'Running in full offline local-only mode (Drift SQLite v4). '
+              'Running in full offline local-only mode (Drift SQLite v4) as ${id.selfName}. '
               'Build with --dart-define=SUPABASE_URL=... and --dart-define=SUPABASE_ANON_KEY=... '
-              'to enable 2-user household sync.',
+              'to enable automatic cloud sync with ${id.partnerName}.',
               style: TextStyle(fontSize: 11, color: c.ink2, height: 1.35),
             ),
             const SizedBox(height: 6),
@@ -140,10 +159,39 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
               ),
             ),
           ] else if (session == null) ...[
-            // Step 1: Email/Password Sign-In or Create Account
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: c.elevated,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: c.border),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    id.selfName == 'Shella'
+                        ? Icons.language_rounded
+                        : Icons.phone_android_rounded,
+                    size: 16,
+                    color: c.sage,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'This device connects automatically as ${id.selfName} (${id.platformLabel}). '
+                      'No invite code needed.',
+                      style: TextStyle(fontSize: 11, color: c.ink2, height: 1.25),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
             TextField(
               controller: _emailCtrl,
               keyboardType: TextInputType.emailAddress,
+              textInputAction: TextInputAction.next,
+              autofillHints: const [AutofillHints.email],
               decoration: const InputDecoration(
                 labelText: 'Email',
                 hintText: 'you@example.com',
@@ -153,6 +201,8 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
             TextField(
               controller: _passCtrl,
               obscureText: true,
+              textInputAction: TextInputAction.done,
+              autofillHints: const [AutofillHints.password],
               decoration: const InputDecoration(
                 labelText: 'Password',
                 hintText: 'Min. 8 characters',
@@ -166,135 +216,27 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                     onPressed: _busy
                         ? null
                         : () => _runAction(() async {
-                              await st.signInHousehold(
+                              if (_emailCtrl.text.trim().isEmpty ||
+                                  _passCtrl.text.isEmpty) {
+                                throw ArgumentError('Enter email and password.');
+                              }
+                              final s = await st.signInHousehold(
                                 email: _emailCtrl.text,
                                 password: _passCtrl.text,
                               );
-                              widget.onToast('Signed in to Household Sync');
+                              widget.onToast(
+                                'Connected as ${id.selfName} • ${s.householdName ?? HouseholdIdentity.defaultHouseholdName}',
+                              );
                             }),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: c.sage,
                       foregroundColor: const Color(0xFF101412),
                       elevation: 0,
+                      minimumSize: const Size(0, 44),
                     ),
-                    child: const Text(
-                      'Sign In',
-                      style: TextStyle(fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: _busy
-                        ? null
-                        : () => _runAction(() async {
-                              await st.signUpHousehold(
-                                email: _emailCtrl.text,
-                                password: _passCtrl.text,
-                                displayName: _displayNameCtrl.text,
-                              );
-                              widget.onToast('Account created & signed in');
-                            }),
-                    child: const Text('Create Account'),
-                  ),
-                ),
-              ],
-            ),
-          ] else if (!session.hasHousehold) ...[
-            // Step 2: Create Household OR Join via 6-Digit Invite Code
-            Text(
-              'Signed in as ${session.email}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: c.ink,
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _displayNameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Your Display Name (optional)',
-                hintText: 'e.g. Husband / Wife',
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'Option A — Start a New Household',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: c.sage,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _householdNameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Household Name',
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: _busy
-                      ? null
-                      : () => _runAction(() async {
-                            final s = await st.createHousehold(
-                              name: _householdNameCtrl.text,
-                              displayName: _displayNameCtrl.text,
-                            );
-                            widget.onToast(
-                              'Created household "${s.householdName ?? 'Household'}"',
-                            );
-                          }),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: c.sage,
-                    foregroundColor: const Color(0xFF101412),
-                    elevation: 0,
-                  ),
-                  child: const Text(
-                    'Create',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Divider(color: c.border, height: 1),
-            const SizedBox(height: 10),
-            Text(
-              'Option B — Join Partner with 6-Digit Code',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: c.indigo,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _inviteCodeCtrl,
-                    keyboardType: TextInputType.number,
-                    maxLength: 6,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    style: NaivesTheme.tabular(
-                      context,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                    ),
-                    decoration: const InputDecoration(
-                      labelText: '6-Digit Invite Code',
-                      counterText: '',
-                      hintText: '123456',
+                    child: Text(
+                      _busy ? 'Connecting...' : 'Connect as ${id.selfName}',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                   ),
                 ),
@@ -303,24 +245,60 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                   onPressed: _busy
                       ? null
                       : () => _runAction(() async {
-                            final code = _inviteCodeCtrl.text.trim();
-                            if (!InviteCodeHelper.isValid6DigitCode(code)) {
-                              widget.onToast('Enter a valid 6-digit code');
-                              return;
+                            if (_emailCtrl.text.trim().isEmpty ||
+                                _passCtrl.text.length < 6) {
+                              throw ArgumentError(
+                                'Enter email and password (min. 6 characters).',
+                              );
                             }
-                            final s = await st.joinHouseholdByCode(
-                              code: code,
-                              displayName: _displayNameCtrl.text,
+                            final s = await st.signUpHousehold(
+                              email: _emailCtrl.text,
+                              password: _passCtrl.text,
+                              displayName: id.selfName,
                             );
                             widget.onToast(
-                              'Joined "${s.householdName ?? 'Household'}"!',
+                              'Welcome ${id.selfName}! Linked to ${s.householdName ?? HouseholdIdentity.defaultHouseholdName}',
                             );
                           }),
-                  child: const Text('Join'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 44),
+                  ),
+                  child: const Text('Create Account'),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+          ] else if (!session.hasHousehold) ...[
+            Text(
+              'Signed in as ${session.email}. Tap below to automatically link '
+              '${id.selfName} to the shared ${HouseholdIdentity.defaultHouseholdName} books.',
+              style: TextStyle(fontSize: 11.5, color: c.ink2, height: 1.35),
+            ),
+            const SizedBox(height: 10),
+            ElevatedButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () => _runAction(() async {
+                        final s = await st.ensureDefaultHousehold(
+                          displayName: id.selfName,
+                          preferredRole: id.preferredRole,
+                        );
+                        widget.onToast(
+                          'Linked ${id.selfName} to ${s.householdName ?? HouseholdIdentity.defaultHouseholdName}',
+                        );
+                      }),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: c.sage,
+                foregroundColor: const Color(0xFF101412),
+                elevation: 0,
+                minimumSize: const Size(0, 44),
+              ),
+              icon: const Icon(Icons.link_rounded, size: 18),
+              label: Text(
+                'Link ${id.selfName} to ${HouseholdIdentity.defaultHouseholdName}',
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+            const SizedBox(height: 6),
             Align(
               alignment: Alignment.centerRight,
               child: TextButton(
@@ -337,7 +315,6 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
               ),
             ),
           ] else ...[
-            // Step 3: Active 2-User Household Sync + 6-Digit Partner Invite
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
@@ -352,7 +329,8 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                     children: [
                       Expanded(
                         child: Text(
-                          session.householdName ?? 'Household',
+                          session.householdName ??
+                              HouseholdIdentity.defaultHouseholdName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -363,7 +341,7 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                         ),
                       ),
                       NaivesPill(
-                        text: (session.role ?? 'member').toUpperCase(),
+                        text: '$resolvedDisplayName • ${(session.role ?? id.preferredRole).toUpperCase()}',
                         color: c.indigo,
                         background: c.indigoBg,
                       ),
@@ -384,7 +362,7 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                     const SizedBox(height: 4),
                     Text(
                       st.syncLastError!,
-                      maxLines: 2,
+                      maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 10.5, color: c.vermilion),
                     ),
@@ -393,56 +371,6 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
               ),
             ),
             const SizedBox(height: 10),
-            if (invite != null) ...[
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: c.sageBg,
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: c.sage),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'PARTNER INVITE (15 MIN • SHA-256)',
-                            style: TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              color: c.sage,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            invite.plaintextCode,
-                            style: NaivesTheme.tabular(
-                              context,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w900,
-                              color: c.ink,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        Clipboard.setData(
-                          ClipboardData(text: invite.plaintextCode),
-                        );
-                        widget.onToast('Copied 6-digit invite code');
-                      },
-                      icon: const Icon(Icons.copy_rounded, size: 15),
-                      label: const Text('Copy'),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-            ],
             Row(
               children: [
                 Expanded(
@@ -452,13 +380,16 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                         : () => _runAction(() async {
                               final r = await st.syncHouseholdNow();
                               widget.onToast(
-                                'Synced: ${r.pushedOps} pushed, ${r.appliedRows} applied',
+                                r.hasError
+                                    ? 'Sync issue: ${r.errorMessage}'
+                                    : 'Synced: ${r.pushedOps} pushed, ${r.appliedRows} applied',
                               );
                             }),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: c.sage,
                       foregroundColor: const Color(0xFF101412),
                       elevation: 0,
+                      minimumSize: const Size(0, 42),
                     ),
                     icon: const Icon(Icons.sync_rounded, size: 16),
                     label: const Text(
@@ -468,40 +399,96 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () => _runAction(() async {
-                              final inv = await st.generatePartnerInvite();
-                              widget.onToast(
-                                'Invite ${inv.plaintextCode} ready (valid 15 min)',
-                              );
-                            }),
-                    icon: const Icon(Icons.person_add_outlined, size: 16),
-                    label: const Text(
-                      'Invite Partner',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                OutlinedButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _runAction(() async {
+                            await st.signOutHousehold();
+                            widget.onToast('Signed out (local books preserved)');
+                          }),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 42),
                   ),
+                  child: const Text('Sign Out'),
                 ),
               ],
             ),
             const SizedBox(height: 6),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: _busy
-                    ? null
-                    : () => _runAction(() async {
-                          await st.signOutHousehold();
-                          widget.onToast('Signed out (local books preserved)');
-                        }),
-                child: Text(
-                  'Sign Out',
-                  style: TextStyle(fontSize: 11.5, color: c.ink2),
+            Theme(
+              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  'Advanced: Manual 6-digit invite code',
+                  style: TextStyle(fontSize: 11, color: c.ink2),
                 ),
+                children: [
+                  if (invite != null) ...[
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      decoration: BoxDecoration(
+                        color: c.sageBg,
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(color: c.sage),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              invite.plaintextCode,
+                              style: NaivesTheme.tabular(
+                                context,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w900,
+                                color: c.ink,
+                              ),
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              Clipboard.setData(
+                                ClipboardData(text: invite.plaintextCode),
+                              );
+                              widget.onToast('Copied 6-digit invite code');
+                            },
+                            icon: const Icon(Icons.copy_rounded, size: 15),
+                            label: const Text('Copy'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _inviteCodeCtrl,
+                          keyboardType: TextInputType.number,
+                          maxLength: 6,
+                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                          decoration: const InputDecoration(
+                            labelText: 'Join code (optional)',
+                            counterText: '',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: _busy
+                            ? null
+                            : () => _runAction(() async {
+                                  final inv = await st.generatePartnerInvite();
+                                  widget.onToast(
+                                    'Invite ${inv.plaintextCode} ready (15 min)',
+                                  );
+                                }),
+                        child: const Text('Generate'),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ],
