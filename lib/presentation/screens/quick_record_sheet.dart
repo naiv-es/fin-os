@@ -514,6 +514,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 children: [
                   NaivesMascot(
                     mood: MascotMood.quickLog,
+                    persona: widget.store.activeMascotPersona,
                     size: 36,
                     preferLineSticker: widget.store.settings.preferLineSticker,
                   ),

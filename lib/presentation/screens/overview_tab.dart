@@ -164,6 +164,7 @@ class OverviewTab extends StatelessWidget {
                 const SizedBox(width: 8),
                 NaivesMascot(
                   mood: isAlert ? MascotMood.cashAlert : MascotMood.overviewCalm,
+                  persona: store.activeMascotPersona,
                   size: 56,
                   enableFloat: true,
                   preferLineSticker: store.settings.preferLineSticker,

@@ -1,5 +1,4 @@
 import 'package:flutter/services.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/naives_ocr_service.dart';
@@ -156,6 +155,7 @@ class _ToolsTabState extends State<ToolsTab> {
                         : comp.grade == 'B'
                             ? MascotMood.overviewCalm
                             : MascotMood.cashAlert,
+                    persona: st.activeMascotPersona,
                     size: 50,
                     preferLineSticker: st.settings.preferLineSticker,
                   ),
@@ -622,6 +622,7 @@ class _ToolsTabState extends State<ToolsTab> {
                   ),
                   NaivesMascot(
                     mood: MascotMood.importDetective,
+                    persona: st.activeMascotPersona,
                     size: 52,
                     preferLineSticker: st.settings.preferLineSticker,
                   ),
@@ -794,6 +795,7 @@ class _ToolsTabState extends State<ToolsTab> {
                   ),
                   NaivesMascot(
                     mood: MascotMood.vaultZen,
+                    persona: st.activeMascotPersona,
                     size: 46,
                     preferLineSticker: st.settings.preferLineSticker,
                   ),
@@ -1214,18 +1216,15 @@ class _ToolsTabState extends State<ToolsTab> {
                 ],
               ),
               const SizedBox(height: 8),
-              NaivesFloatHero(
-                amplitude: 5,
-                child: Image.asset(
-                  'assets/mascot/naives_3d_floating.webp',
-                  width: 168,
-                  height: 168,
-                  fit: BoxFit.contain,
-                ),
+              NaivesSplashHero(
+                persona: st.activeMascotPersona,
+                size: 168,
               ),
               const SizedBox(height: 6),
               Text(
-                'Comma Hair • Right-Cheek Mole • One Rolled Sleeve',
+                st.activeMascotPersona == MascotPersona.marshella
+                    ? 'Marshella • Partner Persona (Web PWA)'
+                    : 'Comma Hair • Right-Cheek Mole • One Rolled Sleeve',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 11.5,
@@ -1292,6 +1291,7 @@ class _ToolsTabState extends State<ToolsTab> {
                       children: [
                         NaivesMascot(
                           mood: s.$1,
+                          persona: st.activeMascotPersona,
                           size: 62,
                           preferLineSticker: st.settings.preferLineSticker,
                         ),
@@ -1321,10 +1321,11 @@ class _ToolsTabState extends State<ToolsTab> {
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(14),
-                child: SvgPicture.asset(
-                  'assets/mascot/mascot_app_icon.svg',
-                  width: 56,
-                  height: 56,
+                child: NaivesMascot(
+                  mood: MascotMood.appIcon,
+                  persona: st.activeMascotPersona,
+                  size: 56,
+                  preferLineSticker: false,
                 ),
               ),
               const SizedBox(width: 12),

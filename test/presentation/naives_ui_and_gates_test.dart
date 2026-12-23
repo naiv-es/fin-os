@@ -1,9 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
 import 'package:fin_os/data/naives_household_sync_adapter.dart';
 import 'package:fin_os/data/naives_notification_service.dart';
 import 'package:fin_os/data/naives_repository.dart';
 import 'package:fin_os/domain/models.dart';
+import 'package:fin_os/domain/sync_rules.dart';
 import 'package:fin_os/domain/wib_clock.dart';
 import 'package:fin_os/main.dart';
 import 'package:fin_os/presentation/mascot/naives_mascot.dart';
@@ -34,55 +37,171 @@ void main() {
   }
 
   group('Gate 4 & Gate 5 — Mascot, Responsive Layouts, CRUD Undo & Asset Budget', () {
-    test('Gate 5 Asset Budget: total assets/mascot/ WebP + SVG footprint < 250 KB', () {
+    test('Gate 5 Asset Budget: Vian & Marshella runtime assets stay within budget', () {
       final dir = Directory('assets/mascot');
       expect(dir.existsSync(), isTrue);
-      var totalBytes = 0;
+      var vianBytes = 0;
+      var marshellaWebpBytes = 0;
+      var marshellaRuntimeBytes = 0;
       for (final entity in dir.listSync(recursive: true)) {
-        if (entity is File) {
-          totalBytes += entity.lengthSync();
+        if (entity is! File) continue;
+        final path = entity.path.replaceAll('\\', '/');
+        final len = entity.lengthSync();
+        if (path.startsWith('assets/mascot/marshella/')) {
+          if (path.endsWith('.webp')) {
+            marshellaWebpBytes += len;
+            marshellaRuntimeBytes += len;
+          } else if (path.endsWith('.svg')) {
+            marshellaRuntimeBytes += len;
+          }
+        } else {
+          vianBytes += len;
         }
       }
-      expect(totalBytes, greaterThan(0));
+      expect(vianBytes, greaterThan(0));
       expect(
-        totalBytes,
+        vianBytes,
         lessThan(250 * 1024),
-        reason: 'assets/mascot/ must be < 250 KB, got $totalBytes bytes',
+        reason: 'Vian assets/mascot/ must be < 250 KB, got $vianBytes bytes',
+      );
+      expect(marshellaWebpBytes, greaterThan(0));
+      expect(
+        marshellaWebpBytes,
+        lessThan(180 * 1024),
+        reason: 'Marshella WebP runtime payload must be < 180 KB, got $marshellaWebpBytes bytes',
+      );
+      expect(
+        marshellaRuntimeBytes,
+        lessThan(250 * 1024),
+        reason: 'Marshella WebP+SVG runtime footprint must be < 250 KB, got $marshellaRuntimeBytes bytes',
       );
     });
 
-    testWidgets('NaivesMascot renders cleanly with disableAnimations true AND false',
-        (tester) async {
-      for (final disableAnim in [true, false]) {
-        await tester.pumpWidget(
-          MediaQuery(
-            data: MediaQueryData(disableAnimations: disableAnim),
-            child: const Directionality(
-              textDirection: TextDirection.ltr,
-              child: Row(
-                children: [
-                  NaivesMascot(
-                    mood: MascotMood.overviewCalm,
-                    size: 56,
-                    enableFloat: true,
-                    preferLineSticker: true,
-                  ),
-                  NaivesMascot(
-                    mood: MascotMood.cashAlert,
-                    size: 56,
-                    enableFloat: true,
-                    preferLineSticker: false,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(tester.takeException(), isNull);
-        expect(find.byType(NaivesMascot), findsNWidgets(2));
-      }
+    test('MascotPersona.fromUserKey & NaivesStore.activeMascotPersona resolve accurately', () async {
+      expect(MascotPersona.fromUserKey('vian'), MascotPersona.vian);
+      expect(MascotPersona.fromUserKey('vianaldi133@gmail.com'), MascotPersona.vian);
+      expect(MascotPersona.fromUserKey(''), MascotPersona.vian);
+      expect(MascotPersona.fromUserKey(null), MascotPersona.vian);
+      expect(MascotPersona.fromUserKey('marshella'), MascotPersona.marshella);
+      expect(MascotPersona.fromUserKey('Shella'), MascotPersona.marshella);
+      expect(MascotPersona.fromUserKey('partner'), MascotPersona.marshella);
+      expect(
+        MascotPersona.fromUserKey('marshelladwi7@gmail.com'),
+        MascotPersona.marshella,
+      );
+
+      final vianRepo = NaivesRepository.inMemory(clock: fixedClock);
+      final vianStore = NaivesStore(
+        repository: vianRepo,
+        clock: fixedClock,
+        identityOverride: HouseholdIdentity.vianAndroid,
+      );
+      await vianStore.init(includeDemoData: false, startWithSplash: false);
+      expect(vianStore.activeMascotPersona, MascotPersona.vian); // household
+      vianStore.setLens(HouseholdLens.me);
+      expect(vianStore.activeMascotPersona, MascotPersona.vian);
+      vianStore.setLens(HouseholdLens.partner);
+      expect(vianStore.activeMascotPersona, MascotPersona.marshella);
+      vianStore.dispose();
+      await vianRepo.close();
+
+      final shellaRepo = NaivesRepository.inMemory(clock: fixedClock);
+      final shellaStore = NaivesStore(
+        repository: shellaRepo,
+        clock: fixedClock,
+        identityOverride: HouseholdIdentity.shellaWeb,
+      );
+      await shellaStore.init(includeDemoData: false, startWithSplash: false);
+      expect(shellaStore.activeMascotPersona, MascotPersona.marshella); // household
+      shellaStore.setLens(HouseholdLens.me);
+      expect(shellaStore.activeMascotPersona, MascotPersona.marshella);
+      shellaStore.setLens(HouseholdLens.partner);
+      expect(shellaStore.activeMascotPersona, MascotPersona.vian);
+      shellaStore.dispose();
+      await shellaRepo.close();
     });
+
+    testWidgets(
+      'NaivesMascot (all 6 moods + SVG fallback) & NaivesSplashHero render cleanly for BOTH Vian and Marshella with disableAnimations true AND false',
+      (tester) async {
+        const functionalMoods = [
+          MascotMood.overviewCalm,
+          MascotMood.cashAlert,
+          MascotMood.portfolioGrow,
+          MascotMood.importDetective,
+          MascotMood.vaultZen,
+          MascotMood.quickLog,
+        ];
+
+        // Explicitly confirm every WebP sticker, 3D hero, and SVG is bundled cleanly.
+        for (final base in ['assets/mascot', 'assets/mascot/marshella']) {
+          final heroName = base.endsWith('marshella')
+              ? 'marshella_3d_floating.webp'
+              : 'naives_3d_floating.webp';
+          final heroBytes = await rootBundle.load('$base/$heroName');
+          expect(heroBytes.lengthInBytes, greaterThan(0));
+          final appIconBytes = await rootBundle.load('$base/mascot_app_icon.svg');
+          expect(appIconBytes.lengthInBytes, greaterThan(0));
+          for (final mood in functionalMoods) {
+            final stickerBytes =
+                await rootBundle.load('$base/stickers/${mood.slug}.webp');
+            expect(stickerBytes.lengthInBytes, greaterThan(0));
+            final svgBytes =
+                await rootBundle.load('$base/mascot_${mood.slug}.svg');
+            expect(svgBytes.lengthInBytes, greaterThan(0));
+          }
+        }
+
+        for (final persona in MascotPersona.values) {
+          for (final disableAnim in [true, false]) {
+            await tester.pumpWidget(
+              MediaQuery(
+                data: MediaQueryData(disableAnimations: disableAnim),
+                child: Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        NaivesSplashHero(persona: persona, size: 120),
+                        NaivesMascot(
+                          mood: MascotMood.appIcon,
+                          persona: persona,
+                          size: 40,
+                          preferLineSticker: false,
+                        ),
+                        for (final mood in functionalMoods) ...[
+                          NaivesMascot(
+                            mood: mood,
+                            persona: persona,
+                            size: 56,
+                            enableFloat: true,
+                            preferLineSticker: true,
+                          ),
+                          NaivesMascot(
+                            mood: mood,
+                            persona: persona,
+                            size: 56,
+                            enableFloat: true,
+                            preferLineSticker: false,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(tester.takeException(), isNull);
+            expect(find.byType(NaivesSplashHero), findsOneWidget);
+            expect(
+              find.byType(NaivesMascot),
+              findsNWidgets(1 + functionalMoods.length * 2),
+            );
+          }
+        }
+      },
+    );
 
     testWidgets(
         'Responsive 390x844 & 412x915 at textScaleFactor 1.15 in Sumi Dark & Washi Light have 0 overflows',

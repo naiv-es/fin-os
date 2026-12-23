@@ -153,6 +153,7 @@ class PortfolioTab extends StatelessWidget {
                     const SizedBox(width: 8),
                     NaivesMascot(
                       mood: MascotMood.portfolioGrow,
+                      persona: store.activeMascotPersona,
                       size: 64,
                       preferLineSticker: store.settings.preferLineSticker,
                     ),

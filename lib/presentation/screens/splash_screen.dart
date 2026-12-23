@@ -1,14 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../motion/naives_motion.dart';
+import '../mascot/naives_mascot.dart';
 import '../theme/naives_theme.dart';
 
-/// Animated Splash Screen featuring `assets/mascot/naives_3d_floating.webp`
+/// Animated Splash Screen featuring dual-persona `NaivesSplashHero`
 /// with gentle ±6dp GPU-composited sine float.
 class NaivesSplashScreen extends StatelessWidget {
-  const NaivesSplashScreen({super.key, required this.onEnter});
+  const NaivesSplashScreen({
+    super.key,
+    required this.onEnter,
+    this.persona = MascotPersona.vian,
+  });
 
   final VoidCallback onEnter;
+  final MascotPersona persona;
 
   @override
   Widget build(BuildContext context) {
@@ -44,20 +49,9 @@ class NaivesSplashScreen extends StatelessWidget {
                             ),
                           ),
                         ),
-                        NaivesFloatHero(
-                          amplitude: 6.0,
-                          child: Image.asset(
-                            'assets/mascot/naives_3d_floating.webp',
-                            width: 218,
-                            height: 218,
-                            fit: BoxFit.contain,
-                            filterQuality: FilterQuality.medium,
-                            errorBuilder: (_, _, _) => Icon(
-                              Icons.account_balance_wallet_rounded,
-                              size: 96,
-                              color: c.sage,
-                            ),
-                          ),
+                        NaivesSplashHero(
+                          persona: persona,
+                          size: 218,
                         ),
                       ],
                     ),

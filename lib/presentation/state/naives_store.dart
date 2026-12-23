@@ -16,6 +16,7 @@ import '../../domain/models.dart';
 import '../../domain/seed_data.dart';
 import '../../domain/sync_rules.dart';
 import '../../domain/wib_clock.dart';
+import '../mascot/naives_mascot.dart';
 
 /// Unified presentation state controller coordinating pure Dart domain math,
 /// transactional Drift SQLite v4 persistence, 4-channel notifications, BYOK OCR,
@@ -109,6 +110,33 @@ class NaivesStore extends ChangeNotifier {
     final stored = _snapshot?.settings.actorDisplayName.trim() ?? '';
     if (stored.isNotEmpty) return stored;
     return identity.selfName;
+  }
+
+  /// Resolves the active dual-persona mascot (`Vian` vs `Marshella`) from the
+  /// active household lens (`Me | Partner | Household`) and authenticated user.
+  MascotPersona get activeMascotPersona {
+    switch (_activeLens) {
+      case HouseholdLens.partner:
+        final partnerKey = identity.partnerName.trim();
+        return MascotPersona.fromUserKey(
+          partnerKey.isNotEmpty ? partnerKey : 'partner',
+        );
+      case HouseholdLens.me:
+      case HouseholdLens.household:
+        final userKey = [
+          syncEngine.session?.displayName ?? '',
+          syncEngine.session?.email ?? '',
+          _snapshot?.settings.actorDisplayName ?? '',
+          identity.selfName,
+        ].firstWhere(
+          (s) {
+            final t = s.trim().toLowerCase();
+            return t.isNotEmpty && t != 'member';
+          },
+          orElse: () => '',
+        );
+        return MascotPersona.fromUserKey(userKey);
+    }
   }
 
   /// True when the signed-in Supabase account role/name does not match this
