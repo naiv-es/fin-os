@@ -514,6 +514,7 @@ class CashTab extends StatelessWidget {
                   const SizedBox(width: 8),
                   NaivesMascot(
                     mood: MascotMood.cashAlert,
+                    persona: store.activeMascotPersona,
                     size: 52,
                     preferLineSticker: store.settings.preferLineSticker,
                   ),
@@ -808,6 +809,7 @@ class _LedgerSubView extends StatelessWidget {
               children: [
                 NaivesMascot(
                   mood: MascotMood.quickLog,
+                  persona: store.activeMascotPersona,
                   size: 68,
                   preferLineSticker: store.settings.preferLineSticker,
                 ),

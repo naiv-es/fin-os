@@ -1,5 +1,4 @@
 import 'package:flutter/services.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../domain/idr_formatters.dart';
@@ -121,7 +120,10 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
         }
 
         if (st.showSplash) {
-          return NaivesSplashScreen(onEnter: st.dismissSplash);
+          return NaivesSplashScreen(
+            persona: st.activeMascotPersona,
+            onEnter: st.dismissSplash,
+          );
         }
 
         if (st.locked) {
@@ -136,6 +138,7 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                     children: [
                       NaivesMascot(
                         mood: MascotMood.vaultZen,
+                        persona: st.activeMascotPersona,
                         size: 92,
                         preferLineSticker: st.settings.preferLineSticker,
                       ),
@@ -240,9 +243,11 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                                             Border.all(color: c.borderStrong),
                                         borderRadius: BorderRadius.circular(10),
                                       ),
-                                      child: SvgPicture.asset(
-                                        'assets/mascot/mascot_app_icon.svg',
-                                        fit: BoxFit.contain,
+                                      child: NaivesMascot(
+                                        mood: MascotMood.appIcon,
+                                        persona: st.activeMascotPersona,
+                                        size: 34,
+                                        preferLineSticker: false,
                                       ),
                                     ),
                                   ),

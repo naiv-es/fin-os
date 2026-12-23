@@ -137,6 +137,7 @@ class _ReconcileSheetBodyState extends State<_ReconcileSheetBody> {
                     mood: isZeroDrift
                         ? MascotMood.vaultZen
                         : MascotMood.importDetective,
+                    persona: widget.store.activeMascotPersona,
                     size: 48,
                     preferLineSticker: widget.store.settings.preferLineSticker,
                   ),
