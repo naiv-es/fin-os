@@ -10,7 +10,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const _captureOutDir = String.fromEnvironment('PREVIEW_OUT_DIR');
 
@@ -58,7 +57,6 @@ Future<void> _savePng(WidgetTester tester, GlobalKey boundaryKey, String fileNam
 }
 
 void main() {
-  sqfliteFfiInit();
   final fixedClock = WibClock(
     nowUtc: () => DateTime.utc(2026, 12, 22, 5, 0, 0),
   );
@@ -84,11 +82,7 @@ void main() {
 
     late NaivesStore store;
     await tester.runAsync(() async {
-      final repo = NaivesRepository(
-        dbPathOverride: inMemoryDatabasePath,
-        databaseFactoryOverride: databaseFactoryFfi,
-        clock: fixedClock,
-      );
+      final repo = NaivesRepository.inMemory(clock: fixedClock);
       store = NaivesStore(
         repository: repo,
         notifications: NaivesNotificationService(

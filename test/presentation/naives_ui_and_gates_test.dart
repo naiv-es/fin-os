@@ -10,20 +10,14 @@ import 'package:fin_os/presentation/mascot/naives_mascot.dart';
 import 'package:fin_os/presentation/state/naives_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  sqfliteFfiInit();
   final fixedClock = WibClock(
     nowUtc: () => DateTime.utc(2026, 12, 22, 5, 0, 0),
   );
 
   Future<NaivesStore> buildTestStore({bool startWithSplash = false}) async {
-    final repo = NaivesRepository(
-      dbPathOverride: inMemoryDatabasePath,
-      databaseFactoryOverride: databaseFactoryFfi,
-      clock: fixedClock,
-    );
+    final repo = NaivesRepository.inMemory(clock: fixedClock);
     final store = NaivesStore(
       repository: repo,
       notifications: NaivesNotificationService(

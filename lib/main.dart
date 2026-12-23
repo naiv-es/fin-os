@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'core/state/fin_os_store.dart';
 import 'core/theme/fin_theme.dart';
-import 'data/in_memory_naives_repository.dart';
 import 'data/naives_repository.dart';
 import 'features/shell/fin_shell.dart';
 import 'presentation/screens/naives_shell.dart';
@@ -41,8 +40,7 @@ class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
       _store = widget.storeOverride!;
       _ownsStore = false;
     } else {
-      final repo = kIsWeb ? InMemoryNaivesRepository() : NaivesRepository();
-      _store = NaivesStore(repository: repo);
+      _store = NaivesStore(repository: NaivesRepository());
       _ownsStore = true;
       _store.init(startWithSplash: widget.startWithSplash);
     }

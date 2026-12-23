@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../domain/csv_dedupe_engine.dart';
 import '../../domain/idr_formatters.dart';
 import '../../domain/models.dart';
+import '../../domain/uuid_v7.dart';
 import '../mascot/naives_mascot.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
@@ -337,8 +338,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         : 0;
 
     final nowTs = widget.store.clock.nowIsoTimestamp();
-    final txId = widget.editing?.id ??
-        'tx_${DateTime.now().microsecondsSinceEpoch}';
+    final txId = widget.editing?.id ?? UuidV7.generate();
 
     final splits = <TransactionSplit>[];
     if (_mode == TxType.expense && _useSplit) {
@@ -348,16 +348,22 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         return;
       }
       splits.add(TransactionSplit(
-        id: 'sp_${txId}_1',
+        id: UuidV7.generate(),
         transactionId: txId,
         accountId: _split2AccId,
         amountIdr: s2,
+        householdId: widget.editing?.householdId,
+        ownerUserId: widget.editing?.ownerUserId,
+        visibility: widget.editing?.visibility ?? RecordVisibility.shared,
       ));
       splits.add(TransactionSplit(
-        id: 'sp_${txId}_2',
+        id: UuidV7.generate(),
         transactionId: txId,
         accountId: _fromAccId,
         amountIdr: amt - s2,
+        householdId: widget.editing?.householdId,
+        ownerUserId: widget.editing?.ownerUserId,
+        visibility: widget.editing?.visibility ?? RecordVisibility.shared,
       ));
     }
 
@@ -391,6 +397,9 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       createdAt: widget.editing?.createdAt ?? nowTs,
       updatedAt: nowTs,
       splits: splits,
+      householdId: widget.editing?.householdId,
+      ownerUserId: widget.editing?.ownerUserId,
+      visibility: widget.editing?.visibility ?? RecordVisibility.shared,
     );
 
     final prevBackup = widget.editing;

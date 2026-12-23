@@ -161,10 +161,9 @@ void main() {
       await legacyRepo.replaceAll(v1Snap);
       await legacyRepo.close();
 
-      // 2. Open with v3 NaivesRepository -> must snapshot file AND migrate to v3!
+      // 2. Open with v4 Drift NaivesRepository -> must snapshot file AND migrate v1->v3->v4!
       final v3Repo = NaivesRepository(
         dbPathOverride: dbPath,
-        databaseFactoryOverride: databaseFactoryFfi,
         clock: fixedClock,
       );
       await v3Repo.init();
@@ -178,7 +177,7 @@ void main() {
       expect(backupFiles.length, 1);
 
       // Verify legacy v1 tables were NEVER dropped!
-      final legacyTableCheck = await v3Repo.db.rawQuery(
+      final legacyTableCheck = await v3Repo.rawQuery(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cash_transactions'",
       );
       expect(legacyTableCheck, isNotEmpty);
@@ -216,11 +215,7 @@ void main() {
     late NaivesRepository repo;
 
     setUp(() async {
-      repo = NaivesRepository(
-        dbPathOverride: inMemoryDatabasePath,
-        databaseFactoryOverride: databaseFactoryFfi,
-        clock: fixedClock,
-      );
+      repo = NaivesRepository.inMemory(clock: fixedClock);
       await repo.init();
       await repo.loadOrSeed(includeDemoData: true);
     });
