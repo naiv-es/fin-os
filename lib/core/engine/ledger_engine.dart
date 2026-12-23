@@ -210,7 +210,8 @@ class LedgerEngine {
                     act.taxMinor;
             realizedPnl += proceeds - soldBasis;
             qtyMicro -= sellQty;
-            totalCostMinor = (totalCostMinor - soldBasis).clamp(0, 1 << 62);
+            totalCostMinor =
+                (totalCostMinor - soldBasis).clamp(0, 9007199254740991);
           case ActivityType.dividend:
             final grossDiv = act.quantityMicro > 0
                 ? QuantityScale.valueMinor(

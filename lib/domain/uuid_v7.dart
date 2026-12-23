@@ -67,15 +67,17 @@ class UuidV7 {
     final bytes = List<int>.filled(16, 0);
 
     // 48-bit big-endian Unix timestamp in ms (bytes 0..5).
-    bytes[0] = (ms >> 40) & 0xFF;
-    bytes[1] = (ms >> 32) & 0xFF;
-    bytes[2] = (ms >> 24) & 0xFF;
-    bytes[3] = (ms >> 16) & 0xFF;
-    bytes[4] = (ms >> 8) & 0xFF;
+    // Uses integer division instead of bit-shifts so Flutter Web (dart2js),
+    // which truncates bitwise shifts to 32 bits, preserves the top 16 bits.
+    bytes[0] = (ms ~/ 1099511627776) & 0xFF; // 2^40
+    bytes[1] = (ms ~/ 4294967296) & 0xFF; // 2^32
+    bytes[2] = (ms ~/ 16777216) & 0xFF; // 2^24
+    bytes[3] = (ms ~/ 65536) & 0xFF; // 2^16
+    bytes[4] = (ms ~/ 256) & 0xFF; // 2^8
     bytes[5] = ms & 0xFF;
 
     // Version 7 (0b0111) + 12-bit rand_a (bytes 6..7).
-    bytes[6] = 0x70 | ((randA >> 8) & 0x0F);
+    bytes[6] = 0x70 | ((randA ~/ 256) & 0x0F);
     bytes[7] = randA & 0xFF;
 
     // 64 bits random, with RFC 9562 variant 0b10 in top 2 bits of byte 8.
