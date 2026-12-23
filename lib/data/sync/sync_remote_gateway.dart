@@ -6,6 +6,7 @@ class HouseholdSession {
     this.householdId,
     this.householdName,
     this.role,
+    this.displayName,
   });
 
   final String userId;
@@ -13,6 +14,7 @@ class HouseholdSession {
   final String? householdId;
   final String? householdName;
   final String? role; // 'owner' | 'partner'
+  final String? displayName;
 
   bool get hasHousehold =>
       householdId != null && householdId!.trim().isNotEmpty;
@@ -21,6 +23,7 @@ class HouseholdSession {
     String? householdId,
     String? householdName,
     String? role,
+    String? displayName,
   }) =>
       HouseholdSession(
         userId: userId,
@@ -28,6 +31,7 @@ class HouseholdSession {
         householdId: householdId ?? this.householdId,
         householdName: householdName ?? this.householdName,
         role: role ?? this.role,
+        displayName: displayName ?? this.displayName,
       );
 }
 
@@ -117,6 +121,12 @@ abstract class HouseholdSyncGateway {
   Future<HouseholdSession> createHousehold({
     required String name,
     String displayName = '',
+  });
+
+  /// Zero-friction auto-join/create for the shared default household (2-member cap).
+  Future<HouseholdSession> ensureDefaultHousehold({
+    String displayName = '',
+    String preferredRole = 'owner',
   });
 
   /// Generates a 6-digit code, hashes it with SHA-256, and registers the hash

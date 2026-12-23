@@ -98,6 +98,8 @@ class CashTab extends StatelessWidget {
             activeLens: store.activeLens,
             onChanged: store.setLens,
             eliminatedSpouseTransferIdr: comp.eliminatedSpouseTransferIdr,
+            meLabel: store.identity.selfName,
+            partnerLabel: store.identity.partnerName,
           ),
           const SizedBox(height: 8),
           NaivesSegmentBar(

@@ -29,12 +29,16 @@ class SyncEngine {
     required this.gateway,
     this.onLocalDataChanged,
     this.onStateChanged,
+    this.autoJoinDefaultHousehold = false,
+    this.defaultIdentity,
   });
 
   final NaivesRepository repository;
   final HouseholdSyncGateway gateway;
   final Future<void> Function()? onLocalDataChanged;
   final VoidCallback? onStateChanged;
+  final bool autoJoinDefaultHousehold;
+  final HouseholdIdentity? defaultIdentity;
 
   SyncEngineState _state = SyncEngineState.offlineUnconfigured;
   String? _lastError;
@@ -58,8 +62,8 @@ class SyncEngine {
     onStateChanged?.call();
   }
 
-  /// Restores any existing Supabase session on boot, subscribes to Realtime,
-  /// and runs an initial delta sync if already in a household.
+  /// Restores any existing Supabase session on boot, auto-joins the shared
+  /// household when enabled, subscribes to Realtime, and runs an initial delta sync.
   Future<void> init() async {
     if (!gateway.isConfigured) {
       _setState(SyncEngineState.offlineUnconfigured);
@@ -79,15 +83,29 @@ class SyncEngine {
     HouseholdSession s, {
     required bool runInitialSync,
   }) async {
+    var activeSession = s;
     final snap = await repository.loadSnapshot();
     final curSettings = snap?.settings ?? const NaivesSettings();
     _lastSyncedMs = curSettings.lastSyncMs;
 
-    if (!s.hasHousehold) {
-      repository.setSyncIdentity(householdId: null, ownerUserId: s.userId);
+    if (!activeSession.hasHousehold && autoJoinDefaultHousehold) {
+      final id = defaultIdentity ?? HouseholdIdentity.vianAndroid;
+      activeSession = await gateway.ensureDefaultHousehold(
+        displayName: id.selfName,
+        preferredRole: id.preferredRole,
+      );
+      _lastSyncedMs = 0;
+      await repository.saveSettings(curSettings.copyWith(lastSyncMs: 0));
+    }
+
+    if (!activeSession.hasHousehold) {
+      repository.setSyncIdentity(
+        householdId: null,
+        ownerUserId: activeSession.userId,
+      );
       await repository.saveSettings(
         curSettings.copyWith(
-          ownerUserId: s.userId,
+          ownerUserId: activeSession.userId,
           clearHouseholdId: true,
         ),
       );
@@ -95,21 +113,47 @@ class SyncEngine {
       return;
     }
 
+    final hhId = activeSession.householdId!;
     repository.setSyncIdentity(
-      householdId: s.householdId,
-      ownerUserId: s.userId,
+      householdId: hhId,
+      ownerUserId: activeSession.userId,
     );
     await repository.saveSettings(
       curSettings.copyWith(
-        householdId: s.householdId,
-        ownerUserId: s.userId,
+        householdId: hhId,
+        ownerUserId: activeSession.userId,
         householdSyncEnabled: true,
       ),
     );
-    // Adopt any local records created while offline before signing in.
+
+    // Check remote PKs when joining with cursor=0 so a second device's offline
+    // default seed rows never overwrite live data already stored in Supabase.
+    final skipIdsByTable = <String, Set<String>>{};
+    if (_lastSyncedMs == 0) {
+      try {
+        for (final table in SyncableTables.ordered) {
+          final keyCol = SyncableTables.primaryKeyColumn(table);
+          final remoteRows = await gateway.fetchDeltaRows(
+            table: table,
+            householdId: hhId,
+            sinceMs: 0,
+          );
+          if (remoteRows.isNotEmpty) {
+            skipIdsByTable[table] = {
+              for (final r in remoteRows)
+                if (r[keyCol] != null) r[keyCol].toString(),
+            };
+          }
+        }
+      } catch (e) {
+        debugPrint('Initial remote PK probe skipped: $e');
+      }
+    }
+
     await repository.adoptUnassignedRecords(
-      householdId: s.householdId!,
-      ownerUserId: s.userId,
+      householdId: hhId,
+      ownerUserId: activeSession.userId,
+      skipIdsByTable: skipIdsByTable,
     );
 
     startRealtime();
@@ -129,8 +173,8 @@ class SyncEngine {
       email: email,
       password: password,
     );
-    await _bindSession(s, runInitialSync: s.hasHousehold);
-    return s;
+    await _bindSession(s, runInitialSync: s.hasHousehold || autoJoinDefaultHousehold);
+    return gateway.currentSession ?? s;
   }
 
   Future<HouseholdSession> signUp({
@@ -143,8 +187,27 @@ class SyncEngine {
       password: password,
       displayName: displayName,
     );
-    await _bindSession(s, runInitialSync: s.hasHousehold);
-    return s;
+    await _bindSession(s, runInitialSync: s.hasHousehold || autoJoinDefaultHousehold);
+    return gateway.currentSession ?? s;
+  }
+
+  Future<HouseholdSession> ensureDefaultHousehold({
+    String? displayName,
+    String? preferredRole,
+  }) async {
+    final id = defaultIdentity ?? HouseholdIdentity.vianAndroid;
+    final s = await gateway.ensureDefaultHousehold(
+      displayName: displayName ?? id.selfName,
+      preferredRole: preferredRole ?? id.preferredRole,
+    );
+    // Reset cursor so joining member pulls full shared household history.
+    final snap = await repository.loadSnapshot();
+    if (snap != null) {
+      await repository.saveSettings(snap.settings.copyWith(lastSyncMs: 0));
+    }
+    _lastSyncedMs = 0;
+    await _bindSession(s, runInitialSync: true);
+    return gateway.currentSession ?? s;
   }
 
   Future<HouseholdSession> createHousehold({
@@ -448,11 +511,17 @@ class SyncEngine {
     var skipped = 0;
 
     for (final table in SyncableTables.ordered) {
-      final remoteRows = await gateway.fetchDeltaRows(
+      var remoteRows = await gateway.fetchDeltaRows(
         table: table,
         householdId: s.householdId!,
         sinceMs: sinceMs,
       );
+      if (table == 'accounts') {
+        remoteRows = SyncableTables.sortAccountsForFkOrder(
+          remoteRows,
+          (r) => r['default_funding_account_id'] as String?,
+        );
+      }
       for (final remote in remoteRows) {
         pulled++;
         final localRow = SyncableTables.fromPostgresRow(table, remote);

@@ -292,20 +292,31 @@ class NaivesRepository {
 
   /// Stamps local records created while offline (`household_id IS NULL`) with the
   /// newly joined/created household identity and enqueues them in FK-safe order.
+  /// Any primary keys already present on the remote household ([skipIdsByTable])
+  /// are skipped so a second device's default seed rows never overwrite live data.
   Future<int> adoptUnassignedRecords({
     required String householdId,
     required String ownerUserId,
+    Map<String, Set<String>> skipIdsByTable = const {},
   }) async {
     var adopted = 0;
     await driftDb.transaction(() async {
       for (final table in SyncableTables.ordered) {
         final keyCol = SyncableTables.primaryKeyColumn(table);
-        final rows = await driftDb.queryMaps(
+        final skipIds = skipIdsByTable[table] ?? const <String>{};
+        var rows = await driftDb.queryMaps(
           'SELECT * FROM $table WHERE household_id IS NULL',
         );
+        if (table == 'accounts') {
+          rows = SyncableTables.sortAccountsForFkOrder(
+            rows,
+            (r) => r['default_funding_account_id'] as String?,
+          );
+        }
         for (final r in rows) {
           final keyVal = r[keyCol];
           if (keyVal == null) continue;
+          if (skipIds.contains(keyVal.toString())) continue;
           final nowMs = _nowUtcMs();
           await driftDb.executeUpdate(
             'UPDATE $table SET household_id = ?, owner_user_id = COALESCE(owner_user_id, ?), updated_at_ms = CASE WHEN updated_at_ms > 0 THEN updated_at_ms ELSE ? END WHERE $keyCol = ?',
@@ -519,7 +530,13 @@ class NaivesRepository {
             [a.defaultFundingAccountId, a.id],
           );
         }
-        if (recordOutbox) {
+      }
+      if (recordOutbox) {
+        final orderedAccounts = SyncableTables.sortAccountsForFkOrder(
+          stampedAccounts,
+          (a) => a.defaultFundingAccountId,
+        );
+        for (final a in orderedAccounts) {
           await _enqueuePendingOp(
             entityTable: 'accounts',
             entityId: a.id,
@@ -842,10 +859,33 @@ class NaivesRepository {
         stamped.id,
         stamped.toDbMap(),
       );
+      final newSplitIds = stampedSplits.map((s) => s.id).toSet();
+      final priorSplits = await driftDb.queryMaps(
+        'SELECT * FROM transaction_splits WHERE transaction_id = ? AND deleted_at_ms IS NULL',
+        [stamped.id],
+      );
       await driftDb.executeUpdate(
         'UPDATE transaction_splits SET deleted_at_ms = ?, updated_at_ms = ? WHERE transaction_id = ? AND deleted_at_ms IS NULL',
         [nowMs, nowMs, stamped.id],
       );
+      for (final oldSp in priorSplits) {
+        final oldId = oldSp['id'] as String?;
+        if (oldId != null && !newSplitIds.contains(oldId)) {
+          await _enqueuePendingOp(
+            entityTable: 'transaction_splits',
+            entityId: oldId,
+            opType: PendingOpType.delete,
+            payload: {
+              ...oldSp,
+              'deleted_at_ms': nowMs,
+              'updated_at_ms': nowMs,
+            },
+            updatedAtMs: nowMs,
+            householdId: (oldSp['household_id'] as String?) ?? stamped.householdId,
+            ownerUserId: (oldSp['owner_user_id'] as String?) ?? stamped.ownerUserId,
+          );
+        }
+      }
       for (final sp in stampedSplits) {
         await driftDb.upsertRow('transaction_splits', 'id', sp.id, sp.toMap());
       }
@@ -867,6 +907,9 @@ class NaivesRepository {
     final nowMs = _nowUtcMs();
     final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('transactions', txId);
+      final rowHh = existing?['household_id'] as String?;
+      final rowOwner = existing?['owner_user_id'] as String?;
       await driftDb.executeUpdate(
         'UPDATE transactions SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ?, source_hash = NULL WHERE id = ?',
         [nowMs, nowMs, nowTs, txId],
@@ -881,6 +924,8 @@ class NaivesRepository {
         opType: PendingOpType.delete,
         payload: {'id': txId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs},
         updatedAtMs: nowMs,
+        householdId: rowHh ?? _householdId,
+        ownerUserId: rowOwner ?? _ownerUserId,
       );
     });
   }
@@ -1095,6 +1140,8 @@ class NaivesRepository {
             'updated_at_ms': nowMs,
           },
           updatedAtMs: nowMs,
+          householdId: deletedTx!.householdId ?? plan.householdId ?? _householdId,
+          ownerUserId: deletedTx!.ownerUserId ?? plan.ownerUserId ?? _ownerUserId,
         );
       }
 

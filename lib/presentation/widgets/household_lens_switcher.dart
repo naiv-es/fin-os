@@ -12,21 +12,26 @@ class HouseholdLensSwitcher extends StatelessWidget {
     required this.activeLens,
     required this.onChanged,
     this.eliminatedSpouseTransferIdr = 0,
+    this.meLabel = 'Me',
+    this.partnerLabel = 'Partner',
+    this.householdLabel = 'Household',
   });
 
   final HouseholdLens activeLens;
   final ValueChanged<HouseholdLens> onChanged;
   final int eliminatedSpouseTransferIdr;
-
-  static const _options = [
-    (HouseholdLens.me, 'Me', Icons.person_outline_rounded, 'lens_me'),
-    (HouseholdLens.partner, 'Partner', Icons.favorite_border_rounded, 'lens_partner'),
-    (HouseholdLens.household, 'Household', Icons.home_outlined, 'lens_household'),
-  ];
+  final String meLabel;
+  final String partnerLabel;
+  final String householdLabel;
 
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
+    final options = [
+      (HouseholdLens.me, meLabel, Icons.person_outline_rounded, 'lens_me'),
+      (HouseholdLens.partner, partnerLabel, Icons.favorite_border_rounded, 'lens_partner'),
+      (HouseholdLens.household, householdLabel, Icons.home_outlined, 'lens_household'),
+    ];
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -35,7 +40,7 @@ class HouseholdLensSwitcher extends StatelessWidget {
         border: Border.all(color: c.border),
       ),
       child: Row(
-        children: _options.map((opt) {
+        children: options.map((opt) {
           final lens = opt.$1;
           final label = opt.$2;
           final icon = opt.$3;
