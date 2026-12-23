@@ -1,0 +1,354 @@
+name: Dual-Platform Release (Android arm64 APK + Cloudflare Pages PWA)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: 'Optional version override (e.g. 4.0.0 or 4.0.0+4). Defaults to tag or pubspec.yaml.'
+        required: false
+        type: string
+        default: ''
+      deploy_web:
+        description: 'Deploy Flutter Web PWA to Cloudflare Pages'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-dual-platform-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify_and_version:
+    name: Analyze, Test & Resolve APP_VERSION
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+      build_name: ${{ steps.version.outputs.build_name }}
+      build_number: ${{ steps.version.outputs.build_number }}
+      safe_version: ${{ steps.version.outputs.safe_version }}
+      pages_branch: ${{ steps.version.outputs.pages_branch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and validate unified APP_VERSION
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.app_version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            RAW="${INPUT_VERSION}"
+            SOURCE="workflow_dispatch input"
+          elif [[ "${REF_TYPE}" == "tag" ]]; then
+            RAW="${REF_NAME}"
+            SOURCE="git tag (${REF_NAME})"
+          else
+            RAW="$(awk '/^version:[[:space:]]*/ { print $2; exit }' pubspec.yaml)"
+            SOURCE="pubspec.yaml"
+          fi
+
+          # Strip leading 'v' prefix and whitespace.
+          RAW="$(echo "${RAW}" | tr -d '[:space:]')"
+          RAW="${RAW#v}"
+
+          if [[ "${RAW}" == *"+"* ]]; then
+            BUILD_NAME="${RAW%%+*}"
+            BUILD_NUMBER="${RAW#*+}"
+          else
+            BUILD_NAME="${RAW}"
+            BUILD_NUMBER="${RUN_NUMBER}"
+          fi
+
+          if [[ ! "${BUILD_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid build name '${BUILD_NAME}' resolved from ${SOURCE}. Expected semver (e.g. 4.0.0)."
+            exit 1
+          fi
+
+          if [[ ! "${BUILD_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid build number '${BUILD_NUMBER}' resolved from ${SOURCE}. Expected positive integer."
+            exit 1
+          fi
+
+          APP_VERSION="${BUILD_NAME}+${BUILD_NUMBER}"
+          SAFE_VERSION="${APP_VERSION//+/-}"
+
+          if [[ "${REF_TYPE}" == "tag" ]]; then
+            PAGES_BRANCH="${DEFAULT_BRANCH}"
+          else
+            PAGES_BRANCH="${REF_NAME}"
+          fi
+
+          {
+            echo "app_version=${APP_VERSION}"
+            echo "build_name=${BUILD_NAME}"
+            echo "build_number=${BUILD_NUMBER}"
+            echo "safe_version=${SAFE_VERSION}"
+            echo "pages_branch=${PAGES_BRANCH}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Resolved APP_VERSION=${APP_VERSION} (from ${SOURCE})"
+          echo "Cloudflare Pages target branch: ${PAGES_BRANCH}"
+
+          {
+            echo "### Unified Release Version"
+            echo "- **APP_VERSION:** \`${APP_VERSION}\`"
+            echo "- **Source:** ${SOURCE}"
+            echo "- **Pages branch:** \`${PAGES_BRANCH}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run static analysis
+        run: flutter analyze
+
+      - name: Run test suite
+        run: flutter test
+
+  build_android_arm64:
+    name: Build Android arm64-v8a APK (${{ needs.verify_and_version.outputs.app_version }})
+    needs: verify_and_version
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      APP_VERSION: ${{ needs.verify_and_version.outputs.app_version }}
+      BUILD_NAME: ${{ needs.verify_and_version.outputs.build_name }}
+      BUILD_NUMBER: ${{ needs.verify_and_version.outputs.build_number }}
+      SAFE_VERSION: ${{ needs.verify_and_version.outputs.safe_version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Check Supabase build-time config
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [[ -z "${SUPABASE_URL}" || -z "${SUPABASE_ANON_KEY}" ]]; then
+            echo "::warning::SUPABASE_URL or SUPABASE_ANON_KEY secret is missing; APK will build in offline local-only mode."
+          else
+            echo "Supabase secrets detected for --dart-define injection."
+          fi
+
+      - name: Configure Android release signing (if secrets are provided)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > android/app/upload-keystore.jks
+            cat > android/key.properties <<EOF
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          storeFile=upload-keystore.jks
+          EOF
+            echo "Release upload keystore configured."
+          else
+            echo "::notice::Android release signing secrets not fully configured; Gradle will fall back to debug signing per android/app/build.gradle.kts."
+          fi
+
+      - name: Build release arm64-v8a APK
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          flutter build apk --release \
+            --target-platform android-arm64 \
+            --split-per-abi \
+            --build-name="${BUILD_NAME}" \
+            --build-number="${BUILD_NUMBER}" \
+            --dart-define=APP_VERSION="${APP_VERSION}" \
+            --dart-define=SUPABASE_URL="${SUPABASE_URL}" \
+            --dart-define=SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY}"
+
+          APK_SRC="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          if [[ ! -f "${APK_SRC}" ]]; then
+            echo "::error::Expected APK not found at ${APK_SRC}"
+            exit 1
+          fi
+
+          APK_DEST="build/app/outputs/flutter-apk/naives-accountant-v${SAFE_VERSION}-arm64-v8a.apk"
+          cp "${APK_SRC}" "${APK_DEST}"
+
+          APK_BYTES="$(stat -c%s "${APK_DEST}")"
+          APK_MB="$(awk -v b="${APK_BYTES}" 'BEGIN { printf "%.2f", b / 1048576 }')"
+          APK_SHA256="$(sha256sum "${APK_DEST}" | awk '{ print $1 }')"
+
+          if (( APK_BYTES >= 29360128 )); then
+            echo "::warning::arm64-v8a APK size (${APK_MB} MB) meets or exceeds the 28 MB Gate 6 budget."
+          fi
+
+          echo "Built ${APK_DEST} (${APK_MB} MB, sha256=${APK_SHA256})"
+          {
+            echo "### Android arm64-v8a APK"
+            echo "- **APP_VERSION:** \`${APP_VERSION}\`"
+            echo "- **File:** \`naives-accountant-v${SAFE_VERSION}-arm64-v8a.apk\`"
+            echo "- **Size:** ${APK_MB} MB (${APK_BYTES} bytes)"
+            echo "- **SHA-256:** \`${APK_SHA256}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload Android arm64-v8a APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: naives-accountant-arm64-v8a-v${{ needs.verify_and_version.outputs.safe_version }}
+          path: build/app/outputs/flutter-apk/naives-accountant-v${{ needs.verify_and_version.outputs.safe_version }}-arm64-v8a.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Clean up temporary signing files
+        if: always()
+        run: rm -f android/app/upload-keystore.jks android/key.properties
+
+  build_and_deploy_web_pwa:
+    name: Build & Deploy Flutter Web PWA (${{ needs.verify_and_version.outputs.app_version }})
+    needs: verify_and_version
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      deployments: write
+    env:
+      APP_VERSION: ${{ needs.verify_and_version.outputs.app_version }}
+      BUILD_NAME: ${{ needs.verify_and_version.outputs.build_name }}
+      BUILD_NUMBER: ${{ needs.verify_and_version.outputs.build_number }}
+      SAFE_VERSION: ${{ needs.verify_and_version.outputs.safe_version }}
+      PAGES_BRANCH: ${{ needs.verify_and_version.outputs.pages_branch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Check Supabase build-time config
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [[ -z "${SUPABASE_URL}" || -z "${SUPABASE_ANON_KEY}" ]]; then
+            echo "::warning::SUPABASE_URL or SUPABASE_ANON_KEY secret is missing; PWA will build in offline local-only mode."
+          else
+            echo "Supabase secrets detected for --dart-define injection."
+          fi
+
+      - name: Build Flutter Web PWA (release)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          flutter build web --release \
+            --base-href="/" \
+            --build-name="${BUILD_NAME}" \
+            --build-number="${BUILD_NUMBER}" \
+            --dart-define=APP_VERSION="${APP_VERSION}" \
+            --dart-define=SUPABASE_URL="${SUPABASE_URL}" \
+            --dart-define=SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY}"
+
+          for asset in index.html manifest.json version.json sqlite3.wasm drift_worker.js; do
+            if [[ ! -f "build/web/${asset}" ]]; then
+              echo "::error::Required PWA asset missing: build/web/${asset}"
+              exit 1
+            fi
+          done
+
+          echo "Verified build/web/version.json:"
+          cat build/web/version.json
+
+      - name: Upload Flutter Web PWA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: naives-accountant-web-pwa-v${{ needs.verify_and_version.outputs.safe_version }}
+          path: build/web/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Validate Cloudflare Pages secrets
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_web }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ secrets.CLOUDFLARE_PAGES_PROJECT }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          [[ -z "${CLOUDFLARE_API_TOKEN}" ]] && MISSING+=("CLOUDFLARE_API_TOKEN")
+          [[ -z "${CLOUDFLARE_ACCOUNT_ID}" ]] && MISSING+=("CLOUDFLARE_ACCOUNT_ID")
+          [[ -z "${CLOUDFLARE_PAGES_PROJECT}" ]] && MISSING+=("CLOUDFLARE_PAGES_PROJECT")
+          if (( ${#MISSING[@]} > 0 )); then
+            echo "::error::Missing required GitHub Secrets for Cloudflare Pages deploy: ${MISSING[*]}"
+            exit 1
+          fi
+
+      - name: Deploy Flutter Web PWA to Cloudflare Pages
+        id: cf_deploy
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_web }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+          command: >-
+            pages deploy build/web
+            --project-name=${{ secrets.CLOUDFLARE_PAGES_PROJECT }}
+            --branch=${{ needs.verify_and_version.outputs.pages_branch }}
+            --commit-hash=${{ github.sha }}
+            --commit-message=Release-v${{ needs.verify_and_version.outputs.app_version }}
+            --commit-dirty=true
+
+      - name: Summarize Web PWA deployment
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_web }}
+        env:
+          DEPLOY_URL: ${{ steps.cf_deploy.outputs.deployment-url }}
+          ALIAS_URL: ${{ steps.cf_deploy.outputs.pages-deployment-alias-url }}
+          CF_ENV: ${{ steps.cf_deploy.outputs.pages-environment }}
+        run: |
+          {
+            echo "### Flutter Web PWA (Cloudflare Pages)"
+            echo "- **APP_VERSION:** \`${APP_VERSION}\`"
+            echo "- **Environment:** \`${CF_ENV}\`"
+            echo "- **Branch:** \`${PAGES_BRANCH}\`"
+            echo "- **Deployment URL:** ${DEPLOY_URL}"
+            if [[ -n "${ALIAS_URL}" ]]; then
+              echo "- **Alias URL:** ${ALIAS_URL}"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"

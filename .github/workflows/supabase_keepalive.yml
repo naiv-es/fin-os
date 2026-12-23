@@ -1,0 +1,80 @@
+name: Supabase Free-Tier Keep-Alive
+
+on:
+  schedule:
+    # Every 3 days at 02:00 UTC (09:00 WIB) to stay well inside Supabase's 7-day pause window.
+    - cron: '0 2 */3 * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping_supabase:
+    name: Health Ping Supabase RPC
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call public.health_ping() RPC
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+
+          MISSING=()
+          [[ -z "${SUPABASE_URL}" ]] && MISSING+=("SUPABASE_URL")
+          [[ -z "${SUPABASE_ANON_KEY}" ]] && MISSING+=("SUPABASE_ANON_KEY")
+          if (( ${#MISSING[@]} > 0 )); then
+            echo "::error::Missing required GitHub Secrets: ${MISSING[*]}"
+            exit 1
+          fi
+
+          BASE_URL="${SUPABASE_URL%/}"
+          ENDPOINT="${BASE_URL}/rest/v1/rpc/health_ping"
+
+          # Pass auth headers via stdin config so keys never appear on the process command line.
+          HTTP_CODE="$(
+            curl --silent --show-error \
+              --retry 2 --retry-delay 5 --retry-all-errors --max-time 20 \
+              --request POST \
+              --output /tmp/health_ping_body.json \
+              --write-out '%{http_code}' \
+              --config - \
+              --data '{}' \
+              "${ENDPOINT}" <<EOF
+          header = "apikey: ${SUPABASE_ANON_KEY}"
+          header = "Authorization: Bearer ${SUPABASE_ANON_KEY}"
+          header = "Content-Type: application/json"
+          EOF
+          )"
+
+          BODY="$(cat /tmp/health_ping_body.json)"
+          rm -f /tmp/health_ping_body.json
+
+          if [[ "${HTTP_CODE}" -lt 200 || "${HTTP_CODE}" -ge 300 ]]; then
+            echo "::error::Supabase health_ping returned HTTP ${HTTP_CODE}: ${BODY}"
+            if [[ "${HTTP_CODE}" == "404" ]]; then
+              echo "::notice::Ensure docs/SUPABASE_HOUSEHOLD_V4.sql has been applied so public.health_ping() exists."
+            fi
+            exit 1
+          fi
+
+          OK_FLAG="$(printf '%s' "${BODY}" | jq -r '.ok // false')"
+          SERVER_TS="$(printf '%s' "${BODY}" | jq -r '.ts // "unknown"')"
+
+          if [[ "${OK_FLAG}" != "true" ]]; then
+            echo "::error::Unexpected health_ping payload (HTTP ${HTTP_CODE}): ${BODY}"
+            exit 1
+          fi
+
+          echo "Supabase keep-alive OK (HTTP ${HTTP_CODE}, server ts=${SERVER_TS})"
+          {
+            echo "### Supabase Keep-Alive"
+            echo "- **Status:** Healthy (\`ok: true\`)"
+            echo "- **HTTP:** \`${HTTP_CODE}\`"
+            echo "- **Server timestamp:** \`${SERVER_TS}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
