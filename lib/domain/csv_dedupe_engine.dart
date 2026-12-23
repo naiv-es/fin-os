@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 
 import 'idr_formatters.dart';
 import 'models.dart';
+import 'uuid_v7.dart';
 import 'wib_clock.dart';
 
 class ParsedCsvTransaction {
@@ -302,7 +303,7 @@ class CsvDedupeEngine {
           catId == 'family' ? OwnerScope.familySupport : OwnerScope.personal;
 
       toInsert.add(LedgerTransaction(
-        id: 'csv_${hash.substring(0, 14)}',
+        id: UuidV7.generate(),
         txDate: isoDate,
         txType: txType,
         accountId: accountId,

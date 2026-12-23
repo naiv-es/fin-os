@@ -1,14 +1,21 @@
 {
-    "name": "fin_os",
-    "short_name": "fin_os",
+    "name": "naives accountant",
+    "short_name": "naives",
     "start_url": ".",
+    "scope": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "FinOS — Local-First Two-Ledger Personal Finance & Wealth App (Android + iOS)",
+    "display_override": ["standalone", "minimal-ui"],
+    "background_color": "#111214",
+    "theme_color": "#111214",
+    "description": "naives accountant — Local-First Household Cashflow & Wealth PWA (Xiaomi 15T + iPhone 16)",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
+        {
+            "src": "icons/apple-touch-icon.png",
+            "sizes": "180x180",
+            "type": "image/png"
+        },
         {
             "src": "icons/Icon-192.png",
             "sizes": "192x192",

@@ -10,6 +10,7 @@ import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
+import '../widgets/household_sync_card.dart';
 import 'crud_sheets.dart';
 import 'quick_record_sheet.dart';
 
@@ -952,6 +953,13 @@ class _ToolsTabState extends State<ToolsTab> {
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 12),
+
+        // 2b. Supabase Household v4 Cloud Sync & 6-Digit Partner Invite Onboarding
+        HouseholdSyncCard(
+          store: st,
+          onToast: widget.onToast,
         ),
         const SizedBox(height: 12),
 

@@ -1,0 +1,179 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
+
+import 'models.dart';
+
+/// Pure-Dart Household Sync Rules:
+/// - 6-digit invite code generation & SHA-256 hashing (15-min TTL)
+/// - Deterministic Last-Write-Wins (LWW) conflict resolution
+/// - RLS-equivalent client-side defense-in-depth visibility enforcement
+/// - FK-safe sync table ordering and primary key mapping
+///
+/// ZERO Flutter or Supabase imports (Gate 1 strict domain isolation).
+class SyncableTables {
+  SyncableTables._();
+
+  /// FK-safe topological order for delta pull & outbox flush.
+  static const List<String> ordered = [
+    'categories',
+    'accounts',
+    'cicilan_plans',
+    'transactions',
+    'transaction_splits',
+    'recurring_rules',
+    'portfolio_holdings',
+    'portfolio_activities',
+    'reconciliation_logs',
+    'monthly_closings',
+  ];
+
+  static String primaryKeyColumn(String table) =>
+      table == 'monthly_closings' ? 'period_ym' : 'id';
+
+  static String supabaseConflictColumns(String table) =>
+      table == 'monthly_closings' ? 'household_id,period_ym' : 'id';
+
+  static bool isKnown(String table) => ordered.contains(table);
+
+  /// Boolean columns stored as INTEGER (0/1) in local SQLite and BOOLEAN in Postgres.
+  static const Map<String, Set<String>> booleanColumnsByTable = {
+    'categories': {'is_core_living', 'is_archived'},
+    'accounts': {'is_archived'},
+    'cicilan_plans': {'is_paid_off'},
+    'transactions': {'is_untraced', 'is_reconciled', 'is_locked'},
+    'recurring_rules': {'is_active'},
+    'monthly_closings': {'is_locked'},
+  };
+
+  /// Converts a local SQLite row map (`0`/`1` ints) to a Postgres/Supabase JSON payload.
+  static Map<String, dynamic> toPostgresRow(
+    String table,
+    Map<String, Object?> localRow,
+  ) {
+    final boolCols = booleanColumnsByTable[table] ?? const <String>{};
+    final out = <String, dynamic>{};
+    for (final entry in localRow.entries) {
+      if (entry.key == 'splits') continue;
+      final v = entry.value;
+      if (boolCols.contains(entry.key) && v != null) {
+        out[entry.key] = v is bool ? v : ((v as num).toInt() != 0);
+      } else {
+        out[entry.key] = v;
+      }
+    }
+    return out;
+  }
+
+  /// Converts an incoming Postgres/Supabase row (`bool`) to a local SQLite map (`0`/`1` ints).
+  static Map<String, Object?> fromPostgresRow(
+    String table,
+    Map<String, dynamic> remoteRow,
+  ) {
+    final boolCols = booleanColumnsByTable[table] ?? const <String>{};
+    final out = <String, Object?>{};
+    for (final entry in remoteRow.entries) {
+      if (entry.key == 'splits') continue;
+      final v = entry.value;
+      if (boolCols.contains(entry.key) && v != null) {
+        if (v is bool) {
+          out[entry.key] = v ? 1 : 0;
+        } else if (v is num) {
+          out[entry.key] = v.toInt() != 0 ? 1 : 0;
+        } else {
+          out[entry.key] = (v.toString() == 'true' || v.toString() == '1') ? 1 : 0;
+        }
+      } else {
+        out[entry.key] = v;
+      }
+    }
+    return out;
+  }
+}
+
+class InviteCodeHelper {
+  InviteCodeHelper._();
+
+  static final Random _secureRandom = Random.secure();
+  static final RegExp _sixDigitRegex = RegExp(r'^\d{6}$');
+
+  /// Generates a cryptographically random 6-digit numeric invite code (`000000`–`999999`).
+  static String generate6DigitCode({Random? random}) {
+    final rng = random ?? _secureRandom;
+    return rng.nextInt(1000000).toString().padLeft(6, '0');
+  }
+
+  /// Returns true iff [rawCode] (after trimming) is exactly 6 ASCII digits.
+  static bool isValid6DigitCode(String rawCode) =>
+      _sixDigitRegex.hasMatch(rawCode.trim());
+
+  /// Deterministic lowercase SHA-256 hex digest matching Postgres
+  /// `encode(digest(trim(p_code), 'sha256'), 'hex')`.
+  static String hashInviteCode(String rawCode) {
+    final normalized = rawCode.trim();
+    return sha256.convert(utf8.encode(normalized)).toString();
+  }
+}
+
+enum LwwDecision { applyIncoming, keepLocal }
+
+class SyncConflictResolver {
+  SyncConflictResolver._();
+
+  /// Deterministic Last-Write-Wins (LWW) resolver on UTC millisecond `updated_at_ms`.
+  ///
+  /// - Strictly higher `updated_at_ms` wins (applies cleanly to both upserts and
+  ///   `deleted_at_ms` tombstones, so stale upserts never resurrect deleted rows).
+  /// - Equal `updated_at_ms` uses lexicographical `(actorId, isDeleted)` tie-breaker
+  ///   so Android (Xiaomi 15T) and iPhone 16 PWA always converge identically.
+  static LwwDecision resolveLww({
+    required int localUpdatedAtMs,
+    required int incomingUpdatedAtMs,
+    String? localOwnerUserId,
+    String? incomingOwnerUserId,
+    bool localIsDeleted = false,
+    bool incomingIsDeleted = false,
+  }) {
+    if (incomingUpdatedAtMs > localUpdatedAtMs) {
+      return LwwDecision.applyIncoming;
+    }
+    if (incomingUpdatedAtMs < localUpdatedAtMs) {
+      return LwwDecision.keepLocal;
+    }
+    // Equal millisecond tie-breaker: tombstone beats non-tombstone first, then lexicographical ownerId.
+    if (incomingIsDeleted != localIsDeleted) {
+      return incomingIsDeleted
+          ? LwwDecision.applyIncoming
+          : LwwDecision.keepLocal;
+    }
+    final localActor = localOwnerUserId ?? '';
+    final incomingActor = incomingOwnerUserId ?? '';
+    return incomingActor.compareTo(localActor) > 0
+        ? LwwDecision.applyIncoming
+        : LwwDecision.keepLocal;
+  }
+
+  /// Client-side defense-in-depth mirror of Supabase PostgreSQL RLS policy:
+  /// - Must match [viewerHouseholdId]
+  /// - `shared` rows are visible to both household members
+  /// - `private` rows are visible STRICTLY when `rowOwnerUserId == viewerUserId`
+  static bool isRowVisibleToUser({
+    required String? rowHouseholdId,
+    required String? rowOwnerUserId,
+    required RecordVisibility visibility,
+    required String? viewerHouseholdId,
+    required String? viewerUserId,
+  }) {
+    if (viewerHouseholdId == null || viewerHouseholdId.isEmpty) return false;
+    if (rowHouseholdId == null || rowHouseholdId != viewerHouseholdId) {
+      return false;
+    }
+    if (visibility == RecordVisibility.private) {
+      return viewerUserId != null &&
+          viewerUserId.isNotEmpty &&
+          rowOwnerUserId == viewerUserId;
+    }
+    return true;
+  }
+}

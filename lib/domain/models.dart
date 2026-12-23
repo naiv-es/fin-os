@@ -71,6 +71,16 @@ enum CategoryGroup {
       );
 }
 
+enum HouseholdLens {
+  me('me', 'Me'),
+  partner('partner', 'Partner'),
+  household('household', 'Household');
+
+  const HouseholdLens(this.dbValue, this.label);
+  final String dbValue;
+  final String label;
+}
+
 enum TxType {
   expense('expense', 'Expense'),
   income('income', 'Income'),
@@ -81,7 +91,8 @@ enum TxType {
   dividend('dividend', 'Dividend'),
   p2pYield('p2p_yield', 'P2P Yield'),
   installmentBill('installment_bill', 'Cicilan Bill'),
-  reconciliationAdj('reconciliation_adj', 'Reconcile Drift');
+  reconciliationAdj('reconciliation_adj', 'Reconcile Drift'),
+  spouseTransfer('spouse_transfer', 'Spouse Transfer');
 
   const TxType(this.dbValue, this.label);
   final String dbValue;
@@ -172,6 +183,48 @@ enum PendingCaptureStatus {
       );
 }
 
+enum RecordVisibility {
+  shared('shared', 'Shared'),
+  private('private', 'Private');
+
+  const RecordVisibility(this.dbValue, this.label);
+  final String dbValue;
+  final String label;
+
+  static RecordVisibility fromDb(String? v) => RecordVisibility.values.firstWhere(
+        (e) => e.dbValue == v || e.name == v,
+        orElse: () => RecordVisibility.shared,
+      );
+}
+
+enum PendingOpType {
+  upsert('upsert'),
+  delete('delete');
+
+  const PendingOpType(this.dbValue);
+  final String dbValue;
+
+  static PendingOpType fromDb(String? v) => PendingOpType.values.firstWhere(
+        (e) => e.dbValue == v || e.name == v,
+        orElse: () => PendingOpType.upsert,
+      );
+}
+
+enum PendingOpStatus {
+  pending('pending'),
+  inFlight('in_flight'),
+  synced('synced'),
+  failed('failed');
+
+  const PendingOpStatus(this.dbValue);
+  final String dbValue;
+
+  static PendingOpStatus fromDb(String? v) => PendingOpStatus.values.firstWhere(
+        (e) => e.dbValue == v || e.name == v,
+        orElse: () => PendingOpStatus.pending,
+      );
+}
+
 class NaivesSettings {
   const NaivesSettings({
     this.usdIdr = 16200,
@@ -189,6 +242,9 @@ class NaivesSettings {
     this.householdSyncEnabled = false,
     this.hyperosBatteryVerified = false,
     this.notificationsEnabled = true,
+    this.householdId,
+    this.ownerUserId,
+    this.lastSyncMs = 0,
   });
 
   final int usdIdr;
@@ -206,6 +262,9 @@ class NaivesSettings {
   final bool householdSyncEnabled;
   final bool hyperosBatteryVerified;
   final bool notificationsEnabled;
+  final String? householdId;
+  final String? ownerUserId;
+  final int lastSyncMs;
 
   bool get isSumiDark => themeMode != 'washi';
   bool get preferLineSticker => mascotMode != 'svg';
@@ -226,6 +285,11 @@ class NaivesSettings {
     bool? householdSyncEnabled,
     bool? hyperosBatteryVerified,
     bool? notificationsEnabled,
+    String? householdId,
+    bool clearHouseholdId = false,
+    String? ownerUserId,
+    bool clearOwnerUserId = false,
+    int? lastSyncMs,
   }) {
     return NaivesSettings(
       usdIdr: usdIdr ?? this.usdIdr,
@@ -245,6 +309,9 @@ class NaivesSettings {
       hyperosBatteryVerified:
           hyperosBatteryVerified ?? this.hyperosBatteryVerified,
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
+      householdId: clearHouseholdId ? null : (householdId ?? this.householdId),
+      ownerUserId: clearOwnerUserId ? null : (ownerUserId ?? this.ownerUserId),
+      lastSyncMs: lastSyncMs ?? this.lastSyncMs,
     );
   }
 
@@ -264,12 +331,19 @@ class NaivesSettings {
         'household_sync_enabled': householdSyncEnabled ? '1' : '0',
         'hyperos_battery_verified': hyperosBatteryVerified ? '1' : '0',
         'notifications_enabled': notificationsEnabled ? '1' : '0',
+        if (householdId != null && householdId!.isNotEmpty)
+          'household_id': householdId!,
+        if (ownerUserId != null && ownerUserId!.isNotEmpty)
+          'owner_user_id': ownerUserId!,
+        'last_sync_ms': lastSyncMs.toString(),
       };
 
   factory NaivesSettings.fromKeyValues(Map<String, String> kv) {
     final modelRaw = kv['ocr_model'] ?? 'gemini-2.5-flash';
     final validModel =
         (modelRaw.isEmpty || modelRaw.contains('1.5')) ? 'gemini-2.5-flash' : modelRaw;
+    final hh = kv['household_id'];
+    final owner = kv['owner_user_id'];
     return NaivesSettings(
       usdIdr: int.tryParse(kv['usd_idr'] ?? '') ?? 16200,
       fireAnnualExpenseIdr:
@@ -289,6 +363,9 @@ class NaivesSettings {
       householdSyncEnabled: kv['household_sync_enabled'] == '1',
       hyperosBatteryVerified: kv['hyperos_battery_verified'] == '1',
       notificationsEnabled: kv['notifications_enabled'] != '0',
+      householdId: (hh == null || hh.isEmpty) ? null : hh,
+      ownerUserId: (owner == null || owner.isEmpty) ? null : owner,
+      lastSyncMs: int.tryParse(kv['last_sync_ms'] ?? '') ?? 0,
     );
   }
 }
@@ -313,6 +390,11 @@ class Account {
     this.sortOrder = 0,
     required this.createdAt,
     required this.updatedAt,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
   });
 
   final String id;
@@ -333,6 +415,13 @@ class Account {
   final int sortOrder;
   final String createdAt;
   final String updatedAt;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+
+  bool get isDeleted => deletedAtMs != null;
 
   Account copyWith({
     String? name,
@@ -351,6 +440,12 @@ class Account {
     bool? isArchived,
     int? sortOrder,
     String? updatedAt,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
   }) {
     return Account(
       id: id,
@@ -373,6 +468,11 @@ class Account {
       sortOrder: sortOrder ?? this.sortOrder,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      householdId: householdId ?? this.householdId,
+      ownerUserId: ownerUserId ?? this.ownerUserId,
+      visibility: visibility ?? this.visibility,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
     );
   }
 
@@ -395,6 +495,11 @@ class Account {
         'sort_order': sortOrder,
         'created_at': createdAt,
         'updated_at': updatedAt,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
       };
 
   factory Account.fromMap(Map<String, dynamic> m) => Account(
@@ -418,6 +523,11 @@ class Account {
         sortOrder: (m['sort_order'] as num?)?.toInt() ?? 0,
         createdAt: m['created_at'] as String? ?? '2026-12-01T00:00:00+07:00',
         updatedAt: m['updated_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
       );
 }
 
@@ -432,6 +542,11 @@ class CategoryItem {
     this.isCoreLiving = true,
     this.sortOrder = 0,
     this.isArchived = false,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
   });
 
   final String id;
@@ -443,6 +558,13 @@ class CategoryItem {
   final bool isCoreLiving;
   final int sortOrder;
   final bool isArchived;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+
+  bool get isDeleted => deletedAtMs != null;
 
   CategoryItem copyWith({
     String? name,
@@ -453,6 +575,12 @@ class CategoryItem {
     bool? isCoreLiving,
     int? sortOrder,
     bool? isArchived,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
   }) {
     return CategoryItem(
       id: id,
@@ -464,6 +592,11 @@ class CategoryItem {
       isCoreLiving: isCoreLiving ?? this.isCoreLiving,
       sortOrder: sortOrder ?? this.sortOrder,
       isArchived: isArchived ?? this.isArchived,
+      householdId: householdId ?? this.householdId,
+      ownerUserId: ownerUserId ?? this.ownerUserId,
+      visibility: visibility ?? this.visibility,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
     );
   }
 
@@ -477,6 +610,11 @@ class CategoryItem {
         'is_core_living': isCoreLiving ? 1 : 0,
         'sort_order': sortOrder,
         'is_archived': isArchived ? 1 : 0,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
       };
 
   factory CategoryItem.fromMap(Map<String, dynamic> m) => CategoryItem(
@@ -489,6 +627,11 @@ class CategoryItem {
         isCoreLiving: (m['is_core_living'] as num?)?.toInt() != 0,
         sortOrder: (m['sort_order'] as num?)?.toInt() ?? 0,
         isArchived: (m['is_archived'] as num?)?.toInt() == 1,
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
       );
 }
 
@@ -509,6 +652,11 @@ class CicilanPlan {
     this.isPaidOff = false,
     required this.createdAt,
     required this.updatedAt,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
   });
 
   final String id;
@@ -526,6 +674,13 @@ class CicilanPlan {
   final bool isPaidOff;
   final String createdAt;
   final String updatedAt;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+
+  bool get isDeleted => deletedAtMs != null;
 
   /// Exact integer remaining unpaid principal on this installment plan.
   int get remainingPrincipalIdr {
@@ -558,6 +713,12 @@ class CicilanPlan {
     String? nextDueDate,
     bool? isPaidOff,
     String? updatedAt,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
   }) {
     return CicilanPlan(
       id: id,
@@ -575,6 +736,11 @@ class CicilanPlan {
       isPaidOff: isPaidOff ?? this.isPaidOff,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      householdId: householdId ?? this.householdId,
+      ownerUserId: ownerUserId ?? this.ownerUserId,
+      visibility: visibility ?? this.visibility,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
     );
   }
 
@@ -594,6 +760,11 @@ class CicilanPlan {
         'is_paid_off': isPaidOff ? 1 : 0,
         'created_at': createdAt,
         'updated_at': updatedAt,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
       };
 
   factory CicilanPlan.fromMap(Map<String, dynamic> m) => CicilanPlan(
@@ -612,6 +783,11 @@ class CicilanPlan {
         isPaidOff: (m['is_paid_off'] as num?)?.toInt() == 1,
         createdAt: m['created_at'] as String? ?? '2026-12-01T00:00:00+07:00',
         updatedAt: m['updated_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
       );
 }
 
@@ -621,18 +797,58 @@ class TransactionSplit {
     required this.transactionId,
     required this.accountId,
     required this.amountIdr,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
   });
 
   final String id;
   final String transactionId;
   final String accountId;
   final int amountIdr;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+
+  bool get isDeleted => deletedAtMs != null;
+
+  TransactionSplit copyWith({
+    String? transactionId,
+    String? accountId,
+    int? amountIdr,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
+  }) =>
+      TransactionSplit(
+        id: id,
+        transactionId: transactionId ?? this.transactionId,
+        accountId: accountId ?? this.accountId,
+        amountIdr: amountIdr ?? this.amountIdr,
+        householdId: householdId ?? this.householdId,
+        ownerUserId: ownerUserId ?? this.ownerUserId,
+        visibility: visibility ?? this.visibility,
+        updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+        deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+      );
 
   Map<String, dynamic> toMap() => {
         'id': id,
         'transaction_id': transactionId,
         'account_id': accountId,
         'amount_idr': amountIdr,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
       };
 
   factory TransactionSplit.fromMap(Map<String, dynamic> m) => TransactionSplit(
@@ -640,6 +856,11 @@ class TransactionSplit {
         transactionId: m['transaction_id'] as String,
         accountId: m['account_id'] as String,
         amountIdr: (m['amount_idr'] as num).toInt(),
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
       );
 }
 
@@ -667,6 +888,11 @@ class LedgerTransaction {
     required this.createdAt,
     required this.updatedAt,
     this.splits = const [],
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
   });
 
   final String id;
@@ -691,6 +917,13 @@ class LedgerTransaction {
   final String createdAt;
   final String updatedAt;
   final List<TransactionSplit> splits;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+
+  bool get isDeleted => deletedAtMs != null;
 
   /// For `reconciliation_adj`, encodes whether actual > book (`+amountIdr`) or
   /// actual < book (`-amountIdr`) while strictly keeping `amount_idr > 0` in SQLite.
@@ -715,6 +948,7 @@ class LedgerTransaction {
     String? refNo,
     TxSource? source,
     String? sourceHash,
+    bool clearSourceHash = false,
     String? linkedCicilanId,
     int? installmentNo,
     OwnerScope? ownerScope,
@@ -723,6 +957,12 @@ class LedgerTransaction {
     bool? isLocked,
     String? updatedAt,
     List<TransactionSplit>? splits,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
   }) {
     return LedgerTransaction(
       id: id,
@@ -737,7 +977,7 @@ class LedgerTransaction {
       note: note ?? this.note,
       refNo: refNo ?? this.refNo,
       source: source ?? this.source,
-      sourceHash: sourceHash ?? this.sourceHash,
+      sourceHash: clearSourceHash ? null : (sourceHash ?? this.sourceHash),
       linkedCicilanId: linkedCicilanId ?? this.linkedCicilanId,
       installmentNo: installmentNo ?? this.installmentNo,
       ownerScope: ownerScope ?? this.ownerScope,
@@ -747,6 +987,11 @@ class LedgerTransaction {
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       splits: splits ?? this.splits,
+      householdId: householdId ?? this.householdId,
+      ownerUserId: ownerUserId ?? this.ownerUserId,
+      visibility: visibility ?? this.visibility,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
     );
   }
 
@@ -772,6 +1017,11 @@ class LedgerTransaction {
         'is_locked': isLocked ? 1 : 0,
         'created_at': createdAt,
         'updated_at': updatedAt,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
       };
 
   Map<String, dynamic> toJsonMap() => {
@@ -812,6 +1062,11 @@ class LedgerTransaction {
       createdAt: m['created_at'] as String? ?? '2026-12-01T00:00:00+07:00',
       updatedAt: m['updated_at'] as String? ?? '2026-12-01T00:00:00+07:00',
       splits: rawSplits,
+      householdId: m['household_id'] as String?,
+      ownerUserId: m['owner_user_id'] as String?,
+      visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+      updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+      deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
     );
   }
 }
@@ -829,6 +1084,11 @@ class RecurringRule {
     this.ownerScope = OwnerScope.personal,
     this.lastPostedYm,
     this.isActive = true,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
   });
 
   final String id;
@@ -842,6 +1102,13 @@ class RecurringRule {
   final OwnerScope ownerScope;
   final String? lastPostedYm;
   final bool isActive;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+
+  bool get isDeleted => deletedAtMs != null;
 
   RecurringRule copyWith({
     String? title,
@@ -854,6 +1121,12 @@ class RecurringRule {
     OwnerScope? ownerScope,
     String? lastPostedYm,
     bool? isActive,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
   }) {
     return RecurringRule(
       id: id,
@@ -867,6 +1140,11 @@ class RecurringRule {
       ownerScope: ownerScope ?? this.ownerScope,
       lastPostedYm: lastPostedYm ?? this.lastPostedYm,
       isActive: isActive ?? this.isActive,
+      householdId: householdId ?? this.householdId,
+      ownerUserId: ownerUserId ?? this.ownerUserId,
+      visibility: visibility ?? this.visibility,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
     );
   }
 
@@ -882,6 +1160,11 @@ class RecurringRule {
         'owner_scope': ownerScope.dbValue,
         'last_posted_ym': lastPostedYm,
         'is_active': isActive ? 1 : 0,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
       };
 
   factory RecurringRule.fromMap(Map<String, dynamic> m) => RecurringRule(
@@ -896,6 +1179,11 @@ class RecurringRule {
         ownerScope: OwnerScope.fromDb(m['owner_scope'] as String?),
         lastPostedYm: m['last_posted_ym'] as String?,
         isActive: (m['is_active'] as num?)?.toInt() != 0,
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
       );
 }
 
@@ -912,6 +1200,11 @@ class PortfolioHolding {
     required this.currentPriceNative,
     required this.tradeFxRate,
     required this.updatedAt,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
   });
 
   final String id;
@@ -925,6 +1218,13 @@ class PortfolioHolding {
   final double currentPriceNative;
   final int tradeFxRate; // 1 for IDR; frozen IDR/USD purchase rate for USD
   final String updatedAt;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+
+  bool get isDeleted => deletedAtMs != null;
 
   PortfolioHolding copyWith({
     String? symbol,
@@ -937,6 +1237,12 @@ class PortfolioHolding {
     double? currentPriceNative,
     int? tradeFxRate,
     String? updatedAt,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
   }) {
     return PortfolioHolding(
       id: id,
@@ -950,6 +1256,11 @@ class PortfolioHolding {
       currentPriceNative: currentPriceNative ?? this.currentPriceNative,
       tradeFxRate: tradeFxRate ?? this.tradeFxRate,
       updatedAt: updatedAt ?? this.updatedAt,
+      householdId: householdId ?? this.householdId,
+      ownerUserId: ownerUserId ?? this.ownerUserId,
+      visibility: visibility ?? this.visibility,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
     );
   }
 
@@ -965,6 +1276,11 @@ class PortfolioHolding {
         'current_price_native': currentPriceNative,
         'trade_fx_rate': tradeFxRate,
         'updated_at': updatedAt,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
       };
 
   factory PortfolioHolding.fromMap(Map<String, dynamic> m) => PortfolioHolding(
@@ -979,6 +1295,11 @@ class PortfolioHolding {
         currentPriceNative: (m['current_price_native'] as num).toDouble(),
         tradeFxRate: (m['trade_fx_rate'] as num?)?.toInt() ?? 1,
         updatedAt: m['updated_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
       );
 }
 
@@ -994,6 +1315,11 @@ class PortfolioActivity {
     this.fxRate = 1,
     this.note = '',
     required this.createdAt,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
   });
 
   final String id;
@@ -1006,6 +1332,47 @@ class PortfolioActivity {
   final int fxRate;
   final String note;
   final String createdAt;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+
+  bool get isDeleted => deletedAtMs != null;
+
+  PortfolioActivity copyWith({
+    String? holdingId,
+    String? activityDate,
+    PortfolioActivityType? activityType,
+    double? quantity,
+    double? unitPriceNative,
+    double? feeNative,
+    int? fxRate,
+    String? note,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
+  }) =>
+      PortfolioActivity(
+        id: id,
+        holdingId: holdingId ?? this.holdingId,
+        activityDate: activityDate ?? this.activityDate,
+        activityType: activityType ?? this.activityType,
+        quantity: quantity ?? this.quantity,
+        unitPriceNative: unitPriceNative ?? this.unitPriceNative,
+        feeNative: feeNative ?? this.feeNative,
+        fxRate: fxRate ?? this.fxRate,
+        note: note ?? this.note,
+        createdAt: createdAt,
+        householdId: householdId ?? this.householdId,
+        ownerUserId: ownerUserId ?? this.ownerUserId,
+        visibility: visibility ?? this.visibility,
+        updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+        deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+      );
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -1018,6 +1385,11 @@ class PortfolioActivity {
         'fx_rate': fxRate,
         'note': note,
         'created_at': createdAt,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
       };
 
   factory PortfolioActivity.fromMap(Map<String, dynamic> m) =>
@@ -1033,6 +1405,11 @@ class PortfolioActivity {
         fxRate: (m['fx_rate'] as num?)?.toInt() ?? 1,
         note: m['note'] as String? ?? '',
         createdAt: m['created_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
       );
 }
 
@@ -1136,6 +1513,11 @@ class ReconciliationLog {
     required this.driftIdr,
     this.adjustmentTxId,
     this.note = '',
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
   });
 
   final String id;
@@ -1146,6 +1528,44 @@ class ReconciliationLog {
   final int driftIdr;
   final String? adjustmentTxId;
   final String note;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+
+  bool get isDeleted => deletedAtMs != null;
+
+  ReconciliationLog copyWith({
+    String? accountId,
+    String? checkedAt,
+    int? bookBalanceIdr,
+    int? actualBalanceIdr,
+    int? driftIdr,
+    String? adjustmentTxId,
+    String? note,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
+  }) =>
+      ReconciliationLog(
+        id: id,
+        accountId: accountId ?? this.accountId,
+        checkedAt: checkedAt ?? this.checkedAt,
+        bookBalanceIdr: bookBalanceIdr ?? this.bookBalanceIdr,
+        actualBalanceIdr: actualBalanceIdr ?? this.actualBalanceIdr,
+        driftIdr: driftIdr ?? this.driftIdr,
+        adjustmentTxId: adjustmentTxId ?? this.adjustmentTxId,
+        note: note ?? this.note,
+        householdId: householdId ?? this.householdId,
+        ownerUserId: ownerUserId ?? this.ownerUserId,
+        visibility: visibility ?? this.visibility,
+        updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+        deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+      );
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -1156,6 +1576,11 @@ class ReconciliationLog {
         'drift_idr': driftIdr,
         'adjustment_tx_id': adjustmentTxId,
         'note': note,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
       };
 
   factory ReconciliationLog.fromMap(Map<String, dynamic> m) =>
@@ -1168,6 +1593,11 @@ class ReconciliationLog {
         driftIdr: (m['drift_idr'] as num).toInt(),
         adjustmentTxId: m['adjustment_tx_id'] as String?,
         note: m['note'] as String? ?? '',
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
       );
 }
 
@@ -1191,6 +1621,11 @@ class MonthlyClosing {
     required this.runwayMonthsX10,
     required this.grade,
     this.isLocked = true,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
   });
 
   final String periodYm;
@@ -1211,8 +1646,24 @@ class MonthlyClosing {
   final int runwayMonthsX10;
   final String grade; // A | B | C | D
   final bool isLocked;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
 
-  MonthlyClosing copyWith({bool? isLocked}) => MonthlyClosing(
+  bool get isDeleted => deletedAtMs != null;
+
+  MonthlyClosing copyWith({
+    bool? isLocked,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
+  }) =>
+      MonthlyClosing(
         periodYm: periodYm,
         closedAt: closedAt,
         closingUsdIdr: closingUsdIdr,
@@ -1231,6 +1682,11 @@ class MonthlyClosing {
         runwayMonthsX10: runwayMonthsX10,
         grade: grade,
         isLocked: isLocked ?? this.isLocked,
+        householdId: householdId ?? this.householdId,
+        ownerUserId: ownerUserId ?? this.ownerUserId,
+        visibility: visibility ?? this.visibility,
+        updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+        deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
       );
 
   Map<String, dynamic> toMap() => {
@@ -1252,6 +1708,11 @@ class MonthlyClosing {
         'runway_months_x10': runwayMonthsX10,
         'grade': grade,
         'is_locked': isLocked ? 1 : 0,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
       };
 
   factory MonthlyClosing.fromMap(Map<String, dynamic> m) => MonthlyClosing(
@@ -1273,6 +1734,96 @@ class MonthlyClosing {
         runwayMonthsX10: (m['runway_months_x10'] as num).toInt(),
         grade: m['grade'] as String? ?? 'B',
         isLocked: (m['is_locked'] as num?)?.toInt() != 0,
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+      );
+}
+
+class PendingOp {
+  const PendingOp({
+    required this.opId,
+    required this.entityTable,
+    required this.entityId,
+    required this.opType,
+    required this.payloadJson,
+    this.householdId,
+    this.ownerUserId,
+    required this.updatedAtMs,
+    required this.createdAtMs,
+    this.retryCount = 0,
+    this.lastError,
+    this.status = PendingOpStatus.pending,
+  });
+
+  final String opId; // UUIDv7
+  final String entityTable;
+  final String entityId;
+  final PendingOpType opType;
+  final String payloadJson;
+  final String? householdId;
+  final String? ownerUserId;
+  final int updatedAtMs;
+  final int createdAtMs;
+  final int retryCount;
+  final String? lastError;
+  final PendingOpStatus status;
+
+  PendingOp copyWith({
+    String? payloadJson,
+    String? householdId,
+    String? ownerUserId,
+    int? updatedAtMs,
+    int? retryCount,
+    String? lastError,
+    bool clearLastError = false,
+    PendingOpStatus? status,
+  }) =>
+      PendingOp(
+        opId: opId,
+        entityTable: entityTable,
+        entityId: entityId,
+        opType: opType,
+        payloadJson: payloadJson ?? this.payloadJson,
+        householdId: householdId ?? this.householdId,
+        ownerUserId: ownerUserId ?? this.ownerUserId,
+        updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+        createdAtMs: createdAtMs,
+        retryCount: retryCount ?? this.retryCount,
+        lastError: clearLastError ? null : (lastError ?? this.lastError),
+        status: status ?? this.status,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'op_id': opId,
+        'entity_table': entityTable,
+        'entity_id': entityId,
+        'op_type': opType.dbValue,
+        'payload_json': payloadJson,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'updated_at_ms': updatedAtMs,
+        'created_at_ms': createdAtMs,
+        'retry_count': retryCount,
+        'last_error': lastError,
+        'status': status.dbValue,
+      };
+
+  factory PendingOp.fromMap(Map<String, dynamic> m) => PendingOp(
+        opId: m['op_id'] as String,
+        entityTable: m['entity_table'] as String,
+        entityId: m['entity_id'] as String,
+        opType: PendingOpType.fromDb(m['op_type'] as String?),
+        payloadJson: m['payload_json'] as String? ?? '{}',
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        updatedAtMs: (m['updated_at_ms'] as num).toInt(),
+        createdAtMs: (m['created_at_ms'] as num).toInt(),
+        retryCount: (m['retry_count'] as num?)?.toInt() ?? 0,
+        lastError: m['last_error'] as String?,
+        status: PendingOpStatus.fromDb(m['status'] as String?),
       );
 }
 

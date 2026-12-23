@@ -6,6 +6,7 @@ import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
+import '../widgets/household_lens_switcher.dart';
 import '../widgets/naives_charts.dart';
 import 'crud_sheets.dart';
 import 'quick_record_sheet.dart';
@@ -52,7 +53,7 @@ class PortfolioTab extends StatelessWidget {
     });
 
     return NaivesTabStage(
-      key: const ValueKey('portfolio_tab'),
+      key: ValueKey('portfolio_tab_${store.activeLens.name}'),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(15, 13, 15, 100),
         children: [
@@ -89,6 +90,12 @@ class PortfolioTab extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
+          HouseholdLensSwitcher(
+            activeLens: store.activeLens,
+            onChanged: store.setLens,
+            eliminatedSpouseTransferIdr: comp.eliminatedSpouseTransferIdr,
+          ),
+          const SizedBox(height: 10),
 
           // Hero Card with Market P&L vs FX Translation P&L + IDR/USD Bar
           NaivesSemanticCard(

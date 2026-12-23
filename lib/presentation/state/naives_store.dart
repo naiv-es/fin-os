@@ -7,6 +7,9 @@ import '../../data/naives_notification_service.dart';
 import '../../data/naives_ocr_service.dart';
 import '../../data/naives_repository.dart';
 import '../../data/naives_security_service.dart';
+import '../../data/sync/supabase_household_gateway.dart';
+import '../../data/sync/sync_engine.dart';
+import '../../data/sync/sync_remote_gateway.dart';
 import '../../domain/csv_dedupe_engine.dart';
 import '../../domain/ledger_engine.dart';
 import '../../domain/models.dart';
@@ -14,8 +17,8 @@ import '../../domain/seed_data.dart';
 import '../../domain/wib_clock.dart';
 
 /// Unified presentation state controller coordinating pure Dart domain math,
-/// transactional SQLite v3 persistence, 4-channel notifications, BYOK OCR,
-/// and opt-in M4 auto-capture / household sync.
+/// transactional Drift SQLite v4 persistence, 4-channel notifications, BYOK OCR,
+/// opt-in M4 auto-capture, and Supabase Household v4 delta sync.
 class NaivesStore extends ChangeNotifier {
   NaivesStore({
     required this.repository,
@@ -24,13 +27,28 @@ class NaivesStore extends ChangeNotifier {
     NaivesNotificationService? notifications,
     NaivesAutoCaptureService? autoCapture,
     NaivesHouseholdSyncAdapter? householdSync,
+    HouseholdSyncGateway? syncGateway,
+    SyncEngine? syncEngine,
     WibClock? clock,
   })  : security = security ?? NaivesSecurityService(),
         ocr = ocr ?? NaivesOcrService(clock: clock),
         notifications = notifications ?? NaivesNotificationService(clock: clock),
         autoCapture = autoCapture ?? NaivesAutoCaptureService(clock: clock),
         householdSync = householdSync ?? NaivesHouseholdSyncAdapter(),
-        clock = clock ?? WibClock();
+        clock = clock ?? WibClock() {
+    this.syncEngine = syncEngine ??
+        SyncEngine(
+          repository: repository,
+          gateway: syncGateway ?? SupabaseHouseholdGateway(),
+          onLocalDataChanged: () => reload(scheduleRemotePush: false),
+          onStateChanged: () {
+            if (_ready) {
+              _refreshPendingOpsCount();
+              notifyListeners();
+            }
+          },
+        );
+  }
 
   final NaivesRepository repository;
   final NaivesSecurityService security;
@@ -38,6 +56,7 @@ class NaivesStore extends ChangeNotifier {
   final NaivesNotificationService notifications;
   final NaivesAutoCaptureService autoCapture;
   final NaivesHouseholdSyncAdapter householdSync;
+  late final SyncEngine syncEngine;
   final WibClock clock;
 
   bool _ready = false;
@@ -45,10 +64,13 @@ class NaivesStore extends ChangeNotifier {
   bool _showSplash = true;
   NaivesLedgerSnapshot? _snapshot;
   LedgerComputation? _computed;
+  int _pendingOpsCount = 0;
+  HouseholdInviteResult? _activeInvite;
 
   int _tabIndex = 0; // 0=Overview, 1=Cash, 2=Portfolio, 3=Tools
   int _cashSubIndex = 0; // 0=Wallets & CC, 1=Cicilan, 2=Ledger
   int _toolsSubIndex = 0; // 0=Close, 1=Import, 2=Vault, 3=Mascot
+  HouseholdLens _activeLens = HouseholdLens.household;
   String _selectedYm = '';
   String? _selectedDonutCat;
   String _ledgerSearch = '';
@@ -62,6 +84,41 @@ class NaivesStore extends ChangeNotifier {
   NaivesLedgerSnapshot get snapshot => _snapshot!;
   LedgerComputation get computed => _computed!;
   NaivesSettings get settings => snapshot.settings;
+  int get pendingOpsCount => _pendingOpsCount;
+  HouseholdSession? get householdSession => syncEngine.session;
+  HouseholdInviteResult? get activeInvite => _activeInvite;
+  SyncEngineState get syncState => syncEngine.state;
+  String? get syncLastError => syncEngine.lastError;
+  HouseholdLens get activeLens => _activeLens;
+  String? get currentUserId =>
+      syncEngine.session?.userId ?? _snapshot?.settings.ownerUserId;
+
+  List<Account> get visibleAccounts => NaivesLedgerEngine.filterAccountsForLens(
+        accounts: snapshot.accounts,
+        lens: _activeLens,
+        currentUserId: currentUserId,
+      );
+
+  List<CicilanPlan> get visibleCicilanPlans =>
+      NaivesLedgerEngine.filterCicilanForLens(
+        plans: snapshot.cicilanPlans,
+        visibleAccountIds: {for (final a in visibleAccounts) a.id},
+        lens: _activeLens,
+      );
+
+  List<LedgerTransaction> get visibleTransactions =>
+      NaivesLedgerEngine.filterTransactionsForLens(
+        transactions: snapshot.transactions,
+        visibleAccountIds: {for (final a in visibleAccounts) a.id},
+        lens: _activeLens,
+      );
+
+  List<PortfolioHolding> get visibleHoldings =>
+      NaivesLedgerEngine.filterHoldingsForLens(
+        holdings: snapshot.holdings,
+        lens: _activeLens,
+        currentUserId: currentUserId,
+      );
 
   int get tabIndex => _tabIndex;
   int get cashSubIndex => _cashSubIndex;
@@ -73,6 +130,12 @@ class NaivesStore extends ChangeNotifier {
   String get ledgerFilterType => _ledgerFilterType;
   String? get pendingDeepLink => _pendingDeepLink;
 
+  Future<void> _refreshPendingOpsCount() async {
+    try {
+      _pendingOpsCount = await repository.countUnflushedOps();
+    } catch (_) {}
+  }
+
   Future<void> init({
     bool includeDemoData = true,
     bool startWithSplash = true,
@@ -82,6 +145,7 @@ class NaivesStore extends ChangeNotifier {
     await repository.init();
     _snapshot = await repository.loadOrSeed(includeDemoData: includeDemoData);
     _recompute();
+    await _refreshPendingOpsCount();
     _locked = _snapshot!.settings.biometricLock;
     _ready = true;
     notifyListeners();
@@ -92,6 +156,15 @@ class NaivesStore extends ChangeNotifier {
       computed: _computed!,
     );
     _syncAutoCaptureBinding();
+    await syncEngine.init();
+    await _refreshPendingOpsCount();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    syncEngine.dispose();
+    super.dispose();
   }
 
   void _handleNotificationPayload(String payload) {
@@ -131,13 +204,19 @@ class NaivesStore extends ChangeNotifier {
     _computed = NaivesLedgerEngine.compute(
       snapshot: _snapshot!,
       periodYm: _selectedYm,
+      lens: _activeLens,
+      currentUserId: currentUserId,
     );
   }
 
-  Future<void> reload({bool checkAnomalies = false}) async {
+  Future<void> reload({
+    bool checkAnomalies = false,
+    bool scheduleRemotePush = true,
+  }) async {
     _snapshot = await repository.loadSnapshot() ??
         NaivesSeedData.buildInitialSnapshot(clock: clock);
     _recompute();
+    await _refreshPendingOpsCount();
     notifyListeners();
     await notifications.syncSchedules(
       snapshot: _snapshot!,
@@ -149,6 +228,85 @@ class NaivesStore extends ChangeNotifier {
         computed: _computed!,
       );
     }
+    if (scheduleRemotePush) {
+      syncEngine.schedulePush();
+    }
+  }
+
+  // --- HOUSEHOLD CLOUD SYNC & ONBOARDING ---
+  Future<SyncRunReport> onAppResumed() async {
+    final report = await syncEngine.onAppResumed();
+    await _refreshPendingOpsCount();
+    notifyListeners();
+    return report;
+  }
+
+  Future<SyncRunReport> syncHouseholdNow() async {
+    final report = await syncEngine.syncNow(reason: 'manual_vault');
+    await _refreshPendingOpsCount();
+    notifyListeners();
+    return report;
+  }
+
+  Future<HouseholdSession> signInHousehold({
+    required String email,
+    required String password,
+  }) async {
+    final s = await syncEngine.signIn(email: email, password: password);
+    await reload(scheduleRemotePush: false);
+    return s;
+  }
+
+  Future<HouseholdSession> signUpHousehold({
+    required String email,
+    required String password,
+    String displayName = '',
+  }) async {
+    final s = await syncEngine.signUp(
+      email: email,
+      password: password,
+      displayName: displayName,
+    );
+    await reload(scheduleRemotePush: false);
+    return s;
+  }
+
+  Future<HouseholdSession> createHousehold({
+    required String name,
+    String displayName = '',
+  }) async {
+    final s = await syncEngine.createHousehold(
+      name: name,
+      displayName: displayName,
+    );
+    await reload(scheduleRemotePush: false);
+    return s;
+  }
+
+  Future<HouseholdInviteResult> generatePartnerInvite() async {
+    final inv = await syncEngine.generatePartnerInvite(ttlMinutes: 15);
+    _activeInvite = inv;
+    notifyListeners();
+    return inv;
+  }
+
+  Future<HouseholdSession> joinHouseholdByCode({
+    required String code,
+    String displayName = '',
+  }) async {
+    final s = await syncEngine.joinHouseholdByCode(
+      code: code,
+      displayName: displayName,
+    );
+    _activeInvite = null;
+    await reload(scheduleRemotePush: false);
+    return s;
+  }
+
+  Future<void> signOutHousehold() async {
+    _activeInvite = null;
+    await syncEngine.signOut();
+    await reload(scheduleRemotePush: false);
   }
 
   // --- NAVIGATION & UI STATE ---
@@ -174,6 +332,15 @@ class NaivesStore extends ChangeNotifier {
 
   void setToolsSub(int idx) {
     _toolsSubIndex = idx.clamp(0, 3);
+    notifyListeners();
+  }
+
+  void setLens(HouseholdLens lens) {
+    if (_activeLens == lens) return;
+    _activeLens = lens;
+    _selectedDonutCat = null;
+    _ledgerFilterAcc = 'all';
+    _recompute();
     notifyListeners();
   }
 
@@ -221,15 +388,26 @@ class NaivesStore extends ChangeNotifier {
   bool isPeriodLocked(String ym) => snapshot.monthlyClosings
       .any((c) => c.periodYm == ym && c.isLocked);
 
-  CategoryItem categoryById(String id) => snapshot.categories.firstWhere(
-        (c) => c.id == id,
-        orElse: () => const CategoryItem(
-          id: 'other',
-          name: 'General',
-          emoticon: '🧾',
-          categoryGroup: CategoryGroup.expense,
-        ),
+  CategoryItem categoryById(String id) {
+    if (id == 'spouse_transfer') {
+      return const CategoryItem(
+        id: 'spouse_transfer',
+        name: 'Spouse Transfer',
+        emoticon: '💞',
+        categoryGroup: CategoryGroup.transfer,
+        isCoreLiving: false,
       );
+    }
+    return snapshot.categories.firstWhere(
+      (c) => c.id == id,
+      orElse: () => const CategoryItem(
+        id: 'other',
+        name: 'General',
+        emoticon: '🧾',
+        categoryGroup: CategoryGroup.expense,
+      ),
+    );
+  }
 
   Account? accountById(String id) {
     for (final a in snapshot.accounts) {

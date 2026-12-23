@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../domain/idr_formatters.dart';
 import '../../domain/models.dart';
+import '../../domain/uuid_v7.dart';
 import '../../domain/wib_clock.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
@@ -366,8 +367,7 @@ Future<void> showAccountCrudSheet(
                             }
                             final nowTs = store.clock.nowIsoTimestamp();
                             final obj = Account(
-                              id: editing?.id ??
-                                  'acc_${DateTime.now().microsecondsSinceEpoch}',
+                              id: editing?.id ?? UuidV7.generate(),
                               name: name,
                               institution: instCtrl.text.trim().isEmpty
                                   ? name
@@ -594,8 +594,7 @@ Future<void> showCicilanCrudSheet(
                             final nowTs = store.clock.nowIsoTimestamp();
                             final today = store.clock.todayIso();
                             final plan = CicilanPlan(
-                              id: editing?.id ??
-                                  'ci_${DateTime.now().microsecondsSinceEpoch}',
+                              id: editing?.id ?? UuidV7.generate(),
                               ccAccountId: ccId,
                               title: title,
                               categoryId: catId,
@@ -609,6 +608,10 @@ Future<void> showCicilanCrudSheet(
                               isPaidOff: editing?.isPaidOff ?? false,
                               createdAt: editing?.createdAt ?? nowTs,
                               updatedAt: nowTs,
+                              householdId: editing?.householdId,
+                              ownerUserId: editing?.ownerUserId,
+                              visibility: editing?.visibility ??
+                                  RecordVisibility.shared,
                             );
                             await store.saveCicilan(plan);
                             if (ctx.mounted) Navigator.of(ctx).pop();
@@ -878,8 +881,7 @@ Future<void> showHoldingCrudSheet(
                                     : store.settings.usdIdr)
                                 : 1;
                             final obj = PortfolioHolding(
-                              id: editing?.id ??
-                                  'as_${DateTime.now().microsecondsSinceEpoch}',
+                              id: editing?.id ?? UuidV7.generate(),
                               symbol: sym,
                               name: nameCtrl.text.trim().isEmpty
                                   ? sym
@@ -894,6 +896,10 @@ Future<void> showHoldingCrudSheet(
                               currentPriceNative: px,
                               tradeFxRate: tfx,
                               updatedAt: store.clock.nowIsoTimestamp(),
+                              householdId: editing?.householdId,
+                              ownerUserId: editing?.ownerUserId,
+                              visibility: editing?.visibility ??
+                                  RecordVisibility.shared,
                             );
                             await store.saveHolding(obj);
                             if (ctx.mounted) Navigator.of(ctx).pop();
