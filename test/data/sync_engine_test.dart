@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:fin_os/data/naives_notification_service.dart';
 import 'package:fin_os/data/naives_repository.dart';
 import 'package:fin_os/data/sync/supabase_config.dart';
 import 'package:fin_os/data/sync/sync_engine.dart';
 import 'package:fin_os/data/sync/sync_remote_gateway.dart';
+import 'package:fin_os/domain/ledger_engine.dart';
 import 'package:fin_os/domain/models.dart';
 import 'package:fin_os/domain/sync_rules.dart';
 import 'package:fin_os/domain/uuid_v7.dart';
@@ -27,6 +29,10 @@ class FakeSupabaseServer {
   final Map<String, ({String userId, String email, String password})> usersByEmail = {};
   final Map<String, ({String id, String name})> households = {};
   final Map<String, ({String householdId, String role})> memberByUser = {};
+  final Map<String, String> displayNameByUser = {};
+  final Map<String, int> ledgerEpochByHousehold = {};
+  int nextSyncSeq = 0;
+  bool failNextFetchDelta = false;
   final List<FakeInvite> invites = [];
 
   /// table -> pk -> Postgres row map
@@ -96,7 +102,14 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
       email: normalized,
       password: password,
     );
-    _session = HouseholdSession(userId: uid, email: normalized);
+    if (displayName.trim().isNotEmpty) {
+      server.displayNameByUser[uid] = displayName.trim();
+    }
+    _session = HouseholdSession(
+      userId: uid,
+      email: normalized,
+      displayName: server.displayNameByUser[uid],
+    );
     return _session!;
   }
 
@@ -118,6 +131,7 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
       householdId: mem?.householdId,
       householdName: hh?.name,
       role: mem?.role,
+      displayName: server.displayNameByUser[u.userId],
     );
     return _session!;
   }
@@ -137,10 +151,15 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
     final hhId = UuidV7.generate();
     server.households[hhId] = (id: hhId, name: name.trim());
     server.memberByUser[s.userId] = (householdId: hhId, role: 'owner');
+    if (displayName.trim().isNotEmpty) {
+      server.displayNameByUser[s.userId] = displayName.trim();
+    }
+    server.ledgerEpochByHousehold[hhId] = 0;
     _session = s.copyWith(
       householdId: hhId,
       householdName: name.trim(),
       role: 'owner',
+      displayName: server.displayNameByUser[s.userId],
     );
     return _session!;
   }
@@ -155,11 +174,14 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
     final existingMem = server.memberByUser[s.userId];
     if (existingMem != null) {
       final hh = server.households[existingMem.householdId]!;
+      final existingName = server.displayNameByUser[s.userId];
       _session = s.copyWith(
         householdId: hh.id,
         householdName: hh.name,
         role: existingMem.role,
-        displayName: displayName.trim().isEmpty ? s.displayName : displayName.trim(),
+        displayName: (existingName != null && existingName.isNotEmpty)
+            ? existingName
+            : (displayName.trim().isEmpty ? s.displayName : displayName.trim()),
       );
       return _session!;
     }
@@ -189,12 +211,15 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
         : (!hasOwner && existingMembers.isEmpty && preferredRole != 'partner')
             ? 'owner'
             : (preferredRole == 'partner' || hasOwner ? 'partner' : 'owner');
+    final resolvedName = displayName.trim().isEmpty ? 'Member' : displayName.trim();
     server.memberByUser[s.userId] = (householdId: hhId, role: role);
+    server.displayNameByUser[s.userId] = resolvedName;
+    server.ledgerEpochByHousehold.putIfAbsent(hhId, () => 0);
     _session = s.copyWith(
       householdId: hhId,
       householdName: hhName,
       role: role,
-      displayName: displayName.trim().isEmpty ? 'Member' : displayName.trim(),
+      displayName: resolvedName,
     );
     return _session!;
   }
@@ -295,7 +320,11 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
     final key = '${row['household_id']}:${row[keyCol]}';
     final store = server.tables[table]!;
     final existing = store[key];
-    final incomingMs = (row['updated_at_ms'] as num?)?.toInt() ?? 0;
+    final serverNowMs = server._nowUtc().millisecondsSinceEpoch;
+    var incomingMs = (row['updated_at_ms'] as num?)?.toInt() ?? 0;
+    if (incomingMs <= 0 || incomingMs > serverNowMs + 60000) {
+      incomingMs = serverNowMs;
+    }
 
     server.upsertLog.add((
       table: table,
@@ -303,15 +332,40 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
       updatedAtMs: incomingMs,
     ));
 
-    // Mirror Postgres `enforce_lww_updated_at_ms()` trigger
+    final actorName = server.displayNameByUser[s.userId] ?? 'Member';
+    final saved = Map<String, dynamic>.from(row);
+
+    // Mirror Postgres v4.5 `stamp_sync_metadata_on_insert` + `enforce_lww_updated_at_ms`
     if (existing != null) {
       final existingMs = (existing['updated_at_ms'] as num?)?.toInt() ?? 0;
       if (incomingMs < existingMs) {
-        return; // Older write ignored by server LWW trigger
+        return; // Stale write returns NULL without bumping sync_seq or Realtime
       }
+      if (incomingMs == existingMs &&
+          existing['deleted_at_ms'] != null &&
+          saved['deleted_at_ms'] == null) {
+        return; // Tombstone wins on equal ms
+      }
+      saved['owner_user_id'] = existing['owner_user_id'];
+      saved['household_id'] = existing['household_id'];
+      saved['created_by_user_id'] =
+          existing['created_by_user_id'] ?? existing['owner_user_id'];
+      saved['created_by_name'] = existing['created_by_name'] ?? '';
+      if (s.userId != existing['owner_user_id']) {
+        saved['visibility'] = existing['visibility'];
+      }
+      saved['updated_by_user_id'] = s.userId;
+      saved['updated_by_name'] = actorName;
+    } else {
+      saved['created_by_user_id'] = s.userId;
+      saved['created_by_name'] = actorName;
+      saved['updated_by_user_id'] = s.userId;
+      saved['updated_by_name'] = actorName;
     }
 
-    final saved = Map<String, dynamic>.from(row);
+    saved['updated_at_ms'] = incomingMs;
+    saved['server_updated_at_ms'] = serverNowMs;
+    saved['sync_seq'] = ++server.nextSyncSeq;
     store[key] = saved;
     server._realtimeBus.add((
       householdId: s.householdId!,
@@ -325,6 +379,10 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
     required String householdId,
     required int sinceMs,
   }) async {
+    if (server.failNextFetchDelta) {
+      server.failNextFetchDelta = false;
+      throw StateError('Simulated fetchDeltaRows network outage');
+    }
     final s = _session;
     if (s == null || s.householdId != householdId) {
       return const [];
@@ -332,7 +390,9 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
     final store = server.tables[table]!;
     final result = <Map<String, dynamic>>[];
     for (final row in store.values) {
-      final ts = (row['updated_at_ms'] as num?)?.toInt() ?? 0;
+      final ts = (row['server_updated_at_ms'] as num?)?.toInt() ??
+          (row['updated_at_ms'] as num?)?.toInt() ??
+          0;
       if (ts < sinceMs) continue;
       // Enforce Postgres SELECT RLS: shared OR own private row inside same household!
       final visible = SyncConflictResolver.isRowVisibleToUser(
@@ -346,16 +406,61 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
         result.add(Map<String, dynamic>.from(row));
       }
     }
-    result.sort(
-      (a, b) => ((a['updated_at_ms'] as num?)?.toInt() ?? 0)
-          .compareTo((b['updated_at_ms'] as num?)?.toInt() ?? 0),
-    );
+    result.sort((a, b) {
+      final ta = (a['server_updated_at_ms'] as num?)?.toInt() ?? 0;
+      final tb = (b['server_updated_at_ms'] as num?)?.toInt() ?? 0;
+      final cmp = ta.compareTo(tb);
+      if (cmp != 0) return cmp;
+      return ((a['sync_seq'] as num?)?.toInt() ?? 0)
+          .compareTo((b['sync_seq'] as num?)?.toInt() ?? 0);
+    });
     return result;
+  }
+
+  @override
+  Future<int?> fetchServerNowMs() async =>
+      server._nowUtc().millisecondsSinceEpoch;
+
+  @override
+  Future<int?> fetchHouseholdLedgerEpoch({required String householdId}) async =>
+      server.ledgerEpochByHousehold[householdId] ?? 0;
+
+  @override
+  Future<Map<String, String>> fetchHouseholdMemberNames({
+    required String householdId,
+  }) async {
+    final out = <String, String>{};
+    for (final entry in server.memberByUser.entries) {
+      if (entry.value.householdId == householdId) {
+        final name = server.displayNameByUser[entry.key];
+        if (name != null && name.isNotEmpty) {
+          out[entry.key] = name;
+        }
+      }
+    }
+    return out;
+  }
+
+  @override
+  Future<int> resetHouseholdLedger({required String householdId}) async {
+    final s = _session;
+    if (s == null || s.householdId != householdId) {
+      throw StateError('Not a member of this household');
+    }
+    for (final tbl in SyncableTables.ordered) {
+      server.tables[tbl]!.removeWhere(
+        (_, r) => r['household_id'] == householdId,
+      );
+    }
+    final nextEpoch = (server.ledgerEpochByHousehold[householdId] ?? 0) + 1;
+    server.ledgerEpochByHousehold[householdId] = nextEpoch;
+    return nextEpoch;
   }
 
   @override
   Stream<RemoteChangeEvent> subscribeHouseholdChanges({
     required String householdId,
+    void Function(String status)? onStatus,
   }) {
     final s = _session;
     return server._realtimeBus.stream
@@ -1039,6 +1144,618 @@ void main() {
       server.dispose();
     });
   });
+
+  group('Sub-Phase 4.5 — Server Timestamps, Attribution, Epoch Reset & Multi-Device Fuzz', () {
+    test('Zero-state default startup seeds zero dummy transactions, cicilan, holdings, or closings', () async {
+      final repo = NaivesRepository.inMemory(clock: fixedClock);
+      final store = NaivesStore(
+        repository: repo,
+        notifications: NaivesNotificationService(
+          clock: fixedClock,
+          enabledForPlatform: false,
+        ),
+        clock: fixedClock,
+      );
+      await store.init(startWithSplash: false); // default includeDemoData MUST be false!
+      expect(store.snapshot.transactions, isEmpty);
+      expect(store.snapshot.cicilanPlans, isEmpty);
+      expect(store.snapshot.recurringRules, isEmpty);
+      expect(store.snapshot.holdings, isEmpty);
+      expect(store.snapshot.monthlyClosings, isEmpty);
+      expect(store.snapshot.pendingCaptures, isEmpty);
+      expect(
+        store.snapshot.accounts.every((a) => a.openingBalanceIdr == 0 && a.lastReconciledAt == null),
+        isTrue,
+      );
+      await repo.close();
+      store.dispose();
+    });
+
+    test('Server-assigned cursor sync catches skewed-clock writes & Realtime never skips missed rows', () async {
+      final serverTime = DateTime.utc(2026, 12, 23, 8, 0, 0);
+      final server = FakeSupabaseServer(nowUtc: () => serverTime);
+      final repoVian = NaivesRepository.inMemory(clock: fixedClock);
+      final repoShella = NaivesRepository.inMemory(clock: fixedClock);
+      await repoVian.init();
+      await repoShella.init();
+      await repoVian.loadOrSeed(includeDemoData: false);
+      await repoShella.loadOrSeed(includeDemoData: false);
+
+      final syncVian = SyncEngine(
+        repository: repoVian,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.vianAndroid,
+      );
+      final syncShella = SyncEngine(
+        repository: repoShella,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.shellaWeb,
+      );
+      final vSess = await syncVian.signUp(email: 'vian@home.id', password: 'password123');
+      final sSess = await syncShella.signUp(email: 'shella@home.id', password: 'password123');
+
+      // Pause Shella's Realtime to simulate missed intermediate write.
+      await syncShella.stopRealtime();
+
+      // Vian writes tx_missed with a client clock skewed 10 minutes in the PAST.
+      final missedTx = LedgerTransaction(
+        id: UuidV7.generate(),
+        txDate: '2026-12-23',
+        txType: TxType.expense,
+        accountId: 'cc_bri',
+        amountIdr: 30000,
+        categoryId: 'coffee',
+        merchant: 'Missed Earlier Tx',
+        createdAt: '2026-12-23T14:50:00+07:00',
+        updatedAt: '2026-12-23T14:50:00+07:00',
+        householdId: vSess.householdId,
+        ownerUserId: vSess.userId,
+        updatedAtMs: serverTime.millisecondsSinceEpoch - 600000,
+      );
+      await repoVian.upsertTransaction(missedTx);
+      await syncVian.syncNow(reason: 'vian_skewed_past');
+
+      // Simulate an out-of-order Realtime event arriving on Shella with a FUTURE client timestamp!
+      final laterFutureRow = {
+        ...missedTx.toDbMap(),
+        'id': 'tx_rt_future',
+        'merchant': 'Realtime Future Clock',
+        'updated_at_ms': serverTime.millisecondsSinceEpoch + 900000,
+        'server_updated_at_ms': serverTime.millisecondsSinceEpoch + 5000,
+        'sync_seq': 999,
+      };
+      await syncShella.handleRealtimeEvent(
+        RemoteChangeEvent(table: 'transactions', row: laterFutureRow),
+      );
+      // Cursor MUST NOT have jumped ahead because of a single Realtime event!
+      expect(syncShella.syncCursors['transactions'] ?? 0, lessThan(serverTime.millisecondsSinceEpoch + 5000));
+
+      // Now Shella runs pullDelta -> MUST catch tx_missed even though client clock was -10m!
+      await syncShella.pullDelta();
+      final snapS = (await repoShella.loadSnapshot())!;
+      expect(snapS.transactions.any((t) => t.id == missedTx.id), isTrue);
+
+      // Verify immutable creator attribution: Shella logs on Vian's cc_bri -> stamped Shella!
+      final shellaEntryId = UuidV7.generate();
+      await repoShella.upsertTransaction(
+        LedgerTransaction(
+          id: shellaEntryId,
+          txDate: '2026-12-23',
+          txType: TxType.expense,
+          accountId: 'cc_bri',
+          amountIdr: 45000,
+          categoryId: 'coffee',
+          merchant: 'Shella Web Entry',
+          createdAt: '2026-12-23T15:00:00+07:00',
+          updatedAt: '2026-12-23T15:00:00+07:00',
+        ),
+      );
+      await syncShella.syncNow(reason: 'shella_push');
+      await syncVian.syncNow(reason: 'vian_pull');
+
+      final onVian = (await repoVian.loadSnapshot())!
+          .transactions
+          .firstWhere((t) => t.id == shellaEntryId);
+      expect(onVian.createdByUserId, sSess.userId);
+      expect(onVian.createdByName, 'Shella');
+      expect(onVian.updatedByName, 'Shella');
+
+      // Vian edits Shella's shared entry -> creator stays Shella, updater becomes Vian!
+      await repoVian.upsertTransaction(
+        onVian.copyWith(merchant: 'Shella Entry Edited By Vian'),
+      );
+      await syncVian.syncNow(reason: 'vian_edit');
+      await syncShella.syncNow(reason: 'shella_pull_edit');
+
+      final onShellaAfter = (await repoShella.loadSnapshot())!
+          .transactions
+          .firstWhere((t) => t.id == shellaEntryId);
+      expect(onShellaAfter.merchant, 'Shella Entry Edited By Vian');
+      expect(onShellaAfter.createdByName, 'Shella');
+      expect(onShellaAfter.updatedByName, 'Vian');
+
+      await syncVian.dispose();
+      await syncShella.dispose();
+      await repoVian.close();
+      await repoShella.close();
+      server.dispose();
+    });
+
+    test('Unflushed pending_ops are protected from older/equal remote overwrites and superseded by newer', () async {
+      final repo = NaivesRepository.inMemory(
+        clock: fixedClock,
+        householdId: 'naives-household-main',
+        ownerUserId: 'user-shella',
+      );
+      await repo.init();
+      repo.setSyncIdentity(
+        householdId: 'naives-household-main',
+        ownerUserId: 'user-shella',
+        actorDisplayName: 'Shella',
+      );
+      await repo.loadOrSeed(includeDemoData: false);
+
+      final tx = LedgerTransaction(
+        id: 'tx-offline-1',
+        txDate: '2026-12-23',
+        txType: TxType.expense,
+        accountId: 'krom',
+        amountIdr: 50000,
+        categoryId: 'coffee',
+        merchant: 'Offline Local Edit',
+        createdAt: '2026-12-23T10:00:00+07:00',
+        updatedAt: '2026-12-23T10:00:00+07:00',
+      );
+      await repo.upsertTransaction(tx);
+      final localSaved = (await repo.loadSnapshot())!
+          .transactions
+          .firstWhere((t) => t.id == 'tx-offline-1');
+
+      // Incoming remote row with SAME timestamp must NOT clobber offline edit.
+      final rejected = await repo.applyRemoteRowWithLww(
+        table: 'transactions',
+        row: {
+          ...localSaved.toDbMap(),
+          'merchant': 'Remote Equal Clobber',
+          'updated_at_ms': localSaved.updatedAtMs,
+        },
+        viewerHouseholdId: 'naives-household-main',
+        viewerUserId: 'user-shella',
+      );
+      expect(rejected, isFalse);
+      expect(
+        (await repo.loadSnapshot())!
+            .transactions
+            .firstWhere((t) => t.id == 'tx-offline-1')
+            .merchant,
+        'Offline Local Edit',
+      );
+      expect(await repo.countUnflushedOps(), 1);
+
+      // Incoming strictly NEWER remote row wins AND supersedes stale local pending_op.
+      final applied = await repo.applyRemoteRowWithLww(
+        table: 'transactions',
+        row: {
+          ...localSaved.toDbMap(),
+          'merchant': 'Partner Newer Edit',
+          'updated_at_ms': localSaved.updatedAtMs + 5000,
+        },
+        viewerHouseholdId: 'naives-household-main',
+        viewerUserId: 'user-shella',
+      );
+      expect(applied, isTrue);
+      expect(
+        (await repo.loadSnapshot())!
+            .transactions
+            .firstWhere((t) => t.id == 'tx-offline-1')
+            .merchant,
+        'Partner Newer Edit',
+      );
+      expect(await repo.countUnflushedOps(), 0);
+      await repo.close();
+    });
+
+    test('ledger_epoch cloud reset wipes cached dummy rows on partner instead of resurrecting them', () async {
+      final server = FakeSupabaseServer();
+      final repoVian = NaivesRepository.inMemory(clock: fixedClock);
+      final repoShella = NaivesRepository.inMemory(clock: fixedClock);
+      await repoVian.init();
+      await repoShella.init();
+      // Deliberately load dummy demo data on BOTH devices first!
+      await repoVian.loadOrSeed(includeDemoData: true);
+      await repoShella.loadOrSeed(includeDemoData: true);
+
+      final syncVian = SyncEngine(
+        repository: repoVian,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.vianAndroid,
+      );
+      final syncShella = SyncEngine(
+        repository: repoShella,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.shellaWeb,
+      );
+      await syncVian.signUp(email: 'vian@home.id', password: 'password123');
+      await syncShella.signUp(email: 'shella@home.id', password: 'password123');
+
+      expect((await repoVian.loadSnapshot())!.transactions, isNotEmpty);
+      expect(server.tables['transactions']!, isNotEmpty);
+
+      // Shella queues a stale offline dummy tx while offline.
+      await syncShella.stopRealtime();
+      await repoShella.upsertTransaction(
+        LedgerTransaction(
+          id: UuidV7.generate(),
+          txDate: '2026-12-23',
+          txType: TxType.expense,
+          accountId: 'krom',
+          amountIdr: 99000,
+          categoryId: 'coffee',
+          merchant: 'Old Stale Dummy Tx',
+          createdAt: '2026-12-23T10:00:00+07:00',
+          updatedAt: '2026-12-23T10:00:00+07:00',
+        ),
+      );
+      expect(await repoShella.countUnflushedOps(), greaterThan(0));
+
+      // Vian resets cloud + local household to zero!
+      final newEpoch = await syncVian.resetCloudAndLocalLedger();
+      expect(newEpoch, 1);
+      expect(server.tables['transactions']!, isEmpty);
+      expect((await repoVian.loadSnapshot())!.transactions, isEmpty);
+
+      // Shella comes back online and syncs -> MUST auto-wipe and NOT resurrect dummy tx!
+      final report = await syncShella.syncNow(reason: 'reconnect_after_reset');
+      expect(report.reason, 'epoch_reset:1');
+      expect((await repoShella.loadSnapshot())!.transactions, isEmpty);
+      expect(await repoShella.countUnflushedOps(), 0);
+      expect(server.tables['transactions']!, isEmpty);
+
+      await syncVian.dispose();
+      await syncShella.dispose();
+      await repoVian.close();
+      await repoShella.close();
+      server.dispose();
+    });
+
+    test('Fail-safe initial remote PK probe aborts adoption on transient network error', () async {
+      final server = FakeSupabaseServer();
+      final repo = NaivesRepository.inMemory(clock: fixedClock);
+      await repo.init();
+      await repo.loadOrSeed(includeDemoData: false);
+
+      server.failNextFetchDelta = true;
+      final engine = SyncEngine(
+        repository: repo,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.shellaWeb,
+      );
+      await engine.signUp(email: 'shella@home.id', password: 'password123');
+      expect(engine.state, SyncEngineState.error);
+      expect(await repo.countUnflushedOps(), 0);
+      expect(server.tables['accounts']!, isEmpty);
+
+      await engine.dispose();
+      await repo.close();
+      server.dispose();
+    });
+
+    test('60-step randomized 2-device sync fuzz converges identically with exact accounting invariants', () async {
+      final server = FakeSupabaseServer();
+      final rng = Random(20261223);
+      final repoVian = NaivesRepository.inMemory(clock: fixedClock);
+      final repoShella = NaivesRepository.inMemory(clock: fixedClock);
+      await repoVian.init();
+      await repoShella.init();
+      await repoVian.loadOrSeed(includeDemoData: false);
+      await repoShella.loadOrSeed(includeDemoData: false);
+
+      final syncVian = SyncEngine(
+        repository: repoVian,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.vianAndroid,
+      );
+      final syncShella = SyncEngine(
+        repository: repoShella,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.shellaWeb,
+      );
+      await syncVian.signUp(email: 'vian@home.id', password: 'password123');
+      await syncShella.signUp(email: 'shella@home.id', password: 'password123');
+      // Disconnect Realtime so we torture-test pure delta/LWW convergence under offline bursts.
+      await syncVian.stopRealtime();
+      await syncShella.stopRealtime();
+
+      const accIds = ['krom', 'bca', 'bri', 'cc_bri', 'gopay', 'shopeepay'];
+      final createdIds = <String>[];
+      final nowTs = fixedClock.nowIsoTimestamp();
+
+      for (var step = 0; step < 60; step++) {
+        final actorRepo = rng.nextBool() ? repoVian : repoShella;
+        final actorSync = actorRepo == repoVian ? syncVian : syncShella;
+        final action = rng.nextInt(5);
+
+        if (action <= 2 || createdIds.isEmpty) {
+          final id = UuidV7.generate();
+          createdIds.add(id);
+          final isTransfer = action == 1;
+          final fromAcc = accIds[rng.nextInt(accIds.length)];
+          final toAcc = accIds.firstWhere((a) => a != fromAcc);
+          await actorRepo.upsertTransaction(
+            LedgerTransaction(
+              id: id,
+              txDate: WibClock.dateInYm('2026-12', (rng.nextInt(25) + 1)),
+              txType: isTransfer ? TxType.transfer : (action == 2 ? TxType.income : TxType.expense),
+              accountId: fromAcc,
+              toAccountId: isTransfer ? toAcc : null,
+              amountIdr: (rng.nextInt(500) + 5) * 1000,
+              feeIdr: isTransfer && rng.nextBool() ? 2500 : 0,
+              categoryId: isTransfer ? 'transfer' : (action == 2 ? 'income' : 'coffee'),
+              merchant: 'Fuzz $step',
+              createdAt: nowTs,
+              updatedAt: nowTs,
+              visibility: RecordVisibility.shared,
+            ),
+          );
+        } else if (action == 3) {
+          final targetId = createdIds[rng.nextInt(createdIds.length)];
+          final snap = (await actorRepo.loadSnapshot())!;
+          final matches = snap.transactions.where((t) => t.id == targetId);
+          if (matches.isNotEmpty) {
+            await actorRepo.upsertTransaction(
+              matches.first.copyWith(
+                merchant: 'Edited $step',
+                amountIdr: (rng.nextInt(300) + 10) * 1000,
+              ),
+            );
+          }
+        } else {
+          final targetId = createdIds[rng.nextInt(createdIds.length)];
+          await actorRepo.deleteTransaction(targetId);
+        }
+
+        // Randomly interleave syncs on either device
+        if (rng.nextInt(3) == 0) {
+          await actorSync.syncNow(reason: 'fuzz_$step');
+        }
+      }
+
+      // Final full bidirectional convergence passes
+      await syncVian.syncNow(reason: 'final_v1');
+      await syncShella.syncNow(reason: 'final_s1');
+      await syncVian.syncNow(reason: 'final_v2');
+      await syncShella.syncNow(reason: 'final_s2');
+
+      expect(await repoVian.countUnflushedOps(), 0);
+      expect(await repoShella.countUnflushedOps(), 0);
+
+      final snapV = (await repoVian.loadSnapshot())!;
+      final snapS = (await repoShella.loadSnapshot())!;
+      final mapV = {for (final t in snapV.transactions) t.id: '${t.merchant}|${t.amountIdr}|${t.feeIdr}|${t.createdByName}'};
+      final mapS = {for (final t in snapS.transactions) t.id: '${t.merchant}|${t.amountIdr}|${t.feeIdr}|${t.createdByName}'};
+      expect(mapV, mapS, reason: 'Both devices MUST converge to identical ledger rows & authors!');
+
+      // Verify accounting invariants & inter-spouse elimination on BOTH devices
+      final computedV = NaivesLedgerEngine.compute(
+        snapshot: snapV,
+        periodYm: '2026-12',
+        lens: HouseholdLens.household,
+      );
+      final computedS = NaivesLedgerEngine.compute(
+        snapshot: snapS,
+        periodYm: '2026-12',
+        lens: HouseholdLens.household,
+      );
+      expect(
+        computedV.totalInvestableAssetsIdr - computedV.totalInvestableLiabilitiesIdr,
+        computedV.investableNetWorthIdr,
+      );
+      expect(
+        computedS.totalInvestableAssetsIdr - computedS.totalInvestableLiabilitiesIdr,
+        computedS.investableNetWorthIdr,
+      );
+      expect(computedV.investableNetWorthIdr, computedS.investableNetWorthIdr);
+      expect(computedV.incomeIdr, computedS.incomeIdr);
+      expect(computedV.totalExpenseIdr, computedS.totalExpenseIdr);
+      expect(computedV.surplusIdr, computedS.surplusIdr);
+
+      // Verify UserA + UserB - SpouseTransfer == Household_Consolidated
+      final meV = NaivesLedgerEngine.compute(
+        snapshot: snapV,
+        periodYm: '2026-12',
+        lens: HouseholdLens.me,
+      );
+      final partnerV = NaivesLedgerEngine.compute(
+        snapshot: snapV,
+        periodYm: '2026-12',
+        lens: HouseholdLens.partner,
+      );
+      expect(
+        meV.totalExpenseIdr + partnerV.totalExpenseIdr - computedV.eliminatedSpouseTransferIdr,
+        computedV.totalExpenseIdr,
+      );
+
+      await syncVian.dispose();
+      await syncShella.dispose();
+      await repoVian.close();
+      await repoShella.close();
+      server.dispose();
+    });
+
+    test('Fast-clock server clamp, derived actor attribution, closing lock outbox & resetBooks preference preservation', () async {
+      // Server clock is deliberately 3 hours behind wall clock (simulates +3h fast phone clock).
+      final serverTime = DateTime.utc(2026, 12, 23, 5, 0, 0);
+      final server = FakeSupabaseServer(nowUtc: () => serverTime);
+      final repoVian = NaivesRepository.inMemory(clock: fixedClock);
+      final repoShella = NaivesRepository.inMemory(clock: fixedClock);
+      await repoVian.init();
+      await repoShella.init();
+      await repoVian.loadOrSeed(includeDemoData: false);
+      await repoShella.loadOrSeed(includeDemoData: false);
+
+      // Simulate Shella writing an entry BEFORE clock calibration (un-offset wall clock +3h ahead!).
+      final fastClockTxId = UuidV7.generate();
+      await repoShella.upsertTransaction(
+        LedgerTransaction(
+          id: fastClockTxId,
+          txDate: '2026-12-23',
+          txType: TxType.expense,
+          accountId: 'cc_bri',
+          amountIdr: 25000,
+          categoryId: 'coffee',
+          merchant: 'Fast Clock Pre-Sync',
+          createdAt: '2026-12-23T12:00:00+07:00',
+          updatedAt: '2026-12-23T12:00:00+07:00',
+        ),
+      );
+
+      final syncVian = SyncEngine(
+        repository: repoVian,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.vianAndroid,
+      );
+      final syncShella = SyncEngine(
+        repository: repoShella,
+        gateway: FakeSupabaseGateway(server),
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.shellaWeb,
+      );
+      final vSess = await syncVian.signUp(email: 'vian@home.id', password: 'password123');
+      final sSess = await syncShella.signUp(email: 'shella@home.id', password: 'password123');
+      await syncVian.syncNow(reason: 'vian_pull_fast');
+
+      final onVianFast = (await repoVian.loadSnapshot())!
+          .transactions
+          .firstWhere((t) => t.id == fastClockTxId);
+      // Postgres clamped the fast clock to serverTime!
+      expect(onVianFast.updatedAtMs, serverTime.millisecondsSinceEpoch);
+
+      // Vian edits it -> Shella MUST reconcile cleanly via sync_seq!
+      await repoVian.upsertTransaction(onVianFast.copyWith(merchant: 'Vian Post-Clamp Edit'));
+      await syncVian.syncNow(reason: 'vian_edit_fast');
+      await syncShella.syncNow(reason: 'shella_pull_post_clamp');
+
+      final onShellaReconciled = (await repoShella.loadSnapshot())!
+          .transactions
+          .firstWhere((t) => t.id == fastClockTxId);
+      expect(onShellaReconciled.merchant, 'Vian Post-Clamp Edit');
+      expect(onShellaReconciled.createdByUserId, sSess.userId);
+      expect(onShellaReconciled.createdByName, 'Shella');
+      expect(onShellaReconciled.updatedByUserId, vSess.userId);
+      expect(onShellaReconciled.updatedByName, 'Vian');
+
+      // Derived mutations: Vian owns a cicilan plan; Shella posts an installment & reconciles -> attributed to Shella!
+      const plan = CicilanPlan(
+        id: 'cicil-vian-1',
+        title: 'Laptop',
+        ccAccountId: 'cc_bri',
+        categoryId: 'lifestyle',
+        principalIdr: 1200000,
+        totalMonths: 12,
+        monthlyIdr: 100000,
+        paidMonths: 0,
+        startDate: '2026-12-01',
+        nextDueDate: '2026-12-25',
+        createdAt: '2026-12-23T08:00:00+07:00',
+        updatedAt: '2026-12-23T08:00:00+07:00',
+      );
+      await repoVian.upsertCicilan(plan);
+      await syncVian.syncNow(reason: 'push_plan');
+      await syncShella.syncNow(reason: 'pull_plan');
+
+      final postedTx = await repoShella.postCicilanInstallment(cicilanId: 'cicil-vian-1');
+      expect(postedTx, isNotNull);
+      expect(postedTx!.createdByUserId, sSess.userId);
+      expect(postedTx.createdByName, 'Shella');
+      expect(postedTx.ownerUserId, sSess.userId);
+
+      final kromAccount = (await repoShella.loadSnapshot())!
+          .accounts
+          .firstWhere((a) => a.id == 'krom');
+      final reconTx = await repoShella.recordReconciliation(
+        account: kromAccount,
+        bookBalanceIdr: 0,
+        actualBalanceIdr: 50000,
+      );
+      expect(reconTx, isNotNull);
+      expect(reconTx!.createdByUserId, sSess.userId);
+      expect(reconTx.createdByName, 'Shella');
+
+      // saveMonthlyClosing & setMonthlyClosingLock MUST enqueue pending_ops for affected transactions!
+      await syncShella.syncNow(reason: 'flush_before_close');
+      expect(await repoShella.countUnflushedOps(), 0);
+      await repoShella.saveMonthlyClosing(
+        const MonthlyClosing(
+          periodYm: '2026-12',
+          closedAt: '2026-12-23T15:00:00+07:00',
+          closingUsdIdr: 16200,
+          liquidCashIdr: 50000,
+          shortTermDebtIdr: 0,
+          portfolioIdr: 0,
+          investableNetWorthIdr: 50000,
+          fixedAssetsIdr: 0,
+          incomeIdr: 0,
+          coreExpenseIdr: 0,
+          familySupportIdr: 0,
+          investedIdr: 0,
+          untracedDriftIdr: 0,
+          savingsRateBps: 0,
+          tracingAccuracyBps: 10000,
+          runwayMonthsX10: 0,
+          grade: 'A',
+          isLocked: true,
+        ),
+      );
+      final lockedOps = await repoShella.rawQuery(
+        "SELECT entity_table, entity_id FROM pending_ops WHERE status = 'pending'",
+      );
+      expect(lockedOps.any((r) => r['entity_table'] == 'monthly_closings'), isTrue);
+      expect(lockedOps.any((r) => r['entity_table'] == 'transactions'), isTrue);
+      await syncShella.syncNow(reason: 'push_lock');
+
+      await repoShella.setMonthlyClosingLock('2026-12', false);
+      final unlockedOps = await repoShella.rawQuery(
+        "SELECT entity_table, entity_id FROM pending_ops WHERE status = 'pending'",
+      );
+      expect(unlockedOps.any((r) => r['entity_table'] == 'monthly_closings'), isTrue);
+      expect(unlockedOps.any((r) => r['entity_table'] == 'transactions'), isTrue);
+
+      // NaivesStore.resetBooks (Local Only) preserves theme, privacyMode, householdId & ownerUserId!
+      final storeShella = NaivesStore(
+        repository: repoShella,
+        syncEngine: syncShella,
+        identityOverride: HouseholdIdentity.shellaWeb,
+        clock: fixedClock,
+      );
+      await storeShella.init(startWithSplash: false);
+      await storeShella.updateSettings(
+        storeShella.settings.copyWith(
+          themeMode: 'washi',
+          privacyMode: true,
+        ),
+      );
+      await storeShella.resetBooks(includeDemoData: false, resetCloudHousehold: false);
+      expect(storeShella.settings.themeMode, 'washi');
+      expect(storeShella.settings.privacyMode, isTrue);
+      expect(storeShella.settings.householdId, sSess.householdId);
+      expect(storeShella.settings.ownerUserId, sSess.userId);
+      expect(storeShella.snapshot.transactions, isEmpty);
+
+      storeShella.dispose();
+      await syncVian.dispose();
+      await repoVian.close();
+      await repoShella.close();
+      server.dispose();
+    });
+  });
 }
 
 class _InterceptingGateway implements HouseholdSyncGateway {
@@ -1080,6 +1797,20 @@ class _InterceptingGateway implements HouseholdSyncGateway {
   Future<List<Map<String, dynamic>>> fetchDeltaRows({required String table, required String householdId, required int sinceMs}) =>
       _inner.fetchDeltaRows(table: table, householdId: householdId, sinceMs: sinceMs);
   @override
-  Stream<RemoteChangeEvent> subscribeHouseholdChanges({required String householdId}) =>
-      _inner.subscribeHouseholdChanges(householdId: householdId);
+  Future<int?> fetchServerNowMs() => _inner.fetchServerNowMs();
+  @override
+  Future<int?> fetchHouseholdLedgerEpoch({required String householdId}) =>
+      _inner.fetchHouseholdLedgerEpoch(householdId: householdId);
+  @override
+  Future<Map<String, String>> fetchHouseholdMemberNames({required String householdId}) =>
+      _inner.fetchHouseholdMemberNames(householdId: householdId);
+  @override
+  Future<int> resetHouseholdLedger({required String householdId}) =>
+      _inner.resetHouseholdLedger(householdId: householdId);
+  @override
+  Stream<RemoteChangeEvent> subscribeHouseholdChanges({
+    required String householdId,
+    void Function(String status)? onStatus,
+  }) =>
+      _inner.subscribeHouseholdChanges(householdId: householdId, onStatus: onStatus);
 }

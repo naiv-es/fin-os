@@ -1,20 +1,31 @@
 -- ============================================================================
--- Naives Accountant v4 — Supabase PostgreSQL Household Schema, RLS & RPCs
+-- Naives Accountant v4.5 — Supabase PostgreSQL Household Schema, RLS & RPCs
 -- Free-Tier Single-DB Architecture: Android (Xiaomi 15T APK) + iPhone 16 (PWA)
 --
--- Security Model:
---   1. Every financial row carries (household_id, owner_user_id, visibility,
---      updated_at_ms, deleted_at_ms).
---   2. Row-Level Security (RLS) strictly enforces:
+-- Security & Sync Model:
+--   1. Every financial row carries:
+--        - Ownership / RLS: (household_id, owner_user_id, visibility)
+--        - Server-authoritative sync cursor: (server_updated_at_ms, sync_seq)
+--          stamped strictly by Postgres clock_timestamp() + sequence trigger
+--          so device clock skew NEVER causes missed delta rows.
+--        - Client LWW clock: updated_at_ms (clamped <= server_now + 60s)
+--        - Tombstone soft delete: deleted_at_ms
+--        - Author audit trail: (created_by_user_id, created_by_name,
+--          updated_by_user_id, updated_by_name) stamped from auth.uid() &
+--          household_members.display_name (creator stays immutable on edit).
+--   2. Households carry `ledger_epoch` (incremented on cloud reset-to-zero)
+--      so offline/cached devices auto-wipe old dummy data instead of re-uploading it.
+--   3. Row-Level Security (RLS) strictly enforces:
 --        - Shared rows (`visibility = 'shared'`) visible to both household members.
 --        - Private rows (`visibility = 'private'`) visible ONLY to `owner_user_id = auth.uid()`.
---   3. Last-Write-Wins (LWW) trigger prevents stale offline writes from
---      overwriting newer cloud records (`updated_at_ms` in UTC milliseconds).
---   4. 6-digit partner invite codes are stored ONLY as SHA-256 hex hashes
---      with a strict 15-minute TTL and 2-member household cap.
+--   4. Script is 100% idempotent and safe to re-run to upgrade an existing v4 DB.
 -- ============================================================================
 
 create extension if not exists pgcrypto;
+
+-- Monotonic sequence used for deterministic pagination tie-breaking across all
+-- synced household tables (paired with server_updated_at_ms + lookback overlap).
+create sequence if not exists public.household_sync_seq;
 
 -- ----------------------------------------------------------------------------
 -- 1. Households, Memberships & 15-Min Hashed Partner Invites
@@ -23,8 +34,12 @@ create table if not exists public.households (
   id text primary key,
   name text not null check (char_length(trim(name)) between 1 and 80),
   created_by uuid not null references auth.users(id) on delete restrict,
+  ledger_epoch bigint not null default 0,
   created_at timestamptz not null default now()
 );
+
+alter table public.households
+  add column if not exists ledger_epoch bigint not null default 0;
 
 create table if not exists public.household_members (
   household_id text not null references public.households(id) on delete cascade,
@@ -84,30 +99,135 @@ as $$
   );
 $$;
 
--- Helper: server-side LWW monotonic guard (UTC milliseconds) + owner/visibility guard.
--- Keeps original owner_user_id immutable on updates and prevents non-owners from
--- flipping a shared row to private.
+create or replace function public.member_display_name(
+  p_household_id text,
+  p_user_id uuid
+)
+returns text
+language sql
+security definer
+stable
+set search_path = public, extensions
+as $$
+  select coalesce(
+    (
+      select nullif(trim(hm.display_name), '')
+      from public.household_members hm
+      where hm.household_id = p_household_id
+        and hm.user_id = p_user_id
+      limit 1
+    ),
+    ''
+  );
+$$;
+
+-- Helper: server-side INSERT timestamp, monotonic sequence & author stamping.
+-- Eliminates client clock skew on delta sync and binds creator identity to auth.uid().
+create or replace function public.stamp_sync_metadata_on_insert()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_server_ms bigint := floor(extract(epoch from clock_timestamp()) * 1000)::bigint;
+  v_uid uuid := auth.uid();
+  v_name text;
+begin
+  -- Prevent zero/negative or far-future client clocks from poisoning LWW forever.
+  if new.updated_at_ms is null or new.updated_at_ms <= 0 or new.updated_at_ms > v_server_ms + 60000 then
+    new.updated_at_ms := v_server_ms;
+  end if;
+
+  new.server_updated_at_ms := v_server_ms;
+  new.sync_seq := nextval('public.household_sync_seq');
+
+  if v_uid is not null then
+    v_name := public.member_display_name(new.household_id, v_uid);
+    new.created_by_user_id := v_uid;
+    new.created_by_name := coalesce(nullif(trim(v_name), ''), nullif(trim(new.created_by_name), ''), 'Member');
+    new.updated_by_user_id := v_uid;
+    new.updated_by_name := new.created_by_name;
+  else
+    new.created_by_user_id := coalesce(new.created_by_user_id, new.owner_user_id);
+    new.updated_by_user_id := coalesce(new.updated_by_user_id, new.owner_user_id);
+    new.created_by_name := coalesce(new.created_by_name, '');
+    new.updated_by_name := coalesce(nullif(trim(new.updated_by_name), ''), new.created_by_name);
+  end if;
+
+  return new;
+end;
+$$;
+
+-- Helper: server-side LWW monotonic guard (UTC ms) + immutable owner/creator guard
+-- + server timestamp/sequence stamping + updated_by attribution.
 create or replace function public.enforce_lww_updated_at_ms()
 returns trigger
 language plpgsql
+security definer
+set search_path = public, extensions
 as $$
+declare
+  v_server_ms bigint := floor(extract(epoch from clock_timestamp()) * 1000)::bigint;
+  v_uid uuid := auth.uid();
+  v_name text;
+  v_old_creator_id uuid;
+  v_old_creator_name text;
 begin
-  if new.updated_at_ms < old.updated_at_ms then
-    return old;
+  -- Clamp invalid or far-future client clocks so skewed devices cannot poison LWW.
+  if new.updated_at_ms is null or new.updated_at_ms <= 0 or new.updated_at_ms > v_server_ms + 60000 then
+    new.updated_at_ms := v_server_ms;
   end if;
-  -- Owner identity and household membership of an existing row are immutable.
+
+  -- Reject stale offline writes cleanly without bumping sync_seq or firing Realtime echoes.
+  if new.updated_at_ms < old.updated_at_ms then
+    return null;
+  end if;
+
+  -- Equal millisecond tie-breaker: tombstone wins over non-tombstone.
+  if new.updated_at_ms = old.updated_at_ms
+     and old.deleted_at_ms is not null
+     and new.deleted_at_ms is null then
+    return null;
+  end if;
+
+  -- Owner identity, household membership, and original creator remain strictly immutable.
   new.owner_user_id := old.owner_user_id;
   new.household_id := old.household_id;
+
+  v_old_creator_id := coalesce(old.created_by_user_id, old.owner_user_id);
+  v_old_creator_name := nullif(trim(coalesce(old.created_by_name, '')), '');
+  if v_old_creator_name is null then
+    v_old_creator_name := nullif(trim(public.member_display_name(old.household_id, v_old_creator_id)), '');
+  end if;
+  new.created_by_user_id := v_old_creator_id;
+  new.created_by_name := coalesce(v_old_creator_name, '');
+
   -- Only the row owner may change visibility between shared and private.
-  if auth.uid() is not null and auth.uid() <> old.owner_user_id then
+  if v_uid is not null and v_uid <> old.owner_user_id then
     new.visibility := old.visibility;
   end if;
+
+  -- Always stamp authoritative server timestamp + monotonic sequence.
+  new.server_updated_at_ms := v_server_ms;
+  new.sync_seq := nextval('public.household_sync_seq');
+
+  -- Track latest editor accurately from authenticated JWT.
+  if v_uid is not null then
+    v_name := public.member_display_name(old.household_id, v_uid);
+    new.updated_by_user_id := v_uid;
+    new.updated_by_name := coalesce(nullif(trim(v_name), ''), nullif(trim(new.updated_by_name), ''), 'Member');
+  else
+    new.updated_by_user_id := coalesce(new.updated_by_user_id, old.updated_by_user_id, old.owner_user_id);
+    new.updated_by_name := coalesce(nullif(trim(new.updated_by_name), ''), old.updated_by_name, '');
+  end if;
+
   return new;
 end;
 $$;
 
 -- ----------------------------------------------------------------------------
--- 2. Syncable Financial Ledger Tables (1-to-1 with Drift Local Schema v4)
+-- 2. Syncable Financial Ledger Tables (1-to-1 with Drift Local Schema v4/v4.5)
 --    All IDR amounts are exact BIGINT. All IDs are client-generated UUIDv7 TEXT.
 -- ----------------------------------------------------------------------------
 create table if not exists public.categories (
@@ -124,7 +244,13 @@ create table if not exists public.categories (
   sort_order integer not null default 0,
   is_archived boolean not null default false,
   updated_at_ms bigint not null,
-  deleted_at_ms bigint default null
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
 );
 
 create table if not exists public.accounts (
@@ -152,7 +278,13 @@ create table if not exists public.accounts (
   created_at text not null,
   updated_at text not null,
   updated_at_ms bigint not null,
-  deleted_at_ms bigint default null
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
 );
 
 create table if not exists public.cicilan_plans (
@@ -175,7 +307,13 @@ create table if not exists public.cicilan_plans (
   created_at text not null,
   updated_at text not null,
   updated_at_ms bigint not null,
-  deleted_at_ms bigint default null
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
 );
 
 create table if not exists public.transactions (
@@ -213,7 +351,13 @@ create table if not exists public.transactions (
   created_at text not null,
   updated_at text not null,
   updated_at_ms bigint not null,
-  deleted_at_ms bigint default null
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
 );
 
 create unique index if not exists idx_pg_tx_source_hash_active
@@ -229,7 +373,13 @@ create table if not exists public.transaction_splits (
   account_id text not null references public.accounts(id) on delete restrict,
   amount_idr bigint not null check (amount_idr > 0),
   updated_at_ms bigint not null,
-  deleted_at_ms bigint default null
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
 );
 
 create table if not exists public.recurring_rules (
@@ -248,7 +398,13 @@ create table if not exists public.recurring_rules (
   last_posted_ym text default null,
   is_active boolean not null default true,
   updated_at_ms bigint not null,
-  deleted_at_ms bigint default null
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
 );
 
 create table if not exists public.portfolio_holdings (
@@ -269,7 +425,13 @@ create table if not exists public.portfolio_holdings (
   trade_fx_rate bigint not null default 1,
   updated_at text not null,
   updated_at_ms bigint not null,
-  deleted_at_ms bigint default null
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
 );
 
 create table if not exists public.portfolio_activities (
@@ -287,7 +449,13 @@ create table if not exists public.portfolio_activities (
   note text not null default '',
   created_at text not null,
   updated_at_ms bigint not null,
-  deleted_at_ms bigint default null
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
 );
 
 create table if not exists public.reconciliation_logs (
@@ -303,7 +471,13 @@ create table if not exists public.reconciliation_logs (
   adjustment_tx_id text default null references public.transactions(id) on delete set null,
   note text not null default '',
   updated_at_ms bigint not null,
-  deleted_at_ms bigint default null
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
 );
 
 create table if not exists public.monthly_closings (
@@ -330,10 +504,87 @@ create table if not exists public.monthly_closings (
   is_locked boolean not null default true,
   updated_at_ms bigint not null,
   deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default '',
   primary key (household_id, period_ym)
 );
 
--- Delta sync indexes on (household_id, updated_at_ms)
+-- Non-destructive in-place column upgrade + backfill for pre-v4.5 databases
+do $$
+declare
+  tbl text;
+  sync_tables text[] := array[
+    'categories',
+    'accounts',
+    'cicilan_plans',
+    'transactions',
+    'transaction_splits',
+    'recurring_rules',
+    'portfolio_holdings',
+    'portfolio_activities',
+    'reconciliation_logs',
+    'monthly_closings'
+  ];
+begin
+  foreach tbl in array sync_tables loop
+    execute format(
+      'alter table public.%I add column if not exists server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint;',
+      tbl
+    );
+    execute format(
+      'alter table public.%I add column if not exists sync_seq bigint not null default nextval(''public.household_sync_seq'');',
+      tbl
+    );
+    execute format(
+      'alter table public.%I add column if not exists created_by_user_id uuid default null references auth.users(id) on delete set null;',
+      tbl
+    );
+    execute format(
+      'alter table public.%I add column if not exists created_by_name text not null default '''';',
+      tbl
+    );
+    execute format(
+      'alter table public.%I add column if not exists updated_by_user_id uuid default null references auth.users(id) on delete set null;',
+      tbl
+    );
+    execute format(
+      'alter table public.%I add column if not exists updated_by_name text not null default '''';',
+      tbl
+    );
+
+    -- Backfill legacy rows' creator/editor attribution strictly from owner_user_id.
+    execute format(
+      'update public.%I set created_by_user_id = coalesce(created_by_user_id, owner_user_id), updated_by_user_id = coalesce(updated_by_user_id, owner_user_id) where created_by_user_id is null or updated_by_user_id is null;',
+      tbl
+    );
+    execute format(
+      'update public.%I t set created_by_name = coalesce(nullif(trim(hm.display_name), ''''), t.created_by_name) from public.household_members hm where hm.household_id = t.household_id and hm.user_id = t.created_by_user_id and trim(t.created_by_name) = '''';',
+      tbl
+    );
+    execute format(
+      'update public.%I t set updated_by_name = coalesce(nullif(trim(hm.display_name), ''''), t.updated_by_name) from public.household_members hm where hm.household_id = t.household_id and hm.user_id = t.updated_by_user_id and trim(t.updated_by_name) = '''';',
+      tbl
+    );
+  end loop;
+end $$;
+
+-- Delta sync indexes on (household_id, server_updated_at_ms, sync_seq)
+create index if not exists idx_pg_cat_server_delta on public.categories(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_acc_server_delta on public.accounts(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_ci_server_delta on public.cicilan_plans(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_tx_server_delta on public.transactions(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_splits_server_delta on public.transaction_splits(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_rec_server_delta on public.recurring_rules(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_hold_server_delta on public.portfolio_holdings(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_act_server_delta on public.portfolio_activities(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_recon_server_delta on public.reconciliation_logs(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_close_server_delta on public.monthly_closings(household_id, server_updated_at_ms, sync_seq);
+
+-- Legacy client-timestamp indexes retained for backwards compatibility
 create index if not exists idx_pg_cat_delta on public.categories(household_id, updated_at_ms);
 create index if not exists idx_pg_acc_delta on public.accounts(household_id, updated_at_ms);
 create index if not exists idx_pg_ci_delta on public.cicilan_plans(household_id, updated_at_ms);
@@ -346,7 +597,7 @@ create index if not exists idx_pg_recon_delta on public.reconciliation_logs(hous
 create index if not exists idx_pg_close_delta on public.monthly_closings(household_id, updated_at_ms);
 
 -- ----------------------------------------------------------------------------
--- 3. Attach LWW Triggers + Enable Strict RLS + Realtime Publication
+-- 3. Attach Triggers + Enable Strict RLS + Realtime Publication
 -- ----------------------------------------------------------------------------
 alter table public.households enable row level security;
 alter table public.household_members enable row level security;
@@ -385,6 +636,12 @@ begin
     execute format('alter table public.%I enable row level security;', tbl);
     execute format('alter table public.%I replica identity full;', tbl);
 
+    execute format('drop trigger if exists trg_stamp_ins_%I on public.%I;', tbl, tbl);
+    execute format(
+      'create trigger trg_stamp_ins_%I before insert on public.%I for each row execute function public.stamp_sync_metadata_on_insert();',
+      tbl, tbl
+    );
+
     execute format('drop trigger if exists trg_lww_%I on public.%I;', tbl, tbl);
     execute format(
       'create trigger trg_lww_%I before update on public.%I for each row execute function public.enforce_lww_updated_at_ms();',
@@ -399,8 +656,6 @@ begin
     );
 
     -- INSERT / UPSERT: household member AND (own row OR shared row owned by same-household member).
-    -- Required because PostgreSQL evaluates INSERT WITH CHECK on INSERT ... ON CONFLICT DO UPDATE.
-    -- Private rows remain strictly restricted to owner_user_id = auth.uid().
     execute format('drop policy if exists "%s_rls_insert" on public.%I;', tbl, tbl);
     execute format(
       'create policy "%s_rls_insert" on public.%I for insert with check (public.is_household_member(household_id) and (owner_user_id = auth.uid() or (visibility = ''shared'' and public.is_user_in_household(household_id, owner_user_id))));',
@@ -424,7 +679,7 @@ begin
 end $$;
 
 -- ----------------------------------------------------------------------------
--- 4. SECURITY DEFINER RPCs: Create Household, 6-Digit Invite, Join & Keep-Alive
+-- 4. SECURITY DEFINER RPCs: Household, Auto-Join, Invite, Reset & Keep-Alive
 -- ----------------------------------------------------------------------------
 drop function if exists public.create_household(text, text);
 create or replace function public.create_household(
@@ -605,7 +860,6 @@ begin
     raise exception 'Household already has 2 members';
   end if;
 
-  -- Invalidate prior active invites created by this user for this household.
   delete from public.household_invites
   where household_id = p_household_id
     and created_by = v_uid
@@ -691,6 +945,59 @@ begin
 end;
 $$;
 
+-- Atomically clears all 10 synced ledger tables for one household and increments
+-- ledger_epoch so partner devices auto-wipe cached dummy data on next sync
+-- instead of resurrecting deleted records back into Postgres.
+drop function if exists public.reset_household_ledger(text);
+create or replace function public.reset_household_ledger(
+  p_household_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_new_epoch bigint;
+  v_server_ms bigint := floor(extract(epoch from clock_timestamp()) * 1000)::bigint;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required';
+  end if;
+
+  if not public.is_household_member(p_household_id) then
+    raise exception 'Not a member of this household';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('naives_reset_' || p_household_id));
+
+  delete from public.reconciliation_logs where household_id = p_household_id;
+  delete from public.portfolio_activities where household_id = p_household_id;
+  delete from public.portfolio_holdings where household_id = p_household_id;
+  delete from public.transaction_splits where household_id = p_household_id;
+  delete from public.recurring_rules where household_id = p_household_id;
+  delete from public.transactions where household_id = p_household_id;
+  delete from public.cicilan_plans where household_id = p_household_id;
+  delete from public.monthly_closings where household_id = p_household_id;
+  update public.accounts set default_funding_account_id = null where household_id = p_household_id;
+  delete from public.accounts where household_id = p_household_id;
+  delete from public.categories where household_id = p_household_id;
+
+  update public.households
+  set ledger_epoch = ledger_epoch + 1
+  where id = p_household_id
+  returning ledger_epoch into v_new_epoch;
+
+  return jsonb_build_object(
+    'ok', true,
+    'household_id', p_household_id,
+    'ledger_epoch', coalesce(v_new_epoch, 1),
+    'server_now_ms', v_server_ms
+  );
+end;
+$$;
+
 drop function if exists public.health_ping();
 create or replace function public.health_ping()
 returns jsonb
@@ -698,10 +1005,15 @@ language sql
 security definer
 stable
 as $$
-  select jsonb_build_object('ok', true, 'ts', now());
+  select jsonb_build_object(
+    'ok', true,
+    'ts', now(),
+    'server_now_ms', floor(extract(epoch from clock_timestamp()) * 1000)::bigint
+  );
 $$;
 
 grant usage on schema public to anon, authenticated;
+grant usage, select on sequence public.household_sync_seq to authenticated;
 
 -- Table privileges (row access remains strictly enforced by RLS policies above;
 -- household_invites stays RPC-only with zero direct client table grants).
@@ -725,10 +1037,12 @@ to authenticated;
 
 grant execute on function public.is_household_member(text) to authenticated;
 grant execute on function public.is_user_in_household(text, uuid) to authenticated;
+grant execute on function public.member_display_name(text, uuid) to authenticated;
 grant execute on function public.create_household(text, text) to authenticated;
 grant execute on function public.ensure_default_household(text, text) to authenticated;
 grant execute on function public.create_household_invite(text, text, integer) to authenticated;
 grant execute on function public.join_household_by_code(text, text) to authenticated;
+grant execute on function public.reset_household_ledger(text) to authenticated;
 grant execute on function public.health_ping() to anon, authenticated;
 
 notify pgrst, 'reload schema';

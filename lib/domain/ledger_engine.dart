@@ -292,9 +292,24 @@ class NaivesLedgerEngine {
     required List<LedgerTransaction> transactions,
     required Set<String> visibleAccountIds,
     required HouseholdLens lens,
+    String? currentUserId,
   }) {
     if (lens == HouseholdLens.household) return transactions;
     return transactions.where((t) {
+      if (currentUserId != null && currentUserId.isNotEmpty) {
+        final authorId = (t.createdByUserId != null && t.createdByUserId!.isNotEmpty)
+            ? t.createdByUserId
+            : t.ownerUserId;
+        if (authorId != null &&
+            authorId.isNotEmpty &&
+            matchesOwnerLens(
+              ownerUserId: authorId,
+              lens: lens,
+              currentUserId: currentUserId,
+            )) {
+          return true;
+        }
+      }
       if (visibleAccountIds.contains(t.accountId)) return true;
       if (t.toAccountId != null && visibleAccountIds.contains(t.toAccountId)) {
         return true;

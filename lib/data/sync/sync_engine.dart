@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../../domain/models.dart';
+import '../../domain/seed_data.dart';
 import '../../domain/sync_rules.dart';
+import '../../domain/wib_clock.dart';
 import '../naives_repository.dart';
 import 'sync_remote_gateway.dart';
 
@@ -17,12 +19,15 @@ enum SyncEngineState {
   error,
 }
 
-/// Offline-first Supabase Household Sync Engine (Sub-Phase 4B):
-/// - Idempotently flushes `pending_ops` in strict `created_at_ms ASC, op_id ASC` FIFO order.
-/// - Subscribes to Supabase Realtime `PostgresChanges` scoped by `household_id`.
-/// - Forces an immediate delta pull on `AppLifecycleState.resumed` (critical for iOS Safari PWA).
-/// - Merges incoming remote rows & tombstones via deterministic LWW + client RLS defense-in-depth
-///   without enqueueing echo ops.
+/// Offline-first Supabase Household Sync Engine (v4.5):
+/// - Checks `households.ledger_epoch` FIRST on every sync so wiped/reset clouds
+///   auto-clean cached devices instead of letting stale dummy rows resurrect.
+/// - Flushes `pending_ops` in FK-safe topological order with `23505`/`42501`/`23503` recovery.
+/// - Pulls deltas per table using PostgreSQL server-assigned `(server_updated_at_ms, sync_seq)`
+///   with a 10-second overlap window — immune to client clock skew and MVCC commit ordering.
+/// - NEVER advances pull cursors from single Realtime events (only completed scans advance cursors).
+/// - Calibrates `serverClockOffsetMs` from `health_ping().server_now_ms` so LWW timestamps align.
+/// - Keeps `household_members` display names hydrated for accurate author attribution.
 class SyncEngine {
   SyncEngine({
     required this.repository,
@@ -31,7 +36,8 @@ class SyncEngine {
     this.onStateChanged,
     this.autoJoinDefaultHousehold = false,
     this.defaultIdentity,
-  });
+    WibClock? clock,
+  }) : _clock = clock ?? repository.clock;
 
   final NaivesRepository repository;
   final HouseholdSyncGateway gateway;
@@ -39,18 +45,30 @@ class SyncEngine {
   final VoidCallback? onStateChanged;
   final bool autoJoinDefaultHousehold;
   final HouseholdIdentity? defaultIdentity;
+  final WibClock _clock;
 
   SyncEngineState _state = SyncEngineState.offlineUnconfigured;
   String? _lastError;
   int _lastSyncedMs = 0;
+  int _lastServerSyncMs = 0;
+  int _serverClockOffsetMs = 0;
+  int _ledgerEpoch = 0;
+  Map<String, int> _syncCursors = {};
+  Map<String, String> _memberNames = {};
   int _lifecycleResumedCount = 0;
   bool _syncInProgress = false;
+  bool _realtimeDropped = false;
   Timer? _debouncePushTimer;
   StreamSubscription<RemoteChangeEvent>? _realtimeSub;
 
   SyncEngineState get state => _state;
   String? get lastError => _lastError;
   int get lastSyncedMs => _lastSyncedMs;
+  int get lastServerSyncMs => _lastServerSyncMs;
+  int get serverClockOffsetMs => _serverClockOffsetMs;
+  int get ledgerEpoch => _ledgerEpoch;
+  Map<String, int> get syncCursors => Map.unmodifiable(_syncCursors);
+  Map<String, String> get memberNames => Map.unmodifiable(_memberNames);
   int get lifecycleResumedCount => _lifecycleResumedCount;
   HouseholdSession? get session => gateway.currentSession;
   bool get isConfigured => gateway.isConfigured;
@@ -79,14 +97,133 @@ class SyncEngine {
     await _bindSession(restored, runInitialSync: true);
   }
 
+  Future<void> _refreshServerClockOffset() async {
+    final serverNow = await gateway.fetchServerNowMs();
+    if (serverNow == null || serverNow <= 0) return;
+    final clientNow = DateTime.now().toUtc().millisecondsSinceEpoch;
+    _serverClockOffsetMs = SyncableTables.clampClockOffsetMs(serverNow - clientNow);
+  }
+
+  Future<void> _refreshMemberNames(String householdId) async {
+    final fetched = await gateway.fetchHouseholdMemberNames(
+      householdId: householdId,
+    );
+    if (fetched.isNotEmpty) {
+      _memberNames = fetched;
+    }
+  }
+
+  String _resolveActorName(HouseholdSession s) {
+    final sessName = s.displayName?.trim() ?? '';
+    if (sessName.isNotEmpty) return sessName;
+    final mapped = _memberNames[s.userId]?.trim() ?? '';
+    if (mapped.isNotEmpty) return mapped;
+    return defaultIdentity?.selfName ?? '';
+  }
+
+  Future<void> _resetCursorsInSettings(NaivesSettings base) async {
+    _syncCursors = {};
+    _lastSyncedMs = 0;
+    _lastServerSyncMs = 0;
+    await repository.saveSettings(
+      base.copyWith(
+        lastSyncMs: 0,
+        lastServerSyncMs: 0,
+        syncCursorsJson: '{}',
+      ),
+    );
+  }
+
+  Future<void> _applyRemoteEpochReset(
+    int newEpoch, {
+    required HouseholdSession session,
+  }) async {
+    final snap = await repository.loadSnapshot();
+    final prev = snap?.settings ?? const NaivesSettings();
+    final actorName = _resolveActorName(session);
+    final preserved = prev.copyWith(
+      usdIdr: prev.usdIdr,
+      fireAnnualExpenseIdr: prev.fireAnnualExpenseIdr,
+      coreMonthlyBudgetIdr: prev.coreMonthlyBudgetIdr,
+      themeMode: prev.themeMode,
+      mascotMode: prev.mascotMode,
+      privacyMode: prev.privacyMode,
+      excludeFamilyFromFire: prev.excludeFamilyFromFire,
+      biometricLock: prev.biometricLock,
+      ocrProvider: prev.ocrProvider,
+      ocrModel: prev.ocrModel,
+      ocrBaseUrl: prev.ocrBaseUrl,
+      autoCaptureEnabled: prev.autoCaptureEnabled,
+      householdSyncEnabled: true,
+      hyperosBatteryVerified: prev.hyperosBatteryVerified,
+      notificationsEnabled: prev.notificationsEnabled,
+      householdId: session.householdId,
+      ownerUserId: session.userId,
+      actorDisplayName: actorName,
+      serverClockOffsetMs: _serverClockOffsetMs,
+      lastSyncMs: 0,
+      lastServerSyncMs: 0,
+      syncCursorsJson: '{}',
+      ledgerEpoch: newEpoch,
+    );
+
+    final zeroBase = NaivesSeedData.buildInitialSnapshot(
+      clock: _clock,
+      includeDemoData: false,
+    );
+    final cleanSnap = NaivesLedgerSnapshot(
+      settings: preserved,
+      accounts: zeroBase.accounts
+          .map((a) => a.copyWith(
+                householdId: session.householdId,
+                ownerUserId: session.userId,
+                updatedAtMs: 0,
+              ))
+          .toList(),
+      categories: zeroBase.categories
+          .map((c) => c.copyWith(
+                householdId: session.householdId,
+                ownerUserId: session.userId,
+                updatedAtMs: 0,
+              ))
+          .toList(),
+      cicilanPlans: const [],
+      transactions: const [],
+      recurringRules: const [],
+      holdings: const [],
+      activities: const [],
+      pendingCaptures: const [],
+      reconciliationLogs: const [],
+      monthlyClosings: const [],
+    );
+
+    await repository.replaceAll(cleanSnap, recordOutbox: false);
+    repository.setSyncIdentity(
+      householdId: session.householdId,
+      ownerUserId: session.userId,
+      actorDisplayName: actorName,
+      serverClockOffsetMs: _serverClockOffsetMs,
+    );
+    _syncCursors = {};
+    _lastSyncedMs = 0;
+    _lastServerSyncMs = 0;
+    _ledgerEpoch = newEpoch;
+    await onLocalDataChanged?.call();
+    onStateChanged?.call();
+  }
+
   Future<void> _bindSession(
     HouseholdSession s, {
     required bool runInitialSync,
   }) async {
     var activeSession = s;
-    final snap = await repository.loadSnapshot();
-    final curSettings = snap?.settings ?? const NaivesSettings();
+    var curSettings = (await repository.loadSnapshot())?.settings ??
+        const NaivesSettings();
     _lastSyncedMs = curSettings.lastSyncMs;
+    _lastServerSyncMs = curSettings.lastServerSyncMs;
+    _syncCursors = SyncableTables.parseSyncCursors(curSettings.syncCursorsJson);
+    _serverClockOffsetMs = curSettings.serverClockOffsetMs;
+    _ledgerEpoch = curSettings.ledgerEpoch;
 
     if (!activeSession.hasHousehold && autoJoinDefaultHousehold) {
       final id = defaultIdentity ?? HouseholdIdentity.vianAndroid;
@@ -94,14 +231,15 @@ class SyncEngine {
         displayName: id.selfName,
         preferredRole: id.preferredRole,
       );
-      _lastSyncedMs = 0;
-      await repository.saveSettings(curSettings.copyWith(lastSyncMs: 0));
+      await _resetCursorsInSettings(curSettings);
+      curSettings = (await repository.loadSnapshot())?.settings ?? curSettings;
     }
 
     if (!activeSession.hasHousehold) {
       repository.setSyncIdentity(
         householdId: null,
         ownerUserId: activeSession.userId,
+        actorDisplayName: defaultIdentity?.selfName ?? '',
       );
       await repository.saveSettings(
         curSettings.copyWith(
@@ -114,22 +252,54 @@ class SyncEngine {
     }
 
     final hhId = activeSession.householdId!;
+    if (curSettings.householdId != null && curSettings.householdId != hhId) {
+      _syncCursors = {};
+      _lastSyncedMs = 0;
+      _lastServerSyncMs = 0;
+      _ledgerEpoch = 0;
+    }
+
+    await _refreshServerClockOffset();
+    await _refreshMemberNames(hhId);
+    final actorName = _resolveActorName(activeSession);
+
     repository.setSyncIdentity(
       householdId: hhId,
       ownerUserId: activeSession.userId,
+      actorDisplayName: actorName,
+      serverClockOffsetMs: _serverClockOffsetMs,
     );
     await repository.saveSettings(
       curSettings.copyWith(
         householdId: hhId,
         ownerUserId: activeSession.userId,
+        actorDisplayName: actorName,
+        serverClockOffsetMs: _serverClockOffsetMs,
         householdSyncEnabled: true,
+        lastSyncMs: _lastSyncedMs,
+        lastServerSyncMs: _lastServerSyncMs,
+        syncCursorsJson: SyncableTables.encodeSyncCursors(_syncCursors),
+        ledgerEpoch: _ledgerEpoch,
       ),
     );
 
-    // Check remote PKs when joining with cursor=0 so a second device's offline
-    // default seed rows never overwrite live data already stored in Supabase.
-    final skipIdsByTable = <String, Set<String>>{};
-    if (_lastSyncedMs == 0) {
+    // Check ledger_epoch FIRST so joining/reconnecting after a cloud reset wipes
+    // cached dummy rows instead of re-uploading them via adoptUnassignedRecords().
+    final remoteEpoch = await gateway.fetchHouseholdLedgerEpoch(
+      householdId: hhId,
+    );
+    if (remoteEpoch != null && remoteEpoch > _ledgerEpoch) {
+      await _applyRemoteEpochReset(remoteEpoch, session: activeSession);
+    } else if (remoteEpoch != null && _ledgerEpoch == 0 && remoteEpoch == 0) {
+      _ledgerEpoch = 0;
+    }
+
+    // Fail-safe initial remote PK probe when cursors are at 0 so a second device's
+    // offline default rows NEVER overwrite live cloud data. If probing fails due to
+    // network error, abort adoption rather than risking overwriting remote books.
+    final isFreshCursor = _syncCursors.isEmpty && _lastServerSyncMs == 0 && _lastSyncedMs == 0;
+    if (isFreshCursor) {
+      final skipIdsByTable = <String, Set<String>>{};
       try {
         for (final table in SyncableTables.ordered) {
           final keyCol = SyncableTables.primaryKeyColumn(table);
@@ -146,15 +316,20 @@ class SyncEngine {
           }
         }
       } catch (e) {
-        debugPrint('Initial remote PK probe skipped: $e');
+        _setState(
+          SyncEngineState.error,
+          error: 'Could not verify existing cloud data before syncing: $e',
+        );
+        startRealtime();
+        return;
       }
-    }
 
-    await repository.adoptUnassignedRecords(
-      householdId: hhId,
-      ownerUserId: activeSession.userId,
-      skipIdsByTable: skipIdsByTable,
-    );
+      await repository.adoptUnassignedRecords(
+        householdId: hhId,
+        ownerUserId: activeSession.userId,
+        skipIdsByTable: skipIdsByTable,
+      );
+    }
 
     startRealtime();
     _setState(SyncEngineState.idle);
@@ -200,12 +375,14 @@ class SyncEngine {
       displayName: displayName ?? id.selfName,
       preferredRole: preferredRole ?? id.preferredRole,
     );
-    // Reset cursor so joining member pulls full shared household history.
     final snap = await repository.loadSnapshot();
     if (snap != null) {
-      await repository.saveSettings(snap.settings.copyWith(lastSyncMs: 0));
+      await _resetCursorsInSettings(snap.settings);
+    } else {
+      _syncCursors = {};
+      _lastSyncedMs = 0;
+      _lastServerSyncMs = 0;
     }
-    _lastSyncedMs = 0;
     await _bindSession(s, runInitialSync: true);
     return gateway.currentSession ?? s;
   }
@@ -243,20 +420,43 @@ class SyncEngine {
       code: code,
       displayName: displayName,
     );
-    // Reset cursor to 0 so the joining partner pulls the entire household baseline.
     final snap = await repository.loadSnapshot();
     if (snap != null) {
-      await repository.saveSettings(snap.settings.copyWith(lastSyncMs: 0));
+      await _resetCursorsInSettings(snap.settings);
+    } else {
+      _syncCursors = {};
+      _lastSyncedMs = 0;
+      _lastServerSyncMs = 0;
     }
-    _lastSyncedMs = 0;
     await _bindSession(s, runInitialSync: true);
     return s;
+  }
+
+  /// Atomically wipes both Supabase household tables (bumping `ledger_epoch`)
+  /// and local cached rows so both devices start cleanly from zero.
+  Future<int> resetCloudAndLocalLedger() async {
+    final s = gateway.currentSession;
+    if (!gateway.isConfigured || s == null || !s.hasHousehold) {
+      throw StateError('Connect to a household before resetting cloud data.');
+    }
+    final nextEpoch = await gateway.resetHouseholdLedger(
+      householdId: s.householdId!,
+    );
+    await _refreshServerClockOffset();
+    await _applyRemoteEpochReset(nextEpoch, session: s);
+    _setState(SyncEngineState.idle);
+    return nextEpoch;
   }
 
   Future<void> signOut() async {
     await stopRealtime();
     await gateway.signOut();
-    repository.setSyncIdentity(householdId: null, ownerUserId: null);
+    _memberNames = {};
+    repository.setSyncIdentity(
+      householdId: null,
+      ownerUserId: null,
+      actorDisplayName: defaultIdentity?.selfName ?? '',
+    );
     final snap = await repository.loadSnapshot();
     if (snap != null) {
       await repository.saveSettings(
@@ -265,10 +465,14 @@ class SyncEngine {
           clearOwnerUserId: true,
           householdSyncEnabled: false,
           lastSyncMs: 0,
+          lastServerSyncMs: 0,
+          syncCursorsJson: '{}',
         ),
       );
     }
+    _syncCursors = {};
     _lastSyncedMs = 0;
+    _lastServerSyncMs = 0;
     _setState(
       gateway.isConfigured
           ? SyncEngineState.signedOut
@@ -281,13 +485,26 @@ class SyncEngine {
     final s = gateway.currentSession;
     if (!gateway.isConfigured || s == null || !s.hasHousehold) return;
     _realtimeSub?.cancel();
+    _realtimeDropped = false;
     _realtimeSub = gateway
-        .subscribeHouseholdChanges(householdId: s.householdId!)
+        .subscribeHouseholdChanges(
+      householdId: s.householdId!,
+      onStatus: (status) {
+        final lower = status.toLowerCase();
+        if (lower.contains('error') || lower.contains('closed') || lower.contains('timed')) {
+          _realtimeDropped = true;
+        } else if (lower == 'subscribed' && _realtimeDropped) {
+          _realtimeDropped = false;
+          syncNow(reason: 'realtime_reconnected');
+        }
+      },
+    )
         .listen(
       (event) async {
         await handleRealtimeEvent(event);
       },
       onError: (Object err) {
+        _realtimeDropped = true;
         debugPrint('Realtime channel error: $err');
       },
     );
@@ -301,7 +518,7 @@ class SyncEngine {
   }
 
   /// Applies a single Supabase Realtime `PostgresChanges` event via LWW + RLS check.
-  /// Returns `true` if local Drift state changed.
+  /// NEVER advances the pull cursor here — only completed `pullDelta()` scans advance cursors.
   Future<bool> handleRealtimeEvent(RemoteChangeEvent event) async {
     final s = gateway.currentSession;
     if (s == null || !s.hasHousehold) return false;
@@ -313,10 +530,6 @@ class SyncEngine {
       viewerUserId: s.userId,
     );
     if (applied) {
-      final ts = (localRow['updated_at_ms'] as num?)?.toInt() ?? 0;
-      if (ts > _lastSyncedMs) {
-        await _persistSyncCursor(ts);
-      }
       await onLocalDataChanged?.call();
       onStateChanged?.call();
     }
@@ -334,20 +547,22 @@ class SyncEngine {
   }
 
   /// Forces an immediate outbox flush + delta pull whenever the app returns
-  /// to foreground (`AppLifecycleState.resumed`) — critical for iOS Safari PWA
-  /// where background WebSockets are suspended by iOS.
+  /// to foreground (`AppLifecycleState.resumed`) — critical for iOS Safari PWA.
   Future<SyncRunReport> onAppResumed() async {
     _lifecycleResumedCount++;
     final s = gateway.currentSession;
     if (!gateway.isConfigured || s == null || !s.hasHousehold) {
       return const SyncRunReport.skipped('not_signed_in');
     }
-    // Re-attach Realtime in case Safari suspended the WebSocket while backgrounded.
     startRealtime();
     return syncNow(reason: 'lifecycle_resumed');
   }
 
-  /// Runs one complete bidirectional sync: FIFO outbox flush -> FK-ordered delta pull.
+  /// Runs one complete bidirectional sync:
+  /// 1. Check `ledger_epoch` (prevent resurrecting wiped dummy data).
+  /// 2. Refresh server clock offset & member display names.
+  /// 3. Flush FIFO outbox in FK-safe topological order.
+  /// 4. Pull deltas across all 10 tables using server-assigned `(server_updated_at_ms, sync_seq)`.
   Future<SyncRunReport> syncNow({String reason = 'manual'}) async {
     final s = gateway.currentSession;
     if (!gateway.isConfigured) {
@@ -370,12 +585,38 @@ class SyncEngine {
     String? errMsg;
 
     try {
+      await _refreshServerClockOffset();
+      await _refreshMemberNames(s.householdId!);
+      final actorName = _resolveActorName(s);
+      repository.setSyncIdentity(
+        householdId: s.householdId!,
+        ownerUserId: s.userId,
+        actorDisplayName: actorName,
+        serverClockOffsetMs: _serverClockOffsetMs,
+      );
+
+      final remoteEpoch = await gateway.fetchHouseholdLedgerEpoch(
+        householdId: s.householdId!,
+      );
+      if (remoteEpoch != null && remoteEpoch > _ledgerEpoch) {
+        await _applyRemoteEpochReset(remoteEpoch, session: s);
+        _setState(SyncEngineState.idle);
+        return SyncRunReport(
+          pushedOps: 0,
+          failedOps: 0,
+          pulledRows: 0,
+          appliedRows: 0,
+          skippedByLwwOrRls: 0,
+          reason: 'epoch_reset:$remoteEpoch',
+        );
+      }
+
       final pushRes = await flushPendingOps();
       pushed = pushRes.pushed;
       failed = pushRes.failed;
       errMsg = pushRes.lastError;
 
-      final pullRes = await pullDelta();
+      final pullRes = await pullDelta(skipMetaRefresh: true);
       pulled = pullRes.pulled;
       applied = pullRes.applied;
       skipped = pullRes.skipped;
@@ -420,8 +661,6 @@ class SyncEngine {
       return (pushed: 0, failed: 0, lastError: null);
     }
 
-    // Sort by FK table dependency rank first, then FIFO within each table.
-    // For `accounts`, put parent funding banks (`default_funding_account_id == null`) before CCs.
     final ops = await _sortOpsForFkOrder(rawOps);
 
     for (final op in ops) {
@@ -436,14 +675,11 @@ class SyncEngine {
         final decoded =
             Map<String, Object?>.from(jsonDecode(op.payloadJson) as Map);
 
-        // Hydrate full row from local DB (including tombstones) so partial
-        // delete/archive payloads always carry all NOT NULL Postgres columns.
         final fullLocal = await repository.getRawEntityRow(
           op.entityTable,
           op.entityId,
         );
         if (op.opType == PendingOpType.delete && fullLocal == null) {
-          // Local row was purged completely; skip so a partial delete never wedges the queue.
           await repository.markPendingOpStatus(op.opId, PendingOpStatus.synced);
           continue;
         }
@@ -475,7 +711,6 @@ class SyncEngine {
           continue;
         }
 
-        // When flushing a transaction, also flush any child splits idempotently.
         if (op.entityTable == 'transactions') {
           final rawSplits = decoded['splits'];
           if (rawSplits is List) {
@@ -516,7 +751,6 @@ class SyncEngine {
           lastError: lastErr,
           incrementRetry: true,
         );
-        // Stop draining on first unresolved failure to preserve ordering.
         break;
       }
     }
@@ -566,7 +800,6 @@ class SyncEngine {
         SyncableTables.ordered[i]: i,
     };
 
-    // Determine whether each account op references another funding account.
     final accountHasFundingParent = <String, bool>{};
     for (final op in ops) {
       if (op.entityTable != 'accounts') continue;
@@ -600,10 +833,6 @@ class SyncEngine {
     return sorted;
   }
 
-  /// Upserts one row to Supabase with automatic recovery for:
-  /// - `23505` duplicate active `source_hash` on `transactions`
-  /// - `42501` orphaned `owner_user_id` on `shared` rows (retries once with `session.userId`)
-  /// - `23503` missing remote FK parent (recursively pushes parent from local SQLite first)
   Future<_UpsertOutcome> _upsertWithRecovery({
     required String table,
     required Map<String, Object?> localRow,
@@ -654,7 +883,6 @@ class SyncEngine {
           if (!(rMsg.contains('23503') || rMsg.contains('foreign key constraint'))) {
             rethrow;
           }
-          // Fall through to FK self-heal below with recovered owner_user_id.
           workingRow['owner_user_id'] = session.userId;
         }
       }
@@ -706,7 +934,6 @@ class SyncEngine {
         );
         madeProgress = true;
       } else if (spec.nullable) {
-        // Optional dangling reference no longer exists locally -> detach safely.
         workingRow[spec.col] = null;
         madeProgress = true;
       }
@@ -714,21 +941,46 @@ class SyncEngine {
     return madeProgress;
   }
 
-  /// Pulls remote delta rows across all 10 tables in FK-safe order and merges via LWW.
-  Future<({int pulled, int applied, int skipped})> pullDelta() async {
+  /// Pulls remote delta rows across all 10 tables in FK-safe order using
+  /// per-table `server_updated_at_ms` cursors with a 10-second overlap window.
+  /// Only advances a table's cursor after that entire table scan completes cleanly.
+  Future<({int pulled, int applied, int skipped})> pullDelta({
+    bool skipMetaRefresh = false,
+  }) async {
     final s = gateway.currentSession;
     if (!gateway.isConfigured || s == null || !s.hasHousehold) {
       return (pulled: 0, applied: 0, skipped: 0);
     }
 
+    if (!skipMetaRefresh) {
+      await _refreshServerClockOffset();
+      await _refreshMemberNames(s.householdId!);
+      final remoteEpoch = await gateway.fetchHouseholdLedgerEpoch(
+        householdId: s.householdId!,
+      );
+      if (remoteEpoch != null && remoteEpoch > _ledgerEpoch) {
+        await _applyRemoteEpochReset(remoteEpoch, session: s);
+        return (pulled: 0, applied: 0, skipped: 0);
+      }
+    }
+
     final snap = await repository.loadSnapshot();
-    final sinceMs = snap?.settings.lastSyncMs ?? _lastSyncedMs;
-    var maxSeenMs = sinceMs;
+    final persistedCursors = snap != null
+        ? SyncableTables.parseSyncCursors(snap.settings.syncCursorsJson)
+        : Map<String, int>.from(_syncCursors);
+    final nextCursors = Map<String, int>.from(persistedCursors);
+    var globalMaxServerMs = _lastServerSyncMs;
+
     var pulled = 0;
     var applied = 0;
     var skipped = 0;
 
     for (final table in SyncableTables.ordered) {
+      final prevCursor = persistedCursors[table] ?? 0;
+      final sinceMs = SyncableTables.computePullSinceMs(
+        cursorServerMs: prevCursor,
+        overlapMs: 10000,
+      );
       var remoteRows = await gateway.fetchDeltaRows(
         table: table,
         householdId: s.householdId!,
@@ -740,11 +992,17 @@ class SyncEngine {
           (r) => r['default_funding_account_id'] as String?,
         );
       }
+
+      var tableMaxServerMs = prevCursor;
       for (final remote in remoteRows) {
         pulled++;
         final localRow = SyncableTables.fromPostgresRow(table, remote);
-        final ts = (localRow['updated_at_ms'] as num?)?.toInt() ?? 0;
-        if (ts > maxSeenMs) maxSeenMs = ts;
+        final serverTs = (localRow['server_updated_at_ms'] as num?)?.toInt() ?? 0;
+        final fallbackTs = (localRow['updated_at_ms'] as num?)?.toInt() ?? 0;
+        final cursorCandidate = serverTs > 0 ? serverTs : fallbackTs;
+        if (cursorCandidate > tableMaxServerMs) {
+          tableMaxServerMs = cursorCandidate;
+        }
 
         final didApply = await repository.applyRemoteRowWithLww(
           table: table,
@@ -758,11 +1016,16 @@ class SyncEngine {
           skipped++;
         }
       }
+
+      if (tableMaxServerMs > prevCursor) {
+        nextCursors[table] = tableMaxServerMs;
+      }
+      if (tableMaxServerMs > globalMaxServerMs) {
+        globalMaxServerMs = tableMaxServerMs;
+      }
     }
 
-    if (maxSeenMs > sinceMs) {
-      await _persistSyncCursor(maxSeenMs);
-    }
+    await _persistSyncCursors(nextCursors, globalMaxServerMs);
     if (applied > 0) {
       await onLocalDataChanged?.call();
     }
@@ -770,12 +1033,27 @@ class SyncEngine {
     return (pulled: pulled, applied: applied, skipped: skipped);
   }
 
-  Future<void> _persistSyncCursor(int nextCursorMs) async {
-    _lastSyncedMs = nextCursorMs;
+  Future<void> _persistSyncCursors(
+    Map<String, int> nextCursors,
+    int maxServerMs,
+  ) async {
+    _syncCursors = nextCursors;
+    if (maxServerMs > _lastServerSyncMs) {
+      _lastServerSyncMs = maxServerMs;
+    }
+    if (maxServerMs > _lastSyncedMs) {
+      _lastSyncedMs = maxServerMs;
+    }
     final snap = await repository.loadSnapshot();
-    if (snap != null && snap.settings.lastSyncMs < nextCursorMs) {
+    if (snap != null) {
       await repository.saveSettings(
-        snap.settings.copyWith(lastSyncMs: nextCursorMs),
+        snap.settings.copyWith(
+          syncCursorsJson: SyncableTables.encodeSyncCursors(_syncCursors),
+          lastServerSyncMs: _lastServerSyncMs,
+          lastSyncMs: _lastSyncedMs,
+          serverClockOffsetMs: _serverClockOffsetMs,
+          ledgerEpoch: _ledgerEpoch,
+        ),
       );
     }
   }

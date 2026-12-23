@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../data/naives_ocr_service.dart';
 import '../../domain/idr_formatters.dart';
 import '../../domain/models.dart';
+import '../../domain/sync_rules.dart';
 import '../../domain/wib_clock.dart';
 import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
@@ -933,7 +934,7 @@ class _ToolsTabState extends State<ToolsTab> {
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 title: Text(
-                  'E2E Encrypted Household Sync',
+                  'Legacy E2E Bundle Export Flag',
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
@@ -941,7 +942,7 @@ class _ToolsTabState extends State<ToolsTab> {
                   ),
                 ),
                 subtitle: Text(
-                  'Syncs only household & family_support owner_scope via AES-256-GCM.',
+                  'Optional offline AES-256-GCM JSON export flag (separate from Supabase Cloud Sync below).',
                   style: TextStyle(fontSize: 10.5, color: c.ink2),
                 ),
                 value: st.settings.householdSyncEnabled,
@@ -956,7 +957,7 @@ class _ToolsTabState extends State<ToolsTab> {
         ),
         const SizedBox(height: 12),
 
-        // 2b. Supabase Household v4 Cloud Sync & 6-Digit Partner Invite Onboarding
+        // 2b. Supabase Household v4.5 Cloud Sync
         HouseholdSyncCard(
           store: st,
           onToast: widget.onToast,
@@ -1069,10 +1070,55 @@ class _ToolsTabState extends State<ToolsTab> {
             Expanded(
               child: OutlinedButton(
                 onPressed: () async {
-                  await st.resetBooks(includeDemoData: false);
-                  widget.onToast(
-                    'Started fresh personal books (Rp 0 opening balances)',
+                  final hasCloud = st.householdSession?.hasHousehold == true;
+                  final choice = await showDialog<String>(
+                    context: context,
+                    builder: (dCtx) => AlertDialog(
+                      title: const Text('Start Fresh from Zero?'),
+                      content: Text(
+                        hasCloud
+                            ? 'Choose whether to clear only this device or wipe ALL dummy/test data from the shared ${HouseholdIdentity.defaultHouseholdName} cloud database too (bumps ledger epoch so partner devices auto-clear).'
+                            : 'Clears all local transactions, cicilan, holdings, and resets all opening balances to Rp 0.',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(dCtx).pop(),
+                          child: const Text('Cancel'),
+                        ),
+                        OutlinedButton(
+                          onPressed: () => Navigator.of(dCtx).pop('local'),
+                          child: const Text('Local Only'),
+                        ),
+                        if (hasCloud)
+                          ElevatedButton(
+                            onPressed: () => Navigator.of(dCtx).pop('cloud'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: c.vermilion,
+                              foregroundColor: Colors.white,
+                            ),
+                            child: const Text('Local + Cloud'),
+                          ),
+                      ],
+                    ),
                   );
+                  if (choice == 'local') {
+                    await st.resetBooks(includeDemoData: false);
+                    widget.onToast(
+                      'Started fresh local books (Rp 0 opening balances)',
+                    );
+                  } else if (choice == 'cloud') {
+                    try {
+                      await st.resetBooks(
+                        includeDemoData: false,
+                        resetCloudHousehold: true,
+                      );
+                      widget.onToast(
+                        'Cleared local + cloud household cleanly (epoch #${st.ledgerEpoch})',
+                      );
+                    } catch (e) {
+                      widget.onToast('Cloud reset failed: $e');
+                    }
+                  }
                 },
                 child: const Text('Start Fresh Books'),
               ),
@@ -1081,15 +1127,36 @@ class _ToolsTabState extends State<ToolsTab> {
             Expanded(
               child: OutlinedButton(
                 onPressed: () async {
-                  await st.resetBooks(includeDemoData: true);
-                  widget.onToast('Reset to verified v3.0 demo data');
+                  final confirm = await showDialog<bool>(
+                    context: context,
+                    builder: (dCtx) => AlertDialog(
+                      title: const Text('Load Dummy Demo Data?'),
+                      content: const Text(
+                        'Replaces local books with sample Indonesian demo transactions. Do NOT use on your live household books.',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(dCtx).pop(false),
+                          child: const Text('Cancel'),
+                        ),
+                        ElevatedButton(
+                          onPressed: () => Navigator.of(dCtx).pop(true),
+                          child: const Text('Load Demo'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirm == true) {
+                    await st.resetBooks(includeDemoData: true);
+                    widget.onToast('Loaded local sample demo data');
+                  }
                 },
                 style: OutlinedButton.styleFrom(
                   foregroundColor: c.vermilion,
                   backgroundColor: c.vermilionBg,
                   side: BorderSide(color: c.vermilion),
                 ),
-                child: const Text('Reset Demo Data'),
+                child: const Text('Load Demo Data'),
               ),
             ),
           ],

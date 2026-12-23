@@ -53,11 +53,65 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         },
         beforeOpen: (details) async {
           await _ensureSpouseTransferCheckConstraint();
+          await _ensureV4SyncAndAuditColumns();
           // Safe on both Native and Web Wasm. Native WAL is set inside
           // NativeDatabase.setup so Web OPFS/IndexedDB never executes WAL pragma.
           await customStatement('PRAGMA foreign_keys = ON');
         },
       );
+
+  /// Additive, lossless v4 -> v4.5 upgrade: inspects `PRAGMA table_info` before
+  /// adding server-cursor (`server_updated_at_ms`, `sync_seq`) and author audit
+  /// (`created_by_user_id`, `created_by_name`, `updated_by_user_id`, `updated_by_name`)
+  /// columns on every syncable table, plus composite delta-sync indexes.
+  Future<void> _ensureV4SyncAndAuditColumns() async {
+    for (final table in syncableTables) {
+      final info = await queryMaps('PRAGMA table_info($table)');
+      if (info.isEmpty) continue;
+      final existingCols = info.map((r) => r['name'] as String).toSet();
+
+      if (!existingCols.contains('server_updated_at_ms')) {
+        await customStatement(
+          'ALTER TABLE $table ADD COLUMN server_updated_at_ms INTEGER NOT NULL DEFAULT 0',
+        );
+      }
+      if (!existingCols.contains('sync_seq')) {
+        await customStatement(
+          'ALTER TABLE $table ADD COLUMN sync_seq INTEGER NOT NULL DEFAULT 0',
+        );
+      }
+      if (!existingCols.contains('created_by_user_id')) {
+        await customStatement(
+          'ALTER TABLE $table ADD COLUMN created_by_user_id TEXT DEFAULT NULL',
+        );
+      }
+      if (!existingCols.contains('created_by_name')) {
+        await customStatement(
+          "ALTER TABLE $table ADD COLUMN created_by_name TEXT NOT NULL DEFAULT ''",
+        );
+      }
+      if (!existingCols.contains('updated_by_user_id')) {
+        await customStatement(
+          'ALTER TABLE $table ADD COLUMN updated_by_user_id TEXT DEFAULT NULL',
+        );
+      }
+      if (!existingCols.contains('updated_by_name')) {
+        await customStatement(
+          "ALTER TABLE $table ADD COLUMN updated_by_name TEXT NOT NULL DEFAULT ''",
+        );
+      }
+
+      if (existingCols.contains('owner_user_id')) {
+        await executeUpdate(
+          'UPDATE $table SET created_by_user_id = COALESCE(created_by_user_id, owner_user_id), updated_by_user_id = COALESCE(updated_by_user_id, owner_user_id) WHERE (created_by_user_id IS NULL OR updated_by_user_id IS NULL) AND owner_user_id IS NOT NULL',
+        );
+      }
+
+      await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_${table}_server_sync ON $table(household_id, server_updated_at_ms, sync_seq)',
+      );
+    }
+  }
 
   Future<void> _ensureSpouseTransferCheckConstraint() async {
     final txRows = await queryMaps(
@@ -566,6 +620,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
     ''');
 
     await _createPendingOpsAndIndexes();
+    await _ensureV4SyncAndAuditColumns();
   }
 
   Future<void> _createPendingOpsAndIndexes() async {

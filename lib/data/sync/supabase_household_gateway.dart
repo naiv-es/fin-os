@@ -280,8 +280,9 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
           .from(table)
           .select()
           .eq('household_id', householdId)
-          .gte('updated_at_ms', sinceMs)
-          .order('updated_at_ms', ascending: true)
+          .gte('server_updated_at_ms', sinceMs)
+          .order('server_updated_at_ms', ascending: true)
+          .order('sync_seq', ascending: true)
           .range(from, from + pageSize - 1);
       final batch = rows
           .map<Map<String, dynamic>>((e) => Map<String, dynamic>.from(e))
@@ -294,8 +295,83 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
   }
 
   @override
+  Future<int?> fetchServerNowMs() async {
+    if (!isConfigured) return null;
+    try {
+      final res = await _client.rpc<dynamic>('health_ping');
+      if (res is Map) {
+        final rawMs = res['server_now_ms'];
+        if (rawMs is num) return rawMs.toInt();
+        final rawTs = res['ts'] as String?;
+        if (rawTs != null) {
+          return DateTime.parse(rawTs).toUtc().millisecondsSinceEpoch;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  @override
+  Future<int?> fetchHouseholdLedgerEpoch({
+    required String householdId,
+  }) async {
+    if (!isConfigured) return null;
+    try {
+      final rows = await _client
+          .from('households')
+          .select('ledger_epoch')
+          .eq('id', householdId)
+          .limit(1);
+      if (rows.isNotEmpty) {
+        final v = rows.first['ledger_epoch'];
+        if (v is num) return v.toInt();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  @override
+  Future<Map<String, String>> fetchHouseholdMemberNames({
+    required String householdId,
+  }) async {
+    if (!isConfigured) return const {};
+    try {
+      final rows = await _client
+          .from('household_members')
+          .select('user_id, display_name')
+          .eq('household_id', householdId);
+      final out = <String, String>{};
+      for (final r in rows) {
+        final uid = r['user_id']?.toString() ?? '';
+        final name = (r['display_name']?.toString() ?? '').trim();
+        if (uid.isNotEmpty && name.isNotEmpty) {
+          out[uid] = name;
+        }
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  @override
+  Future<int> resetHouseholdLedger({
+    required String householdId,
+  }) async {
+    final res = await _client.rpc<dynamic>(
+      'reset_household_ledger',
+      params: {'p_household_id': householdId},
+    );
+    if (res is Map && res['ledger_epoch'] is num) {
+      return (res['ledger_epoch'] as num).toInt();
+    }
+    return 1;
+  }
+
+  @override
   Stream<RemoteChangeEvent> subscribeHouseholdChanges({
     required String householdId,
+    void Function(String status)? onStatus,
   }) {
     late StreamController<RemoteChangeEvent> controller;
     controller = StreamController<RemoteChangeEvent>.broadcast(
@@ -327,7 +403,9 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
             },
           );
         }
-        channel.subscribe();
+        channel.subscribe((status, error) {
+          onStatus?.call(status.name);
+        });
         _activeChannel = channel;
       },
       onCancel: () {

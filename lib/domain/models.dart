@@ -245,6 +245,11 @@ class NaivesSettings {
     this.householdId,
     this.ownerUserId,
     this.lastSyncMs = 0,
+    this.lastServerSyncMs = 0,
+    this.syncCursorsJson = '{}',
+    this.serverClockOffsetMs = 0,
+    this.ledgerEpoch = 0,
+    this.actorDisplayName = '',
   });
 
   final int usdIdr;
@@ -265,6 +270,11 @@ class NaivesSettings {
   final String? householdId;
   final String? ownerUserId;
   final int lastSyncMs;
+  final int lastServerSyncMs;
+  final String syncCursorsJson;
+  final int serverClockOffsetMs;
+  final int ledgerEpoch;
+  final String actorDisplayName;
 
   bool get isSumiDark => themeMode != 'washi';
   bool get preferLineSticker => mascotMode != 'svg';
@@ -290,6 +300,11 @@ class NaivesSettings {
     String? ownerUserId,
     bool clearOwnerUserId = false,
     int? lastSyncMs,
+    int? lastServerSyncMs,
+    String? syncCursorsJson,
+    int? serverClockOffsetMs,
+    int? ledgerEpoch,
+    String? actorDisplayName,
   }) {
     return NaivesSettings(
       usdIdr: usdIdr ?? this.usdIdr,
@@ -312,6 +327,11 @@ class NaivesSettings {
       householdId: clearHouseholdId ? null : (householdId ?? this.householdId),
       ownerUserId: clearOwnerUserId ? null : (ownerUserId ?? this.ownerUserId),
       lastSyncMs: lastSyncMs ?? this.lastSyncMs,
+      lastServerSyncMs: lastServerSyncMs ?? this.lastServerSyncMs,
+      syncCursorsJson: syncCursorsJson ?? this.syncCursorsJson,
+      serverClockOffsetMs: serverClockOffsetMs ?? this.serverClockOffsetMs,
+      ledgerEpoch: ledgerEpoch ?? this.ledgerEpoch,
+      actorDisplayName: actorDisplayName ?? this.actorDisplayName,
     );
   }
 
@@ -336,6 +356,11 @@ class NaivesSettings {
         if (ownerUserId != null && ownerUserId!.isNotEmpty)
           'owner_user_id': ownerUserId!,
         'last_sync_ms': lastSyncMs.toString(),
+        'last_server_sync_ms': lastServerSyncMs.toString(),
+        'sync_cursors_json': syncCursorsJson,
+        'server_clock_offset_ms': serverClockOffsetMs.toString(),
+        'ledger_epoch': ledgerEpoch.toString(),
+        if (actorDisplayName.isNotEmpty) 'actor_display_name': actorDisplayName,
       };
 
   factory NaivesSettings.fromKeyValues(Map<String, String> kv) {
@@ -366,6 +391,11 @@ class NaivesSettings {
       householdId: (hh == null || hh.isEmpty) ? null : hh,
       ownerUserId: (owner == null || owner.isEmpty) ? null : owner,
       lastSyncMs: int.tryParse(kv['last_sync_ms'] ?? '') ?? 0,
+      lastServerSyncMs: int.tryParse(kv['last_server_sync_ms'] ?? '') ?? 0,
+      syncCursorsJson: kv['sync_cursors_json'] ?? '{}',
+      serverClockOffsetMs: int.tryParse(kv['server_clock_offset_ms'] ?? '') ?? 0,
+      ledgerEpoch: int.tryParse(kv['ledger_epoch'] ?? '') ?? 0,
+      actorDisplayName: kv['actor_display_name'] ?? '',
     );
   }
 }
@@ -395,6 +425,12 @@ class Account {
     this.visibility = RecordVisibility.shared,
     this.updatedAtMs = 0,
     this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
   });
 
   final String id;
@@ -420,6 +456,12 @@ class Account {
   final RecordVisibility visibility;
   final int updatedAtMs;
   final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
 
   bool get isDeleted => deletedAtMs != null;
 
@@ -446,6 +488,12 @@ class Account {
     int? updatedAtMs,
     int? deletedAtMs,
     bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
   }) {
     return Account(
       id: id,
@@ -473,6 +521,12 @@ class Account {
       visibility: visibility ?? this.visibility,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
       deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+      serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+      syncSeq: syncSeq ?? this.syncSeq,
+      createdByUserId: createdByUserId ?? this.createdByUserId,
+      createdByName: createdByName ?? this.createdByName,
+      updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+      updatedByName: updatedByName ?? this.updatedByName,
     );
   }
 
@@ -500,6 +554,12 @@ class Account {
         'visibility': visibility.dbValue,
         'updated_at_ms': updatedAtMs,
         'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
       };
 
   factory Account.fromMap(Map<String, dynamic> m) => Account(
@@ -528,6 +588,12 @@ class Account {
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
         updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
         deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
       );
 }
 
@@ -547,6 +613,12 @@ class CategoryItem {
     this.visibility = RecordVisibility.shared,
     this.updatedAtMs = 0,
     this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
   });
 
   final String id;
@@ -563,6 +635,12 @@ class CategoryItem {
   final RecordVisibility visibility;
   final int updatedAtMs;
   final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
 
   bool get isDeleted => deletedAtMs != null;
 
@@ -581,6 +659,12 @@ class CategoryItem {
     int? updatedAtMs,
     int? deletedAtMs,
     bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
   }) {
     return CategoryItem(
       id: id,
@@ -597,6 +681,12 @@ class CategoryItem {
       visibility: visibility ?? this.visibility,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
       deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+      serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+      syncSeq: syncSeq ?? this.syncSeq,
+      createdByUserId: createdByUserId ?? this.createdByUserId,
+      createdByName: createdByName ?? this.createdByName,
+      updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+      updatedByName: updatedByName ?? this.updatedByName,
     );
   }
 
@@ -615,6 +705,12 @@ class CategoryItem {
         'visibility': visibility.dbValue,
         'updated_at_ms': updatedAtMs,
         'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
       };
 
   factory CategoryItem.fromMap(Map<String, dynamic> m) => CategoryItem(
@@ -632,6 +728,12 @@ class CategoryItem {
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
         updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
         deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
       );
 }
 
@@ -657,6 +759,12 @@ class CicilanPlan {
     this.visibility = RecordVisibility.shared,
     this.updatedAtMs = 0,
     this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
   });
 
   final String id;
@@ -679,6 +787,12 @@ class CicilanPlan {
   final RecordVisibility visibility;
   final int updatedAtMs;
   final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
 
   bool get isDeleted => deletedAtMs != null;
 
@@ -719,6 +833,12 @@ class CicilanPlan {
     int? updatedAtMs,
     int? deletedAtMs,
     bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
   }) {
     return CicilanPlan(
       id: id,
@@ -741,6 +861,12 @@ class CicilanPlan {
       visibility: visibility ?? this.visibility,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
       deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+      serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+      syncSeq: syncSeq ?? this.syncSeq,
+      createdByUserId: createdByUserId ?? this.createdByUserId,
+      createdByName: createdByName ?? this.createdByName,
+      updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+      updatedByName: updatedByName ?? this.updatedByName,
     );
   }
 
@@ -765,6 +891,12 @@ class CicilanPlan {
         'visibility': visibility.dbValue,
         'updated_at_ms': updatedAtMs,
         'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
       };
 
   factory CicilanPlan.fromMap(Map<String, dynamic> m) => CicilanPlan(
@@ -788,6 +920,12 @@ class CicilanPlan {
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
         updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
         deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
       );
 }
 
@@ -802,6 +940,12 @@ class TransactionSplit {
     this.visibility = RecordVisibility.shared,
     this.updatedAtMs = 0,
     this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
   });
 
   final String id;
@@ -813,6 +957,12 @@ class TransactionSplit {
   final RecordVisibility visibility;
   final int updatedAtMs;
   final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
 
   bool get isDeleted => deletedAtMs != null;
 
@@ -826,6 +976,12 @@ class TransactionSplit {
     int? updatedAtMs,
     int? deletedAtMs,
     bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
   }) =>
       TransactionSplit(
         id: id,
@@ -837,6 +993,12 @@ class TransactionSplit {
         visibility: visibility ?? this.visibility,
         updatedAtMs: updatedAtMs ?? this.updatedAtMs,
         deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+        serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+        syncSeq: syncSeq ?? this.syncSeq,
+        createdByUserId: createdByUserId ?? this.createdByUserId,
+        createdByName: createdByName ?? this.createdByName,
+        updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+        updatedByName: updatedByName ?? this.updatedByName,
       );
 
   Map<String, dynamic> toMap() => {
@@ -849,6 +1011,12 @@ class TransactionSplit {
         'visibility': visibility.dbValue,
         'updated_at_ms': updatedAtMs,
         'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
       };
 
   factory TransactionSplit.fromMap(Map<String, dynamic> m) => TransactionSplit(
@@ -861,6 +1029,12 @@ class TransactionSplit {
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
         updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
         deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
       );
 }
 
@@ -893,6 +1067,12 @@ class LedgerTransaction {
     this.visibility = RecordVisibility.shared,
     this.updatedAtMs = 0,
     this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
   });
 
   final String id;
@@ -922,6 +1102,12 @@ class LedgerTransaction {
   final RecordVisibility visibility;
   final int updatedAtMs;
   final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
 
   bool get isDeleted => deletedAtMs != null;
 
@@ -963,6 +1149,12 @@ class LedgerTransaction {
     int? updatedAtMs,
     int? deletedAtMs,
     bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
   }) {
     return LedgerTransaction(
       id: id,
@@ -992,6 +1184,12 @@ class LedgerTransaction {
       visibility: visibility ?? this.visibility,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
       deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+      serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+      syncSeq: syncSeq ?? this.syncSeq,
+      createdByUserId: createdByUserId ?? this.createdByUserId,
+      createdByName: createdByName ?? this.createdByName,
+      updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+      updatedByName: updatedByName ?? this.updatedByName,
     );
   }
 
@@ -1022,6 +1220,12 @@ class LedgerTransaction {
         'visibility': visibility.dbValue,
         'updated_at_ms': updatedAtMs,
         'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
       };
 
   Map<String, dynamic> toJsonMap() => {
@@ -1067,6 +1271,12 @@ class LedgerTransaction {
       visibility: RecordVisibility.fromDb(m['visibility'] as String?),
       updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
       deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+      serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+      syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+      createdByUserId: m['created_by_user_id'] as String?,
+      createdByName: m['created_by_name'] as String? ?? '',
+      updatedByUserId: m['updated_by_user_id'] as String?,
+      updatedByName: m['updated_by_name'] as String? ?? '',
     );
   }
 }
@@ -1089,6 +1299,12 @@ class RecurringRule {
     this.visibility = RecordVisibility.shared,
     this.updatedAtMs = 0,
     this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
   });
 
   final String id;
@@ -1107,6 +1323,12 @@ class RecurringRule {
   final RecordVisibility visibility;
   final int updatedAtMs;
   final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
 
   bool get isDeleted => deletedAtMs != null;
 
@@ -1127,6 +1349,12 @@ class RecurringRule {
     int? updatedAtMs,
     int? deletedAtMs,
     bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
   }) {
     return RecurringRule(
       id: id,
@@ -1145,6 +1373,12 @@ class RecurringRule {
       visibility: visibility ?? this.visibility,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
       deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+      serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+      syncSeq: syncSeq ?? this.syncSeq,
+      createdByUserId: createdByUserId ?? this.createdByUserId,
+      createdByName: createdByName ?? this.createdByName,
+      updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+      updatedByName: updatedByName ?? this.updatedByName,
     );
   }
 
@@ -1165,6 +1399,12 @@ class RecurringRule {
         'visibility': visibility.dbValue,
         'updated_at_ms': updatedAtMs,
         'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
       };
 
   factory RecurringRule.fromMap(Map<String, dynamic> m) => RecurringRule(
@@ -1184,6 +1424,12 @@ class RecurringRule {
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
         updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
         deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
       );
 }
 
@@ -1205,6 +1451,12 @@ class PortfolioHolding {
     this.visibility = RecordVisibility.shared,
     this.updatedAtMs = 0,
     this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
   });
 
   final String id;
@@ -1223,6 +1475,12 @@ class PortfolioHolding {
   final RecordVisibility visibility;
   final int updatedAtMs;
   final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
 
   bool get isDeleted => deletedAtMs != null;
 
@@ -1243,6 +1501,12 @@ class PortfolioHolding {
     int? updatedAtMs,
     int? deletedAtMs,
     bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
   }) {
     return PortfolioHolding(
       id: id,
@@ -1261,6 +1525,12 @@ class PortfolioHolding {
       visibility: visibility ?? this.visibility,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
       deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+      serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+      syncSeq: syncSeq ?? this.syncSeq,
+      createdByUserId: createdByUserId ?? this.createdByUserId,
+      createdByName: createdByName ?? this.createdByName,
+      updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+      updatedByName: updatedByName ?? this.updatedByName,
     );
   }
 
@@ -1281,6 +1551,12 @@ class PortfolioHolding {
         'visibility': visibility.dbValue,
         'updated_at_ms': updatedAtMs,
         'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
       };
 
   factory PortfolioHolding.fromMap(Map<String, dynamic> m) => PortfolioHolding(
@@ -1300,6 +1576,12 @@ class PortfolioHolding {
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
         updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
         deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
       );
 }
 
@@ -1320,6 +1602,12 @@ class PortfolioActivity {
     this.visibility = RecordVisibility.shared,
     this.updatedAtMs = 0,
     this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
   });
 
   final String id;
@@ -1337,6 +1625,12 @@ class PortfolioActivity {
   final RecordVisibility visibility;
   final int updatedAtMs;
   final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
 
   bool get isDeleted => deletedAtMs != null;
 
@@ -1355,6 +1649,12 @@ class PortfolioActivity {
     int? updatedAtMs,
     int? deletedAtMs,
     bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
   }) =>
       PortfolioActivity(
         id: id,
@@ -1372,6 +1672,12 @@ class PortfolioActivity {
         visibility: visibility ?? this.visibility,
         updatedAtMs: updatedAtMs ?? this.updatedAtMs,
         deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+        serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+        syncSeq: syncSeq ?? this.syncSeq,
+        createdByUserId: createdByUserId ?? this.createdByUserId,
+        createdByName: createdByName ?? this.createdByName,
+        updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+        updatedByName: updatedByName ?? this.updatedByName,
       );
 
   Map<String, dynamic> toMap() => {
@@ -1390,6 +1696,12 @@ class PortfolioActivity {
         'visibility': visibility.dbValue,
         'updated_at_ms': updatedAtMs,
         'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
       };
 
   factory PortfolioActivity.fromMap(Map<String, dynamic> m) =>
@@ -1410,6 +1722,12 @@ class PortfolioActivity {
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
         updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
         deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
       );
 }
 
@@ -1518,6 +1836,12 @@ class ReconciliationLog {
     this.visibility = RecordVisibility.shared,
     this.updatedAtMs = 0,
     this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
   });
 
   final String id;
@@ -1533,6 +1857,12 @@ class ReconciliationLog {
   final RecordVisibility visibility;
   final int updatedAtMs;
   final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
 
   bool get isDeleted => deletedAtMs != null;
 
@@ -1550,6 +1880,12 @@ class ReconciliationLog {
     int? updatedAtMs,
     int? deletedAtMs,
     bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
   }) =>
       ReconciliationLog(
         id: id,
@@ -1565,6 +1901,12 @@ class ReconciliationLog {
         visibility: visibility ?? this.visibility,
         updatedAtMs: updatedAtMs ?? this.updatedAtMs,
         deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+        serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+        syncSeq: syncSeq ?? this.syncSeq,
+        createdByUserId: createdByUserId ?? this.createdByUserId,
+        createdByName: createdByName ?? this.createdByName,
+        updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+        updatedByName: updatedByName ?? this.updatedByName,
       );
 
   Map<String, dynamic> toMap() => {
@@ -1581,6 +1923,12 @@ class ReconciliationLog {
         'visibility': visibility.dbValue,
         'updated_at_ms': updatedAtMs,
         'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
       };
 
   factory ReconciliationLog.fromMap(Map<String, dynamic> m) =>
@@ -1598,6 +1946,12 @@ class ReconciliationLog {
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
         updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
         deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
       );
 }
 
@@ -1626,6 +1980,12 @@ class MonthlyClosing {
     this.visibility = RecordVisibility.shared,
     this.updatedAtMs = 0,
     this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
   });
 
   final String periodYm;
@@ -1651,6 +2011,12 @@ class MonthlyClosing {
   final RecordVisibility visibility;
   final int updatedAtMs;
   final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
 
   bool get isDeleted => deletedAtMs != null;
 
@@ -1662,6 +2028,12 @@ class MonthlyClosing {
     int? updatedAtMs,
     int? deletedAtMs,
     bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
   }) =>
       MonthlyClosing(
         periodYm: periodYm,
@@ -1687,6 +2059,12 @@ class MonthlyClosing {
         visibility: visibility ?? this.visibility,
         updatedAtMs: updatedAtMs ?? this.updatedAtMs,
         deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+        serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+        syncSeq: syncSeq ?? this.syncSeq,
+        createdByUserId: createdByUserId ?? this.createdByUserId,
+        createdByName: createdByName ?? this.createdByName,
+        updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+        updatedByName: updatedByName ?? this.updatedByName,
       );
 
   Map<String, dynamic> toMap() => {
@@ -1713,6 +2091,12 @@ class MonthlyClosing {
         'visibility': visibility.dbValue,
         'updated_at_ms': updatedAtMs,
         'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
       };
 
   factory MonthlyClosing.fromMap(Map<String, dynamic> m) => MonthlyClosing(
@@ -1739,6 +2123,12 @@ class MonthlyClosing {
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
         updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
         deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
       );
 }
 

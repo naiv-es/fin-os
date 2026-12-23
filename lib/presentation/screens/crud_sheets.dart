@@ -130,7 +130,8 @@ Future<void> showAccountCrudSheet(
   );
   var type = editing?.accountType ?? AccountType.bank;
   var openDate = editing?.openingBalanceDate ?? store.clock.todayIso();
-  var fundAccId = editing?.defaultFundingAccountId ?? 'bca';
+  var fundAccId = editing?.defaultFundingAccountId;
+  var visibility = editing?.visibility ?? RecordVisibility.shared;
 
   return showModalBottomSheet<void>(
     context: context,
@@ -259,6 +260,26 @@ Future<void> showAccountCrudSheet(
                       ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Text(
+                        'Visibility:',
+                        style: TextStyle(fontSize: 11.5, color: c.ink2),
+                      ),
+                      const SizedBox(width: 8),
+                      for (final v in RecordVisibility.values)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(v.label, style: const TextStyle(fontSize: 11)),
+                            selected: visibility == v,
+                            onSelected: (_) => setState(() => visibility = v),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                    ],
+                  ),
                   if (type == AccountType.cc) ...[
                     const SizedBox(height: 8),
                     Row(
@@ -366,6 +387,11 @@ Future<void> showAccountCrudSheet(
                               return;
                             }
                             final nowTs = store.clock.nowIsoTimestamp();
+                            final resolvedFund = type == AccountType.cc
+                                ? (banks.any((b) => b.id == fundAccId)
+                                    ? fundAccId
+                                    : (banks.isNotEmpty ? banks.first.id : null))
+                                : null;
                             final obj = Account(
                               id: editing?.id ?? UuidV7.generate(),
                               name: name,
@@ -373,6 +399,7 @@ Future<void> showAccountCrudSheet(
                                   ? name
                                   : instCtrl.text.trim(),
                               accountType: type,
+                              currency: editing?.currency ?? Currency.idr,
                               openingBalanceIdr:
                                   IdrFormatters.readFormattedInt(openCtrl.text),
                               openingBalanceDate: openDate,
@@ -387,13 +414,20 @@ Future<void> showAccountCrudSheet(
                                   ? (int.tryParse(dueCtrl.text) ?? 5)
                                       .clamp(1, 31)
                                   : null,
-                              defaultFundingAccountId:
-                                  type == AccountType.cc ? fundAccId : null,
-                              lastReconciledAt: editing?.lastReconciledAt ??
-                                  store.clock.todayIso(),
+                              defaultFundingAccountId: resolvedFund,
+                              ownerScope: editing?.ownerScope ?? OwnerScope.personal,
+                              lastReconciledAt: editing?.lastReconciledAt,
+                              lastReconciledBalanceIdr:
+                                  editing?.lastReconciledBalanceIdr,
+                              isArchived: editing?.isArchived ?? false,
                               sortOrder: editing?.sortOrder ?? 50,
                               createdAt: editing?.createdAt ?? nowTs,
                               updatedAt: nowTs,
+                              householdId: editing?.householdId,
+                              ownerUserId: editing?.ownerUserId,
+                              visibility: visibility,
+                              createdByUserId: editing?.createdByUserId,
+                              createdByName: editing?.createdByName ?? '',
                             );
                             await store.saveAccount(obj);
                             if (ctx.mounted) Navigator.of(ctx).pop();

@@ -74,11 +74,13 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   late String _catId;
   late String _dateIso;
   late OwnerScope _scope;
+  late RecordVisibility _visibility;
   late bool _useSplit;
   late String _split2AccId;
   bool _ocrBusy = false;
 
   late final TextEditingController _merchCtrl;
+  late final TextEditingController _noteCtrl;
   late final TextEditingController _feeCtrl;
   late final TextEditingController _split2AmtCtrl;
 
@@ -145,12 +147,14 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         );
     _dateIso = ed?.txDate ?? st.clock.todayIso();
     _scope = ed?.ownerScope ?? OwnerScope.personal;
+    _visibility = ed?.visibility ?? RecordVisibility.shared;
 
     final initMerch = ed?.merchant ??
         (_mode == TxType.ccPayment && widget.targetCcId != null
             ? 'Pay ${st.accountById(widget.targetCcId!)?.name ?? 'CC'}'
             : '');
     _merchCtrl = TextEditingController(text: initMerch);
+    _noteCtrl = TextEditingController(text: ed?.note ?? '');
     _feeCtrl = TextEditingController(
       text: (ed != null && ed.feeIdr > 0)
           ? IdrFormatters.formatInt(ed.feeIdr)
@@ -171,6 +175,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   @override
   void dispose() {
     _merchCtrl.dispose();
+    _noteCtrl.dispose();
     _feeCtrl.dispose();
     _split2AmtCtrl.dispose();
     super.dispose();
@@ -269,7 +274,10 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         _mode = TxType.expense;
         _expr = '27000';
         _merchCtrl.text = 'Fore Coffee QRIS (OCR Demo)';
-        _catId = 'coffee';
+        final hasCoffee = widget.store.snapshot.categories.any((cat) => cat.id == 'coffee');
+        _catId = hasCoffee
+            ? 'coffee'
+            : widget.store.snapshot.categories.first.id;
       });
       widget.onToast(
         'Demo OCR filled Rp 27.000 (Add Gemini 2.5 Flash key in Vault for live scans)',
@@ -356,7 +364,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         amountIdr: s2,
         householdId: widget.editing?.householdId,
         ownerUserId: widget.editing?.ownerUserId,
-        visibility: widget.editing?.visibility ?? RecordVisibility.shared,
+        visibility: _visibility,
       ));
       splits.add(TransactionSplit(
         id: UuidV7.generate(),
@@ -365,7 +373,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         amountIdr: amt - s2,
         householdId: widget.editing?.householdId,
         ownerUserId: widget.editing?.ownerUserId,
-        visibility: widget.editing?.visibility ?? RecordVisibility.shared,
+        visibility: _visibility,
       ));
     }
 
@@ -380,6 +388,11 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                     : 'Transfer')
             : catObj.name);
 
+    final compactId = txId.replaceAll('-', '');
+    final refSuffix = compactId.length >= 10
+        ? compactId.substring(compactId.length - 10).toUpperCase()
+        : compactId.toUpperCase();
+    final actorName = widget.store.effectiveActorName;
     final entry = LedgerTransaction(
       id: txId,
       txDate: _dateIso,
@@ -390,9 +403,8 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       feeIdr: feeIdr,
       categoryId: _needsTo ? 'transfer' : _catId,
       merchant: merch,
-      note: widget.editing?.note ?? '',
-      refNo: widget.editing?.refNo ??
-          'MAN${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+      note: _noteCtrl.text.trim(),
+      refNo: widget.editing?.refNo ?? 'MAN$refSuffix',
       source: widget.editing?.source ?? TxSource.manual,
       sourceHash: widget.editing?.sourceHash,
       linkedCicilanId: widget.editing?.linkedCicilanId,
@@ -400,12 +412,16 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       ownerScope: _scope,
       isUntraced: widget.editing?.isUntraced ?? false,
       isReconciled: widget.editing?.isReconciled ?? false,
+      isLocked: widget.editing?.isLocked ?? false,
       createdAt: widget.editing?.createdAt ?? nowTs,
       updatedAt: nowTs,
       splits: splits,
       householdId: widget.editing?.householdId,
       ownerUserId: widget.editing?.ownerUserId,
-      visibility: widget.editing?.visibility ?? RecordVisibility.shared,
+      visibility: _visibility,
+      createdByUserId: widget.editing?.createdByUserId,
+      createdByName: widget.editing?.createdByName ?? actorName,
+      updatedByName: actorName,
     );
 
     final prevBackup = widget.editing;
@@ -517,7 +533,24 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                           ),
                         ),
                         Text(
-                          'Tap 000 for fast IDR • WIB ${widget.store.clock.todayIso()}',
+                          widget.editing != null
+                              ? () {
+                                  final ed = widget.editing!;
+                                  final creator = widget.store.resolveAuthorName(
+                                    createdByName: ed.createdByName,
+                                    createdByUserId: ed.createdByUserId,
+                                    ownerUserId: ed.ownerUserId,
+                                  );
+                                  final editor = ed.updatedByName.trim();
+                                  if (creator.isEmpty) {
+                                    return 'WIB ${widget.store.clock.todayIso()} • Editing as ${widget.store.effectiveActorName}';
+                                  }
+                                  if (editor.isNotEmpty && editor != creator) {
+                                    return 'Logged by $creator • Edited by $editor';
+                                  }
+                                  return 'Logged by $creator';
+                                }()
+                              : 'Logging as ${widget.store.effectiveActorName} • WIB ${widget.store.clock.todayIso()}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 10.5, color: c.ink2),
@@ -596,8 +629,11 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                               final cc = _toAccId != null
                                   ? widget.store.accountById(_toAccId!)
                                   : null;
-                              if (cc?.defaultFundingAccountId != null) {
-                                _fromAccId = cc!.defaultFundingAccountId!;
+                              final fundId = cc?.defaultFundingAccountId;
+                              if (fundId != null &&
+                                  widget.store.snapshot.accounts.any(
+                                      (a) => a.id == fundId && !a.isArchived)) {
+                                _fromAccId = fundId;
                               }
                             } else if (_mode == TxType.investmentFunding) {
                               _fromAccId = _firstOfIdOrType(
@@ -848,7 +884,10 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                             setState(() {
                               _toAccId = a.id;
                               if (_mode == TxType.ccPayment &&
-                                  a.defaultFundingAccountId != null) {
+                                  a.defaultFundingAccountId != null &&
+                                  widget.store.snapshot.accounts.any((x) =>
+                                      x.id == a.defaultFundingAccountId &&
+                                      !x.isArchived)) {
                                 _fromAccId = a.defaultFundingAccountId!;
                               }
                             });
@@ -926,6 +965,35 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 ),
               ],
 
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _noteCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Optional note...',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  ChoiceChip(
+                    label: Text(
+                      _visibility == RecordVisibility.shared ? 'Shared' : 'Private',
+                      style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+                    ),
+                    selected: _visibility == RecordVisibility.private,
+                    onSelected: (_) => setState(() {
+                      _visibility = _visibility == RecordVisibility.shared
+                          ? RecordVisibility.private
+                          : RecordVisibility.shared;
+                    }),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ],
+              ),
               const SizedBox(height: 10),
               // Calculator Numpad (7-9 ⌫ | 4-6 + | 1-3 - | 000 0 C ✓)
               GridView.count(
