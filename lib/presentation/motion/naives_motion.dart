@@ -1,19 +1,81 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/naives_theme.dart';
+import '../theme/naives_typography.dart';
 
-/// 120Hz GPU-only motion primitives (`Transform` & `Opacity` ONLY, 140–240ms `Curves.easeOutCubic`,
+/// 120Hz GPU-only motion primitives (`Transform`, `Opacity` & `CustomPainter` ONLY,
 /// isolated in `RepaintBoundary`, gated by `MediaQuery.maybeDisableAnimationsOf(context)`).
 class NaivesMotion {
+  static const Duration press = Duration(milliseconds: 80);
   static const Duration fast = Duration(milliseconds: 140);
-  static const Duration tabEnter = Duration(milliseconds: 190);
+  static const Duration tabEnter = Duration(milliseconds: 180);
   static const Duration sheet = Duration(milliseconds: 220);
   static const Curve curve = Curves.easeOutCubic;
 }
 
-/// GPU-composited tab stage entrance (translateY 7dp + fade in 190ms).
+/// Tactile `80ms` subtle scale press feedback (`0.97` default, `0.95` for numpad keys)
+/// paired with `HapticFeedback.selectionClick()`. Respects `disableAnimations`.
+class KakeiboPressScale extends StatefulWidget {
+  const KakeiboPressScale({
+    super.key,
+    required this.child,
+    required this.onTap,
+    this.scale = 0.97,
+    this.enableHaptics = true,
+    this.borderRadius,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final double scale;
+  final bool enableHaptics;
+  final BorderRadius? borderRadius;
+
+  @override
+  State<KakeiboPressScale> createState() => _KakeiboPressScaleState();
+}
+
+class _KakeiboPressScaleState extends State<KakeiboPressScale> {
+  bool _pressed = false;
+
+  void _setPressed(bool v) {
+    if (_pressed == v || !mounted) return;
+    setState(() => _pressed = v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.onTap == null) return widget.child;
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final scaled = reduceMotion
+        ? widget.child
+        : AnimatedScale(
+            scale: _pressed ? widget.scale : 1.0,
+            duration: NaivesMotion.press,
+            curve: NaivesMotion.curve,
+            child: widget.child,
+          );
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => _setPressed(true),
+      onTapCancel: () => _setPressed(false),
+      onTapUp: (_) => _setPressed(false),
+      onTap: () {
+        if (widget.enableHaptics) {
+          HapticFeedback.selectionClick();
+        }
+        widget.onTap?.call();
+      },
+      child: scaled,
+    );
+  }
+}
+
+/// GPU-composited tab stage entrance (`6dp` subtle slide + fade in `180ms`).
 class NaivesTabStage extends StatefulWidget {
   const NaivesTabStage({super.key, required this.child});
 
@@ -54,7 +116,7 @@ class _NaivesTabStageState extends State<NaivesTabStage>
           return Opacity(
             opacity: t,
             child: Transform.translate(
-              offset: Offset(0, (1.0 - t) * 7.0),
+              offset: Offset(0, (1.0 - t) * 6.0),
               child: child,
             ),
           );
@@ -132,13 +194,15 @@ class _NaivesFloatHeroState extends State<NaivesFloatHero>
   }
 }
 
-/// Surface card with optional 3px left-edge semantic strip (Sage / Vermilion / Indigo / Ochre / Neutral).
+/// Crafted *Gofun* / *Urushi* paper card with subtle shadow (Washi),
+/// top inner highlight bevel (Sumi), optional `3px` semantic strip,
+/// and `80ms` tactile press scale when [onTap] is provided.
 class NaivesSemanticCard extends StatelessWidget {
   const NaivesSemanticCard({
     super.key,
     required this.child,
     this.stripColor,
-    this.padding = const EdgeInsets.all(14),
+    this.padding = const EdgeInsets.all(15),
     this.onTap,
     this.borderRadius = 18,
   });
@@ -152,51 +216,122 @@ class NaivesSemanticCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
-    final content = ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
-      child: Stack(
-        children: [
-          Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: c.surface,
-              borderRadius: BorderRadius.circular(borderRadius),
-              border: Border.all(color: c.border),
+    final radius = BorderRadius.circular(borderRadius);
+    final content = Container(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: c.subtleShadow,
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Stack(
+          children: [
+            Container(
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: radius,
+                border: Border.all(color: c.border),
+              ),
+              padding: stripColor != null
+                  ? padding.add(const EdgeInsets.only(left: 4))
+                  : padding,
+              child: Material(
+                type: MaterialType.transparency,
+                child: child,
+              ),
             ),
-            padding: stripColor != null
-                ? padding.add(const EdgeInsets.only(left: 4))
-                : padding,
-            child: Material(
-              type: MaterialType.transparency,
-              child: child,
-            ),
-          ),
-          if (stripColor != null)
-            Positioned(
-              left: 0,
-              top: 10,
-              bottom: 10,
-              child: Container(
-                width: 3,
-                decoration: BoxDecoration(
-                  color: stripColor,
-                  borderRadius: const BorderRadius.horizontal(
-                    right: Radius.circular(3),
+            if (c.isDark)
+              Positioned(
+                left: borderRadius * 0.7,
+                right: borderRadius * 0.7,
+                top: 0.75,
+                child: IgnorePointer(
+                  child: Container(height: 1, color: c.innerHighlight),
+                ),
+              ),
+            if (stripColor != null)
+              Positioned(
+                left: 0,
+                top: 12,
+                bottom: 12,
+                child: Container(
+                  width: 3,
+                  decoration: BoxDecoration(
+                    color: stripColor,
+                    borderRadius: const BorderRadius.horizontal(
+                      right: Radius.circular(3),
+                    ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
 
     if (onTap == null) return content;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(borderRadius),
-        child: content,
+    return KakeiboPressScale(
+      onTap: onTap,
+      borderRadius: radius,
+      child: content,
+    );
+  }
+}
+
+/// Clean single paper sheet holding hairline-separated rows (eliminates card fatigue on Ledger & Holdings).
+class KakeiboPaperSheet extends StatelessWidget {
+  const KakeiboPaperSheet({
+    super.key,
+    required this.children,
+    this.borderRadius = 18,
+  });
+
+  final List<Widget> children;
+  final double borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final radius = BorderRadius.circular(borderRadius);
+    return Container(
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: radius,
+        border: Border.all(color: c.border),
+        boxShadow: c.subtleShadow,
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Stack(
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < children.length; i++) ...[
+                  children[i],
+                  if (i < children.length - 1)
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: c.border,
+                      indent: 14,
+                      endIndent: 14,
+                    ),
+                ],
+              ],
+            ),
+            if (c.isDark)
+              Positioned(
+                left: borderRadius * 0.7,
+                right: borderRadius * 0.7,
+                top: 0.75,
+                child: IgnorePointer(
+                  child: Container(height: 1, color: c.innerHighlight),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -231,8 +366,8 @@ class NaivesKpiBox extends StatelessWidget {
         children: [
           Positioned(
             left: 0,
-            top: 8,
-            bottom: 8,
+            top: 9,
+            bottom: 9,
             child: Container(
               width: 3,
               decoration: BoxDecoration(
@@ -251,7 +386,8 @@ class NaivesKpiBox extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  style: NaivesTypography.uiText(
+                    context,
                     fontSize: 10,
                     fontWeight: FontWeight.w600,
                     color: c.ink2,
@@ -264,10 +400,10 @@ class NaivesKpiBox extends StatelessWidget {
                   child: Text(
                     value,
                     maxLines: 1,
-                    style: NaivesTheme.tabular(
+                    style: NaivesTypography.money(
                       context,
                       fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w700,
                       color: valueColor ?? c.ink,
                     ),
                   ),
@@ -281,60 +417,93 @@ class NaivesKpiBox extends StatelessWidget {
   }
 }
 
-/// Smooth segmented switcher matching the prototype's 3-col and 4-col controls.
+/// Fixed equal-width sliding segmented control (GPU-composited sliding indicator pill).
 class NaivesSegmentBar extends StatelessWidget {
   const NaivesSegmentBar({
     super.key,
     required this.labels,
     required this.selectedIndex,
     required this.onChanged,
+    this.accentColor,
+    this.height = 38,
   });
 
   final List<String> labels;
   final int selectedIndex;
   final ValueChanged<int> onChanged;
+  final Color? accentColor;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final count = labels.length;
+    final clamped = selectedIndex.clamp(0, math.max(0, count - 1));
+    final alignX = count <= 1 ? 0.0 : -1.0 + (2.0 * clamped / (count - 1));
+
     return Container(
+      height: height + 6,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: c.surface,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: c.border),
+        boxShadow: c.subtleShadow,
       ),
-      child: Row(
-        children: List.generate(labels.length, (i) {
-          final active = i == selectedIndex;
-          return Expanded(
-            child: GestureDetector(
-              onTap: () => onChanged(i),
-              child: AnimatedContainer(
-                duration: NaivesMotion.fast,
-                curve: NaivesMotion.curve,
-                height: 36,
-                alignment: Alignment.center,
-                padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Stack(
+        children: [
+          AnimatedAlign(
+            alignment: Alignment(alignX, 0),
+            duration: reduceMotion ? Duration.zero : NaivesMotion.fast,
+            curve: NaivesMotion.curve,
+            child: FractionallySizedBox(
+              widthFactor: count == 0 ? 1.0 : 1.0 / count,
+              heightFactor: 1.0,
+              child: Container(
                 decoration: BoxDecoration(
-                  color: active ? c.elevated : Colors.transparent,
-                  borderRadius: BorderRadius.circular(11),
-                  border: active ? Border.all(color: c.borderStrong) : null,
-                ),
-                child: Text(
-                  labels[i],
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: active ? c.ink : c.ink2,
+                  color: c.elevated,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: (accentColor ?? c.borderStrong)
+                        .withValues(alpha: accentColor != null ? 0.45 : 1.0),
                   ),
                 ),
               ),
             ),
-          );
-        }),
+          ),
+          Row(
+            children: List.generate(count, (i) {
+              final active = i == clamped;
+              return Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (active) return;
+                    HapticFeedback.selectionClick();
+                    onChanged(i);
+                  },
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(
+                        labels[i],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 11.5,
+                          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                          color: active ? (accentColor ?? c.ink) : c.ink2,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ],
       ),
     );
   }
@@ -367,7 +536,8 @@ class NaivesPill extends StatelessWidget {
         text,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(
+        style: NaivesTypography.uiText(
+          context,
           fontSize: 9.5,
           fontWeight: FontWeight.w700,
           color: color ?? c.ink2,

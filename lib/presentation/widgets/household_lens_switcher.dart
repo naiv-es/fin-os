@@ -47,10 +47,10 @@ class HouseholdLensSwitcher extends StatelessWidget {
           final keyName = opt.$4;
           final active = activeLens == lens;
           final accentColor = lens == HouseholdLens.household
-              ? c.sage
+              ? c.indigo
               : lens == HouseholdLens.partner
-                  ? c.indigo
-                  : c.ink;
+                  ? c.sakura
+                  : c.sage;
 
           return Expanded(
             child: GestureDetector(

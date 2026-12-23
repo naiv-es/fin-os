@@ -381,7 +381,7 @@ class _ReconcileSheetBodyState extends State<_ReconcileSheetBody> {
                         },
                         style: ElevatedButton.styleFrom(
                           backgroundColor: c.sage,
-                          foregroundColor: const Color(0xFF101412),
+                          foregroundColor: c.onPrimary,
                           elevation: 0,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12),

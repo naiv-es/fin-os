@@ -4,8 +4,13 @@ import 'package:material_ui/material_ui.dart';
 import '../../domain/idr_formatters.dart';
 import '../../domain/models.dart';
 import '../mascot/naives_mascot.dart';
+import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
+import '../theme/kakeibo_canvas.dart';
 import '../theme/naives_theme.dart';
+import '../theme/naives_typography.dart';
+import '../widgets/kakeibo_pickers.dart';
+import '../widgets/naives_wordmark.dart';
 import 'cash_tab.dart';
 import 'crud_sheets.dart';
 import 'overview_tab.dart';
@@ -15,11 +20,10 @@ import 'reconcile_sheet.dart';
 import 'splash_screen.dart';
 import 'tools_tab.dart';
 
-/// Main Naives Accountant v3.0 Shell:
-/// - Animated 3D Splash overlay
-/// - Biometric Lock Gate
-/// - Header with brand lockup, Live editable USD/IDR chip, Privacy Eye `👁`, and Sumi/Washi toggle
-/// - 5-slot ergonomic bottom bar with Docked Center `+` Capture Button (zero floating FAB overlaps!)
+/// Main Naives Accountant v5.0 "Tokyo Kakeibo" Shell:
+/// - `KakeiboCanvas` with Washi dot-grid + kozo grain / Sumi lens-tinted ambient wash
+/// - Fixed `56dp` header: persona avatar + `LensDropdownPill` | `USD` FX pill + `44x44` Eye + Theme
+/// - 5-slot ergonomic bottom dock with sliding top indicator & `48dp` center `+` button
 class NaivesShell extends StatefulWidget {
   const NaivesShell({super.key, required this.store});
 
@@ -102,6 +106,13 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
     });
   }
 
+  Color _lensAccent(NaivesColors c, NaivesStore st) {
+    if (st.activeLens == HouseholdLens.household) return c.indigo;
+    return st.activeMascotPersona == MascotPersona.marshella
+        ? c.sakura
+        : c.sage;
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -109,6 +120,7 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
       builder: (context, _) {
         final st = widget.store;
         final c = NaivesColors.of(context);
+        final lensAccent = _lensAccent(c, st);
 
         if (!st.ready) {
           return Scaffold(
@@ -129,7 +141,8 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
         if (st.locked) {
           return Scaffold(
             backgroundColor: c.canvas,
-            body: WashiPaperGrain(
+            body: KakeiboCanvas(
+              ambientTint: lensAccent,
               child: Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
@@ -139,37 +152,44 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                       NaivesMascot(
                         mood: MascotMood.vaultZen,
                         persona: st.activeMascotPersona,
-                        size: 92,
+                        size: 96,
                         preferLineSticker: st.settings.preferLineSticker,
                       ),
                       const SizedBox(height: 14),
-                      Text(
-                        'naives accountant',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: c.ink,
-                        ),
+                      const NaivesWordmark(
+                        fontSize: 22,
+                        showSeal: true,
+                        sealGlyph: '印',
+                        centered: true,
                       ),
                       const SizedBox(height: 6),
                       Text(
                         'Biometric lock enabled',
-                        style: TextStyle(fontSize: 12.5, color: c.ink2),
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 12.5,
+                          color: c.ink2,
+                        ),
                       ),
-                      const SizedBox(height: 18),
+                      const SizedBox(height: 20),
                       SizedBox(
-                        width: 220,
-                        height: 48,
+                        width: 224,
+                        height: 50,
                         child: ElevatedButton.icon(
                           onPressed: () => st.unlockBiometric(),
                           icon: const Icon(Icons.fingerprint_rounded),
-                          label: const Text(
+                          label: Text(
                             'Unlock Books',
-                            style: TextStyle(fontWeight: FontWeight.w800),
+                            style: NaivesTypography.uiText(
+                              context,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: c.onPrimary,
+                            ),
                           ),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: c.sage,
-                            foregroundColor: const Color(0xFF101412),
+                            foregroundColor: c.onPrimary,
                           ),
                         ),
                       ),
@@ -212,105 +232,83 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
 
         return Scaffold(
           backgroundColor: c.canvas,
-          body: WashiPaperGrain(
+          body: KakeiboCanvas(
+            ambientTint: lensAccent,
             child: Column(
               children: [
-                // Header
+                // Fixed 56dp Minimalist Header
                 Container(
                   color: c.barBg,
                   child: SafeArea(
                     bottom: false,
                     child: Container(
-                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                      height: 56,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
                       decoration: BoxDecoration(
                         border: Border(bottom: BorderSide(color: c.border)),
                       ),
                       child: Row(
                         children: [
-                          Expanded(
-                            child: GestureDetector(
-                              onTap: st.openSplash,
-                              child: Row(
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: Container(
-                                      width: 34,
-                                      height: 34,
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF14161A),
-                                        border:
-                                            Border.all(color: c.borderStrong),
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: NaivesMascot(
-                                        mood: MascotMood.appIcon,
-                                        persona: st.activeMascotPersona,
-                                        size: 34,
-                                        preferLineSticker: false,
-                                      ),
-                                    ),
+                          GestureDetector(
+                            onTap: st.openSplash,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: c.elevated,
+                                  border: Border.all(
+                                    color: lensAccent.withValues(alpha: 0.55),
                                   ),
-                                  const SizedBox(width: 9),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'naives accountant',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 14.5,
-                                            fontWeight: FontWeight.w800,
-                                            letterSpacing: -0.3,
-                                            color: c.ink,
-                                          ),
-                                        ),
-                                        Text(
-                                          'We trace every rupiah',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            color: c.ink2,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: NaivesMascot(
+                                  mood: MascotMood.appIcon,
+                                  persona: st.activeMascotPersona,
+                                  size: 34,
+                                  preferLineSticker: false,
+                                ),
                               ),
                             ),
                           ),
                           const SizedBox(width: 6),
-                          _HeaderChip(
-                            label:
-                                'USD ${IdrFormatters.formatInt(st.settings.usdIdr)}',
-                            trailingIcon: Icons.edit_outlined,
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: LensDropdownPill(
+                                activeLens: st.activeLens,
+                                selfName: st.identity.selfName,
+                                partnerName: st.identity.partnerName,
+                                onChanged: st.setLens,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          _FxHeaderPill(
+                            usdIdr: st.settings.usdIdr,
                             onTap: () => showFxRateSheet(
                               context,
                               store: st,
                               onToast: _showToast,
                             ),
                           ),
-                          const SizedBox(width: 5),
-                          _HeaderChip(
+                          const SizedBox(width: 2),
+                          _HeaderIconBtn(
                             icon: st.settings.privacyMode
                                 ? Icons.visibility_off_outlined
                                 : Icons.visibility_outlined,
                             tooltip: 'Toggle Privacy Mask',
+                            active: st.settings.privacyMode,
                             onTap: () {
                               HapticFeedback.selectionClick();
                               st.togglePrivacy();
                             },
                           ),
-                          const SizedBox(width: 5),
-                          _HeaderChip(
+                          _HeaderIconBtn(
                             icon: st.settings.isSumiDark
                                 ? Icons.light_mode_outlined
-                                : Icons.dark_mode_outlined,
+                                : Icons.contrast_rounded,
                             tooltip: 'Toggle Sumi Dark / Washi Light',
                             onTap: () {
                               HapticFeedback.selectionClick();
@@ -329,7 +327,7 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
             ),
           ),
 
-          // Ergonomic 5-Slot Bottom Bar with Docked Center (+) — ZERO Floating FAB Overlaps!
+          // Ergonomic 5-Slot Bottom Navigation Dock
           bottomNavigationBar: Container(
             decoration: BoxDecoration(
               color: c.barBg,
@@ -338,21 +336,23 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
             child: SafeArea(
               top: false,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                 child: SizedBox(
                   height: 52,
                   child: Row(
                     children: [
                       _NavSlot(
-                        icon: Icons.pie_chart_outline_rounded,
+                        icon: Icons.donut_large_outlined,
                         label: 'Overview',
                         active: st.tabIndex == 0,
+                        accent: lensAccent,
                         onTap: () => st.setTab(0),
                       ),
                       _NavSlot(
-                        icon: Icons.credit_card_rounded,
+                        icon: Icons.account_balance_wallet_outlined,
                         label: 'Cash',
                         active: st.tabIndex == 1,
+                        accent: lensAccent,
                         onTap: () => st.setTab(1),
                       ),
                       Expanded(
@@ -361,24 +361,27 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                           child: Semantics(
                             button: true,
                             label: 'Quick Record',
-                            child: Material(
-                              color: c.sage,
-                              borderRadius: BorderRadius.circular(16),
-                              elevation: 0,
-                              child: InkWell(
-                                onTap: () {
-                                  HapticFeedback.lightImpact();
-                                  _openQuickRecord();
-                                },
-                                borderRadius: BorderRadius.circular(16),
-                                child: const SizedBox(
-                                  width: 48,
-                                  height: 48,
-                                  child: Icon(
-                                    Icons.add_rounded,
-                                    size: 28,
-                                    color: Color(0xFF101412),
-                                  ),
+                            child: KakeiboPressScale(
+                              scale: 0.94,
+                              onTap: () => _openQuickRecord(),
+                              child: Container(
+                                width: 48,
+                                height: 48,
+                                decoration: BoxDecoration(
+                                  color: c.sage,
+                                  borderRadius: BorderRadius.circular(15),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: c.sage.withValues(alpha: 0.25),
+                                      blurRadius: 10,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ],
+                                ),
+                                child: Icon(
+                                  Icons.add_rounded,
+                                  size: 26,
+                                  color: c.onPrimary,
                                 ),
                               ),
                             ),
@@ -386,15 +389,17 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                         ),
                       ),
                       _NavSlot(
-                        icon: Icons.trending_up_rounded,
+                        icon: Icons.show_chart_rounded,
                         label: 'Portfolio',
                         active: st.tabIndex == 2,
+                        accent: lensAccent,
                         onTap: () => st.setTab(2),
                       ),
                       _NavSlot(
-                        icon: Icons.shield_outlined,
+                        icon: Icons.tune_rounded,
                         label: 'Tools',
                         active: st.tabIndex == 3,
+                        accent: lensAccent,
                         onTap: () => st.setTab(3),
                       ),
                     ],
@@ -409,61 +414,83 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
   }
 }
 
-class _HeaderChip extends StatelessWidget {
-  const _HeaderChip({
-    this.label,
-    this.icon,
-    this.trailingIcon,
+class _FxHeaderPill extends StatelessWidget {
+  const _FxHeaderPill({
+    required this.usdIdr,
     required this.onTap,
-    this.tooltip,
   });
 
-  final String? label;
-  final IconData? icon;
-  final IconData? trailingIcon;
+  final int usdIdr;
   final VoidCallback onTap;
-  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
-    final child = Material(
-      color: c.surface,
-      borderRadius: BorderRadius.circular(999),
+    return KakeiboPressScale(
+      onTap: onTap,
+      child: Container(
+        height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 9),
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: c.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'USD ${IdrFormatters.formatInt(usdIdr)}',
+              style: NaivesTypography.money(
+                context,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: c.ink,
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: c.ink2),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HeaderIconBtn extends StatelessWidget {
+  const _HeaderIconBtn({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.active = false,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Tooltip(
+      message: tooltip,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: Container(
-          height: 31,
-          padding: EdgeInsets.symmetric(horizontal: label != null ? 9 : 8),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: c.border),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (icon != null) Icon(icon, size: 15, color: c.ink),
-              if (label != null)
-                Text(
-                  label!,
-                  style: NaivesTheme.tabular(
-                    context,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              if (trailingIcon != null) ...[
-                const SizedBox(width: 4),
-                Icon(trailingIcon, size: 12, color: c.ink2),
-              ],
-            ],
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Icon(
+              icon,
+              size: 19,
+              color: active ? c.sage : c.ink,
+            ),
           ),
         ),
       ),
     );
-    return tooltip != null ? Tooltip(message: tooltip!, child: child) : child;
   }
 }
 
@@ -472,18 +499,20 @@ class _NavSlot extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.active,
+    required this.accent,
     required this.onTap,
   });
 
   final IconData icon;
   final String label;
   final bool active;
+  final Color accent;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
-    final color = active ? c.sage : c.ink3;
+    final color = active ? accent : c.ink3;
     return Expanded(
       child: InkWell(
         onTap: () {
@@ -492,29 +521,31 @@ class _NavSlot extends StatelessWidget {
         },
         borderRadius: BorderRadius.circular(12),
         child: SizedBox(
-          height: 48,
+          height: 50,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                width: active ? 18 : 0,
+                duration: NaivesMotion.fast,
+                curve: NaivesMotion.curve,
+                width: active ? 20 : 0,
                 height: 2.5,
                 margin: const EdgeInsets.only(bottom: 3),
                 decoration: BoxDecoration(
-                  color: c.sage,
+                  color: accent,
                   borderRadius: BorderRadius.circular(99),
                 ),
               ),
-              Icon(icon, size: 20, color: color),
+              Icon(icon, size: 21, color: color),
               const SizedBox(height: 2),
               Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
+                style: NaivesTypography.uiText(
+                  context,
                   fontSize: 10,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                   color: color,
                 ),
               ),

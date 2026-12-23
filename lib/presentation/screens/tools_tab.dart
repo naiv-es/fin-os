@@ -10,7 +10,10 @@ import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
+import '../theme/naives_typography.dart';
 import '../widgets/household_sync_card.dart';
+import '../widgets/kakeibo_pickers.dart';
+import '../widgets/naives_wordmark.dart';
 import 'crud_sheets.dart';
 import 'quick_record_sheet.dart';
 
@@ -51,7 +54,6 @@ class _ToolsTabState extends State<ToolsTab> {
 
   @override
   Widget build(BuildContext context) {
-    final c = NaivesColors.of(context);
     final st = widget.store;
     final sub = st.toolsSubIndex;
 
@@ -62,24 +64,22 @@ class _ToolsTabState extends State<ToolsTab> {
         children: [
           Text(
             'Tools, Close & Identity',
-            style: TextStyle(
-              fontSize: 16.5,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.3,
-              color: c.ink,
+            style: NaivesTypography.display(
+              context,
+              fontSize: 19,
+              fontWeight: FontWeight.w700,
             ),
           ),
           const SizedBox(height: 10),
           NaivesSegmentBar(
-            labels: const ['Close', 'Import', 'Vault', 'Mascot'],
-            selectedIndex: sub,
+            labels: const ['Close', 'Import', 'Vault'],
+            selectedIndex: sub.clamp(0, 2),
             onChanged: st.setToolsSub,
           ),
           const SizedBox(height: 12),
           if (sub == 0) _buildCloseSub(context),
           if (sub == 1) _buildImportSub(context),
-          if (sub == 2) _buildVaultSub(context),
-          if (sub == 3) _buildMascotSub(context),
+          if (sub >= 2) _buildVaultSub(context),
         ],
       ),
     );
@@ -104,23 +104,11 @@ class _ToolsTabState extends State<ToolsTab> {
             children: [
               Row(
                 children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: c.sageBg,
-                      borderRadius: BorderRadius.circular(13),
-                      border: Border.all(color: c.sage),
-                    ),
-                    child: Text(
-                      comp.grade,
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w900,
-                        color: c.sage,
-                      ),
-                    ),
+                  HankoSeal(
+                    glyph: isLocked ? '済' : comp.grade,
+                    size: 46,
+                    color: isLocked ? c.vermilion : c.sage,
+                    borderWidth: 1.5,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -542,7 +530,7 @@ class _ToolsTabState extends State<ToolsTab> {
                                     },
                                     style: ElevatedButton.styleFrom(
                                       backgroundColor: c.sage,
-                                      foregroundColor: const Color(0xFF101412),
+                                      foregroundColor: c.onPrimary,
                                       elevation: 0,
                                       shape: RoundedRectangleBorder(
                                         borderRadius: BorderRadius.circular(10),
@@ -638,7 +626,7 @@ class _ToolsTabState extends State<ToolsTab> {
                       ),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: c.sage,
-                        foregroundColor: const Color(0xFF101412),
+                        foregroundColor: c.onPrimary,
                         elevation: 0,
                       ),
                       icon: const Icon(
@@ -699,23 +687,13 @@ class _ToolsTabState extends State<ToolsTab> {
                 style: TextStyle(fontSize: 11, color: c.ink2),
               ),
               const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                isExpanded: true,
-                initialValue: _csvAccId,
-                decoration: const InputDecoration(labelText: 'Target Account'),
-                items: activeAccs
-                    .map((a) => DropdownMenuItem(
-                          value: a.id,
-                          child: Text(
-                            a.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setState(() => _csvAccId = v);
-                },
+              AccountDropdownField(
+                accounts: activeAccs,
+                selectedId: _csvAccId,
+                positions: st.computed.positions,
+                masked: st.settings.privacyMode,
+                label: 'Target Account',
+                onSelected: (v) => setState(() => _csvAccId = v),
               ),
               const SizedBox(height: 8),
               TextField(
@@ -742,7 +720,7 @@ class _ToolsTabState extends State<ToolsTab> {
                   },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: c.sage,
-                    foregroundColor: const Color(0xFF101412),
+                    foregroundColor: c.onPrimary,
                     elevation: 0,
                   ),
                   child: const Text(
@@ -971,38 +949,58 @@ class _ToolsTabState extends State<ToolsTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                'Vault, Security & Preferences',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w800,
-                  color: c.ink,
-                ),
+              Row(
+                children: [
+                  const HankoSeal(glyph: '印', size: 22),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Vault, Security & Appearance',
+                      style: NaivesTypography.display(
+                        context,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: () => _showBackupDialog(context),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: c.sage,
-                        foregroundColor: const Color(0xFF101412),
-                        elevation: 0,
-                      ),
-                      icon: const Icon(Icons.lock_outline_rounded, size: 16),
-                      label: const Text(
-                        'Backup',
-                        style: TextStyle(fontWeight: FontWeight.w800),
+                    child: SizedBox(
+                      height: 48,
+                      child: ElevatedButton.icon(
+                        onPressed: () => _showBackupDialog(context),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: c.sage,
+                          foregroundColor: c.onPrimary,
+                          elevation: 0,
+                        ),
+                        icon: const Icon(Icons.lock_outline_rounded, size: 16),
+                        label: const Text(
+                          'Backup',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => _showRestoreDialog(context),
-                      icon: const Icon(Icons.restore_rounded, size: 16),
-                      label: const Text('Restore'),
+                    child: SizedBox(
+                      height: 48,
+                      child: OutlinedButton.icon(
+                        onPressed: () => _showRestoreDialog(context),
+                        icon: const Icon(Icons.restore_rounded, size: 16),
+                        label: const Text(
+                          'Restore',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -1065,6 +1063,8 @@ class _ToolsTabState extends State<ToolsTab> {
             ],
           ),
         ),
+        const SizedBox(height: 12),
+        _buildMascotSub(context),
         const SizedBox(height: 12),
 
         Row(

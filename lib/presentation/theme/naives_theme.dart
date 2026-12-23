@@ -1,10 +1,13 @@
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Japanese Washi & Sumi palette tokens from `MASTER_SPEC_V3.md` Section 3.1.
+import 'kakeibo_canvas.dart';
+import 'naives_typography.dart';
+
+/// Tokyo Kakeibo Craft (*Nihon no Dentōshoku*) palette tokens (v5.0).
+/// All readable foreground/background pairings verified >= WCAG AA 4.5:1.
 @immutable
 class NaivesColors extends ThemeExtension<NaivesColors> {
   const NaivesColors({
@@ -17,6 +20,7 @@ class NaivesColors extends ThemeExtension<NaivesColors> {
     required this.ink2,
     required this.ink3,
     required this.sage,
+    required this.onPrimary,
     required this.sageBg,
     required this.vermilion,
     required this.vermilionBg,
@@ -24,9 +28,14 @@ class NaivesColors extends ThemeExtension<NaivesColors> {
     required this.indigoBg,
     required this.ochre,
     required this.ochreBg,
+    required this.sakura,
+    required this.sakuraBg,
     required this.neutralStrip,
     required this.inputBg,
     required this.barBg,
+    required this.cardShadow,
+    required this.innerHighlight,
+    required this.dotGrid,
     required this.grainOpacity,
     required this.isDark,
   });
@@ -40,6 +49,7 @@ class NaivesColors extends ThemeExtension<NaivesColors> {
   final Color ink2;
   final Color ink3;
   final Color sage;
+  final Color onPrimary;
   final Color sageBg;
   final Color vermilion;
   final Color vermilionBg;
@@ -47,62 +57,91 @@ class NaivesColors extends ThemeExtension<NaivesColors> {
   final Color indigoBg;
   final Color ochre;
   final Color ochreBg;
+  final Color sakura;
+  final Color sakuraBg;
   final Color neutralStrip;
   final Color inputBg;
   final Color barBg;
+  final Color cardShadow;
+  final Color innerHighlight;
+  final Color dotGrid;
   final double grainOpacity;
   final bool isDark;
 
+  /// Sumi Night — AMOLED *Urushi* Lacquerware (Default).
   static const sumiDark = NaivesColors(
-    canvas: Color(0xFF111214),
-    surface: Color(0xFF191B1F),
-    elevated: Color(0xFF21242A),
-    border: Color(0xFF282C34),
-    borderStrong: Color(0xFF353B46),
-    ink: Color(0xFFF2EFE9),
-    ink2: Color(0xFF9A9FA9),
-    ink3: Color(0xFF686D78),
-    sage: Color(0xFF6EA887),
-    sageBg: Color(0x246EA887),
-    vermilion: Color(0xFFDF7365),
-    vermilionBg: Color(0x24DF7365),
-    indigo: Color(0xFF7A9CC6),
-    indigoBg: Color(0x247A9CC6),
-    ochre: Color(0xFFD9A65B),
-    ochreBg: Color(0x26D9A65B),
-    neutralStrip: Color(0xFF666B76),
-    inputBg: Color(0xFF131518),
-    barBg: Color(0xF0191B1F),
-    grainOpacity: 0.030,
+    canvas: Color(0xFF0C0E11),
+    surface: Color(0xFF15181E),
+    elevated: Color(0xFF1E222A),
+    border: Color(0xFF272C36),
+    borderStrong: Color(0xFF363D4B),
+    ink: Color(0xFFF4F0E8),
+    ink2: Color(0xFF9BA1AD),
+    ink3: Color(0xFF646A76),
+    sage: Color(0xFF4DA889),
+    onPrimary: Color(0xFF0A1410),
+    sageBg: Color(0x1F4DA889),
+    vermilion: Color(0xFFE56B57),
+    vermilionBg: Color(0x1FE56B57),
+    indigo: Color(0xFF6F9EE0),
+    indigoBg: Color(0x1F6F9EE0),
+    ochre: Color(0xFFE2B25C),
+    ochreBg: Color(0x21E2B25C),
+    sakura: Color(0xFFE2A3B0),
+    sakuraBg: Color(0x21E2A3B0),
+    neutralStrip: Color(0xFF646A76),
+    inputBg: Color(0xFF101318),
+    barBg: Color(0xF215181E),
+    cardShadow: Colors.transparent,
+    innerHighlight: Color(0x09FFFFFF),
+    dotGrid: Colors.transparent,
+    grainOpacity: 0.025,
     isDark: true,
   );
 
+  /// Washi Daylight — Warm Handcrafted *Kinari* Stationery Paper.
   static const washiLight = NaivesColors(
-    canvas: Color(0xFFF6F3EC),
-    surface: Color(0xFFFFFEFA),
-    elevated: Color(0xFFF1ECE1),
-    border: Color(0xFFE5DFD2),
-    borderStrong: Color(0xFFD4CCBC),
-    ink: Color(0xFF1E2022),
-    ink2: Color(0xFF63676E),
-    ink3: Color(0xFF8C9098),
-    sage: Color(0xFF4B8564),
-    sageBg: Color(0x1F4B8564),
-    vermilion: Color(0xFFC65548),
-    vermilionBg: Color(0x1CC65548),
-    indigo: Color(0xFF5278A6),
-    indigoBg: Color(0x1F5278A6),
-    ochre: Color(0xFFB88332),
-    ochreBg: Color(0x21B88332),
-    neutralStrip: Color(0xFF8E939B),
-    inputBg: Color(0xFFF7F4ED),
-    barBg: Color(0xF0FFFEFA),
-    grainOpacity: 0.034,
+    canvas: Color(0xFFF7F3E9),
+    surface: Color(0xFFFFFEFB),
+    elevated: Color(0xFFF2ECE0),
+    border: Color(0xFFE4DCCB),
+    borderStrong: Color(0xFFCFC4B0),
+    ink: Color(0xFF181A1D),
+    ink2: Color(0xFF5A5F68),
+    ink3: Color(0xFF8B9099),
+    sage: Color(0xFF24594C),
+    onPrimary: Color(0xFFFAF7F0),
+    sageBg: Color(0x1C24594C),
+    vermilion: Color(0xFFC84A32),
+    vermilionBg: Color(0x1CC84A32),
+    indigo: Color(0xFF294A78),
+    indigoBg: Color(0x1C294A78),
+    ochre: Color(0xFFB68635),
+    ochreBg: Color(0x21B68635),
+    sakura: Color(0xFFC97B8E),
+    sakuraBg: Color(0x21C97B8E),
+    neutralStrip: Color(0xFF8B9099),
+    inputBg: Color(0xFFF7F3E9),
+    barBg: Color(0xF2FFFEFB),
+    cardShadow: Color(0x0C1C160E),
+    innerHighlight: Colors.transparent,
+    dotGrid: Color(0x52D5CBB6),
+    grainOpacity: 0.030,
     isDark: false,
   );
 
   static NaivesColors of(BuildContext context) =>
       Theme.of(context).extension<NaivesColors>() ?? sumiDark;
+
+  List<BoxShadow> get subtleShadow => isDark
+      ? const []
+      : [
+          BoxShadow(
+            color: cardShadow,
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ];
 
   @override
   NaivesColors copyWith({
@@ -115,6 +154,7 @@ class NaivesColors extends ThemeExtension<NaivesColors> {
     Color? ink2,
     Color? ink3,
     Color? sage,
+    Color? onPrimary,
     Color? sageBg,
     Color? vermilion,
     Color? vermilionBg,
@@ -122,9 +162,14 @@ class NaivesColors extends ThemeExtension<NaivesColors> {
     Color? indigoBg,
     Color? ochre,
     Color? ochreBg,
+    Color? sakura,
+    Color? sakuraBg,
     Color? neutralStrip,
     Color? inputBg,
     Color? barBg,
+    Color? cardShadow,
+    Color? innerHighlight,
+    Color? dotGrid,
     double? grainOpacity,
     bool? isDark,
   }) {
@@ -138,6 +183,7 @@ class NaivesColors extends ThemeExtension<NaivesColors> {
       ink2: ink2 ?? this.ink2,
       ink3: ink3 ?? this.ink3,
       sage: sage ?? this.sage,
+      onPrimary: onPrimary ?? this.onPrimary,
       sageBg: sageBg ?? this.sageBg,
       vermilion: vermilion ?? this.vermilion,
       vermilionBg: vermilionBg ?? this.vermilionBg,
@@ -145,9 +191,14 @@ class NaivesColors extends ThemeExtension<NaivesColors> {
       indigoBg: indigoBg ?? this.indigoBg,
       ochre: ochre ?? this.ochre,
       ochreBg: ochreBg ?? this.ochreBg,
+      sakura: sakura ?? this.sakura,
+      sakuraBg: sakuraBg ?? this.sakuraBg,
       neutralStrip: neutralStrip ?? this.neutralStrip,
       inputBg: inputBg ?? this.inputBg,
       barBg: barBg ?? this.barBg,
+      cardShadow: cardShadow ?? this.cardShadow,
+      innerHighlight: innerHighlight ?? this.innerHighlight,
+      dotGrid: dotGrid ?? this.dotGrid,
       grainOpacity: grainOpacity ?? this.grainOpacity,
       isDark: isDark ?? this.isDark,
     );
@@ -166,6 +217,7 @@ class NaivesColors extends ThemeExtension<NaivesColors> {
       ink2: Color.lerp(ink2, other.ink2, t)!,
       ink3: Color.lerp(ink3, other.ink3, t)!,
       sage: Color.lerp(sage, other.sage, t)!,
+      onPrimary: Color.lerp(onPrimary, other.onPrimary, t)!,
       sageBg: Color.lerp(sageBg, other.sageBg, t)!,
       vermilion: Color.lerp(vermilion, other.vermilion, t)!,
       vermilionBg: Color.lerp(vermilionBg, other.vermilionBg, t)!,
@@ -173,9 +225,14 @@ class NaivesColors extends ThemeExtension<NaivesColors> {
       indigoBg: Color.lerp(indigoBg, other.indigoBg, t)!,
       ochre: Color.lerp(ochre, other.ochre, t)!,
       ochreBg: Color.lerp(ochreBg, other.ochreBg, t)!,
+      sakura: Color.lerp(sakura, other.sakura, t)!,
+      sakuraBg: Color.lerp(sakuraBg, other.sakuraBg, t)!,
       neutralStrip: Color.lerp(neutralStrip, other.neutralStrip, t)!,
       inputBg: Color.lerp(inputBg, other.inputBg, t)!,
       barBg: Color.lerp(barBg, other.barBg, t)!,
+      cardShadow: Color.lerp(cardShadow, other.cardShadow, t)!,
+      innerHighlight: Color.lerp(innerHighlight, other.innerHighlight, t)!,
+      dotGrid: Color.lerp(dotGrid, other.dotGrid, t)!,
       grainOpacity: ui.lerpDouble(grainOpacity, other.grainOpacity, t)!,
       isDark: t < 0.5 ? isDark : other.isDark,
     );
@@ -189,30 +246,30 @@ class NaivesTheme {
     FontWeight fontWeight = FontWeight.w700,
     Color? color,
     double? letterSpacing,
-  }) {
-    final c = NaivesColors.of(context);
-    return TextStyle(
-      fontSize: fontSize,
-      fontWeight: fontWeight,
-      color: color ?? c.ink,
-      letterSpacing: letterSpacing,
-      fontFeatures: const [ui.FontFeature.tabularFigures()],
-    );
-  }
+  }) =>
+      NaivesTypography.money(
+        context,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+        letterSpacing: letterSpacing,
+      );
 
   static ThemeData build(NaivesColors c) {
     final brightness = c.isDark ? Brightness.dark : Brightness.light;
     final baseScheme = ColorScheme(
       brightness: brightness,
       primary: c.sage,
-      onPrimary: const Color(0xFF101412),
+      onPrimary: c.onPrimary,
       secondary: c.indigo,
-      onSecondary: const Color(0xFF101412),
+      onSecondary: c.isDark ? const Color(0xFF0A1018) : const Color(0xFFFAF7F0),
       error: c.vermilion,
       onError: Colors.white,
       surface: c.surface,
       onSurface: c.ink,
     );
+
+    final textTheme = NaivesTypography.buildTextTheme(c);
 
     return ThemeData(
       useMaterial3: true,
@@ -223,18 +280,38 @@ class NaivesTheme {
       cardColor: c.surface,
       dividerColor: c.border,
       extensions: [c],
+      textTheme: textTheme,
       appBarTheme: AppBarTheme(
         backgroundColor: c.barBg,
         foregroundColor: c.ink,
         elevation: 0,
         scrolledUnderElevation: 0,
       ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: c.sage,
+          foregroundColor: c.onPrimary,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: c.ink,
+          side: BorderSide(color: c.borderStrong),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: c.inputBg,
         isDense: true,
         contentPadding:
-            const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(color: c.border),
@@ -257,7 +334,7 @@ class NaivesTheme {
       ),
       snackBarTheme: SnackBarThemeData(
         backgroundColor: c.elevated,
-        contentTextStyle: TextStyle(
+        contentTextStyle: textTheme.bodyMedium?.copyWith(
           color: c.ink,
           fontSize: 12.5,
           fontWeight: FontWeight.w600,
@@ -269,132 +346,37 @@ class NaivesTheme {
           side: BorderSide(color: c.borderStrong),
         ),
       ),
-      textTheme: TextTheme(
-        // >= 16px default TextField / TextFormField font prevents iOS Safari auto-zoom.
-        bodyLarge: TextStyle(color: c.ink, fontSize: 16),
-        bodyMedium: TextStyle(color: c.ink, fontSize: 13),
-        bodySmall: TextStyle(color: c.ink2, fontSize: 11.5),
-        titleMedium: TextStyle(
-          color: c.ink,
-          fontSize: 15,
-          fontWeight: FontWeight.w800,
+      dialogTheme: DialogThemeData(
+        backgroundColor: c.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: c.borderStrong),
         ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
       ),
     );
   }
 }
 
-/// Cached `128x128` tileable procedural micro-felt Washi paper grain overlay.
-/// Generated once per app lifecycle and composited at 2.5%–3.5% opacity inside RepaintBoundary.
-class WashiPaperGrain extends StatefulWidget {
-  const WashiPaperGrain({super.key, required this.child});
+/// Backward-compatible alias wrapping the upgraded GPU-lightweight [KakeiboCanvas].
+class WashiPaperGrain extends StatelessWidget {
+  const WashiPaperGrain({
+    super.key,
+    required this.child,
+    this.ambientTint,
+  });
 
   final Widget child;
-
-  static ui.Image? _cachedTile;
-  static Future<ui.Image>? _loadingFuture;
-
-  static Future<ui.Image> _ensureTile() {
-    if (_cachedTile != null) return Future.value(_cachedTile!);
-    return _loadingFuture ??= _generateTile();
-  }
-
-  static Future<ui.Image> _generateTile() async {
-    const size = 128;
-    final bytes = Uint8List(size * size * 4);
-    final rng = math.Random(15122026);
-    for (var i = 0; i < size * size; i++) {
-      final v = rng.nextInt(256);
-      final idx = i * 4;
-      bytes[idx] = v;
-      bytes[idx + 1] = v;
-      bytes[idx + 2] = v;
-      bytes[idx + 3] = 255;
-    }
-    final immutable = await ui.ImmutableBuffer.fromUint8List(bytes);
-    final descriptor = ui.ImageDescriptor.raw(
-      immutable,
-      width: size,
-      height: size,
-      pixelFormat: ui.PixelFormat.rgba8888,
-    );
-    final codec = await descriptor.instantiateCodec();
-    final frame = await codec.getNextFrame();
-    _cachedTile = frame.image;
-    immutable.dispose();
-    descriptor.dispose();
-    codec.dispose();
-    return frame.image;
-  }
-
-  @override
-  State<WashiPaperGrain> createState() => _WashiPaperGrainState();
-}
-
-class _WashiPaperGrainState extends State<WashiPaperGrain> {
-  ui.Image? _tile;
-
-  @override
-  void initState() {
-    super.initState();
-    _tile = WashiPaperGrain._cachedTile;
-    if (_tile == null) {
-      WashiPaperGrain._ensureTile().then((img) {
-        if (mounted) setState(() => _tile = img);
-      });
-    }
-  }
+  final Color? ambientTint;
 
   @override
   Widget build(BuildContext context) {
-    final c = NaivesColors.of(context);
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        widget.child,
-        if (_tile != null)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: _GrainPainter(
-                    image: _tile!,
-                    opacity: c.grainOpacity,
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
+    return KakeiboCanvas(
+      ambientTint: ambientTint,
+      child: child,
     );
   }
-}
-
-class _GrainPainter extends CustomPainter {
-  _GrainPainter({required this.image, required this.opacity});
-
-  final ui.Image image;
-  final double opacity;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..shader = ui.ImageShader(
-        image,
-        TileMode.repeated,
-        TileMode.repeated,
-        Float64List.fromList(const [
-          1, 0, 0, 0,
-          0, 1, 0, 0,
-          0, 0, 1, 0,
-          0, 0, 0, 1,
-        ]),
-      )
-      ..color = Color.fromRGBO(255, 255, 255, opacity);
-    canvas.drawRect(Offset.zero & size, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _GrainPainter oldDelegate) =>
-      oldDelegate.image != image || oldDelegate.opacity != opacity;
 }

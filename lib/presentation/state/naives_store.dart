@@ -429,7 +429,7 @@ class NaivesStore extends ChangeNotifier {
   }
 
   void setToolsSub(int idx) {
-    _toolsSubIndex = idx.clamp(0, 3);
+    _toolsSubIndex = idx.clamp(0, 2);
     notifyListeners();
   }
 
@@ -444,6 +444,14 @@ class NaivesStore extends ChangeNotifier {
 
   void shiftMonth(int delta) {
     _selectedYm = WibClock.shiftYm(_selectedYm, delta);
+    _selectedDonutCat = null;
+    _recompute();
+    notifyListeners();
+  }
+
+  void setSelectedYm(String ym) {
+    if (ym == _selectedYm) return;
+    _selectedYm = ym;
     _selectedDonutCat = null;
     _recompute();
     notifyListeners();

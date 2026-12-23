@@ -1,10 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../mascot/naives_mascot.dart';
+import '../theme/kakeibo_canvas.dart';
 import '../theme/naives_theme.dart';
+import '../theme/naives_typography.dart';
+import '../widgets/naives_wordmark.dart';
 
-/// Animated Splash Screen featuring dual-persona `NaivesSplashHero`
-/// with gentle ±6dp GPU-composited sine float.
+/// Tokyo Kakeibo Splash Screen — floating dual-persona `NaivesSplashHero`,
+/// `Shippori Mincho` wordmark + *Hanko* chop seal, italic slogan, and `52dp` Evergreen CTA.
 class NaivesSplashScreen extends StatelessWidget {
   const NaivesSplashScreen({
     super.key,
@@ -18,9 +21,12 @@ class NaivesSplashScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
+    final ambient =
+        persona == MascotPersona.marshella ? c.sakura : c.sage;
     return Scaffold(
       backgroundColor: c.canvas,
-      body: WashiPaperGrain(
+      body: KakeiboCanvas(
+        ambientTint: ambient,
         child: SafeArea(
           child: Center(
             child: SingleChildScrollView(
@@ -29,86 +35,91 @@ class NaivesSplashScreen extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   SizedBox(
-                    width: 230,
-                    height: 230,
+                    width: 236,
+                    height: 236,
                     child: Stack(
                       alignment: Alignment.center,
                       children: [
                         Container(
-                          width: 184,
-                          height: 184,
+                          width: 192,
+                          height: 192,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             gradient: RadialGradient(
                               colors: [
-                                c.sage.withValues(alpha: 0.24),
-                                c.indigo.withValues(alpha: 0.08),
+                                ambient.withValues(alpha: 0.22),
+                                c.indigo.withValues(alpha: 0.06),
                                 Colors.transparent,
                               ],
-                              stops: const [0.0, 0.55, 1.0],
+                              stops: const [0.0, 0.56, 1.0],
                             ),
                           ),
                         ),
                         NaivesSplashHero(
                           persona: persona,
-                          size: 218,
+                          size: 224,
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'naives accountant',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.5,
-                      color: c.ink,
-                    ),
+                  const SizedBox(height: 10),
+                  const NaivesWordmark(
+                    fontSize: 27,
+                    showSeal: true,
+                    sealGlyph: '印',
+                    centered: true,
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 270),
+                    constraints: const BoxConstraints(maxWidth: 276),
                     child: Text(
                       '"We are all naive about money, so we trace it."',
                       textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12.5,
+                      style: NaivesTypography.display(
+                        context,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
                         fontStyle: FontStyle.italic,
                         color: c.ink2,
-                        height: 1.45,
+                        letterSpacing: 0,
+                        height: 1.5,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 28),
                   SizedBox(
-                    width: 240,
-                    height: 48,
+                    width: 244,
+                    height: 52,
                     child: ElevatedButton(
                       onPressed: onEnter,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: c.sage,
-                        foregroundColor: const Color(0xFF101412),
+                        foregroundColor: c.onPrimary,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14),
                         ),
                         elevation: 0,
                       ),
-                      child: const Text(
+                      child: Text(
                         'Open My Books',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: c.onPrimary,
                         ),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 16),
                   Text(
-                    'v3.0 Verified Local-First • Zero Double-Counting • WIB',
+                    'v5.0 Tokyo Kakeibo • Local-First • Zero Double-Counting • WIB',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 10.5, color: c.ink3),
+                    style: NaivesTypography.uiText(
+                      context,
+                      fontSize: 10.5,
+                      color: c.ink3,
+                    ),
                   ),
                 ],
               ),

@@ -7,9 +7,12 @@ import '../../domain/idr_formatters.dart';
 import '../../domain/models.dart';
 import '../../domain/uuid_v7.dart';
 import '../mascot/naives_mascot.dart';
+import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
+import '../theme/naives_typography.dart';
 import '../widgets/idr_input_formatter.dart';
+import '../widgets/kakeibo_pickers.dart';
 
 typedef ToastCallback = void Function(String message, {VoidCallback? onUndo});
 
@@ -453,12 +456,56 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     );
   }
 
+  int _modeSlotIndex() {
+    if (_mode == TxType.expense) return 0;
+    if (_mode == TxType.income) return 1;
+    if (_mode == TxType.ccPayment) return 3;
+    return 2; // transfer | spouseTransfer | investmentFunding
+  }
+
+  void _selectMode(TxType next) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _mode = next;
+      _catId = CsvDedupeEngine.autoCategorize(
+        merchant: _merchCtrl.text,
+        txType: _mode,
+        categories: widget.store.snapshot.categories,
+      );
+      if (_mode == TxType.ccPayment) {
+        _toAccId = widget.targetCcId ??
+            _firstOfType(widget.store.snapshot.accounts, AccountType.cc);
+        final cc =
+            _toAccId != null ? widget.store.accountById(_toAccId!) : null;
+        final fundId = cc?.defaultFundingAccountId;
+        if (fundId != null &&
+            widget.store.snapshot.accounts
+                .any((a) => a.id == fundId && !a.isArchived)) {
+          _fromAccId = fundId;
+        }
+      } else if (_mode == TxType.investmentFunding) {
+        _fromAccId = _firstOfIdOrType(
+          widget.store.snapshot.accounts,
+          'krom',
+          AccountType.bank,
+        );
+        _toAccId = _firstOfIdOrType(
+          widget.store.snapshot.accounts,
+          'rdn_bca',
+          AccountType.rdn,
+        );
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
     final val = IdrFormatters.evalCalculatorExpression(_expr);
     final fromList = _fromList();
     final toList = _toList();
+    final positions = widget.store.computed.positions;
+    final masked = widget.store.settings.privacyMode;
     if (_needsTo &&
         toList.isNotEmpty &&
         !toList.any((a) => a.id == _toAccId)) {
@@ -470,7 +517,16 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
             cat.id != 'transfer' &&
             cat.id != 'reconcile')
         .toList();
+    final split2List = widget.store.snapshot.accounts
+        .where((a) =>
+            !a.isArchived &&
+            a.id != _fromAccId &&
+            a.accountType != AccountType.fixedAsset &&
+            a.accountType != AccountType.clearing)
+        .toList();
 
+    final modeSlot = _modeSlotIndex();
+    final isMoveGroup = modeSlot == 2;
     final amtColor = _mode.isInflow
         ? c.sage
         : _mode == TxType.expense
@@ -481,7 +537,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       top: false,
       child: Container(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.92,
+          maxHeight: MediaQuery.of(context).size.height * 0.93,
         ),
         decoration: BoxDecoration(
           color: c.surface,
@@ -490,7 +546,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         ),
         padding: EdgeInsets.fromLTRB(
           16,
-          12,
+          10,
           16,
           16 + MediaQuery.of(context).viewInsets.bottom,
         ),
@@ -510,6 +566,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                   ),
                 ),
               ),
+              // Header row: Mascot + title + OCR + Close
               Row(
                 children: [
                   NaivesMascot(
@@ -527,17 +584,18 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                           widget.editing != null ? 'Edit Entry' : 'Quick Record',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w800,
-                            color: c.ink,
+                          style: NaivesTypography.display(
+                            context,
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                         Text(
                           widget.editing != null
                               ? () {
                                   final ed = widget.editing!;
-                                  final creator = widget.store.resolveAuthorName(
+                                  final creator =
+                                      widget.store.resolveAuthorName(
                                     createdByName: ed.createdByName,
                                     createdByUserId: ed.createdByUserId,
                                     ownerUserId: ed.ownerUserId,
@@ -554,44 +612,49 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                               : 'Logging as ${widget.store.effectiveActorName} • WIB ${widget.store.clock.todayIso()}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 10.5, color: c.ink2),
+                          style: NaivesTypography.uiText(
+                            context,
+                            fontSize: 10.5,
+                            color: c.ink2,
+                          ),
                         ),
                       ],
                     ),
                   ),
                   if (widget.editing == null)
-                    TextButton(
-                      onPressed: _ocrBusy ? null : _runOcr,
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(52, 34),
+                    KakeiboPressScale(
+                      onTap: _ocrBusy ? null : _runOcr,
+                      child: Container(
+                        height: 34,
                         padding: const EdgeInsets.symmetric(horizontal: 10),
-                        backgroundColor: c.elevated,
-                        shape: RoundedRectangleBorder(
+                        decoration: BoxDecoration(
+                          color: c.elevated,
                           borderRadius: BorderRadius.circular(999),
-                          side: BorderSide(color: c.border),
+                          border: Border.all(color: c.borderStrong),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.document_scanner_outlined,
+                              size: 14,
+                              color: c.sage,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              _ocrBusy ? '...' : 'OCR',
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: c.ink,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.document_scanner_outlined,
-                            size: 14,
-                            color: c.sage,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            _ocrBusy ? '...' : 'OCR',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: c.ink,
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   IconButton(
                     onPressed: () => Navigator.of(context).pop(),
                     icon: Icon(Icons.close_rounded, color: c.ink2, size: 20),
@@ -599,72 +662,68 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
 
-              // Mode chips
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: _modes.map((m) {
-                    final active = _mode == m.$1;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: _PickChip(
-                        label: m.$2,
-                        active: active,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() {
-                            _mode = m.$1;
-                            _catId = CsvDedupeEngine.autoCategorize(
-                              merchant: _merchCtrl.text,
-                              txType: _mode,
-                              categories: widget.store.snapshot.categories,
-                            );
-                            if (_mode == TxType.ccPayment) {
-                              _toAccId = widget.targetCcId ??
-                                  _firstOfType(
-                                    widget.store.snapshot.accounts,
-                                    AccountType.cc,
-                                  );
-                              final cc = _toAccId != null
-                                  ? widget.store.accountById(_toAccId!)
-                                  : null;
-                              final fundId = cc?.defaultFundingAccountId;
-                              if (fundId != null &&
-                                  widget.store.snapshot.accounts.any(
-                                      (a) => a.id == fundId && !a.isArchived)) {
-                                _fromAccId = fundId;
-                              }
-                            } else if (_mode == TxType.investmentFunding) {
-                              _fromAccId = _firstOfIdOrType(
-                                widget.store.snapshot.accounts,
-                                'krom',
-                                AccountType.bank,
-                              );
-                              _toAccId = _firstOfIdOrType(
-                                widget.store.snapshot.accounts,
-                                'rdn_bca',
-                                AccountType.rdn,
-                              );
-                            }
-                          });
-                        },
-                      ),
-                    );
-                  }).toList(),
-                ),
+              // Fixed equal-width 4-slot sliding mode bar (ZERO horizontal scroll!)
+              NaivesSegmentBar(
+                labels: const ['Spend', 'Income', 'Move', 'CC Pay'],
+                selectedIndex: modeSlot,
+                accentColor: amtColor,
+                height: 34,
+                onChanged: (idx) {
+                  if (idx == 0) _selectMode(TxType.expense);
+                  if (idx == 1) _selectMode(TxType.income);
+                  if (idx == 2) {
+                    if (!isMoveGroup) _selectMode(TxType.transfer);
+                  }
+                  if (idx == 3) _selectMode(TxType.ccPayment);
+                },
               ),
-              const SizedBox(height: 8),
 
-              // Calculator Display
+              if (isMoveGroup) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final sub in const [
+                      (TxType.transfer, 'Transfer'),
+                      (TxType.spouseTransfer, 'Spouse'),
+                      (TxType.investmentFunding, 'Invest RDN'),
+                    ])
+                      ChoiceChip(
+                        label: Text(
+                          sub.$2,
+                          style: NaivesTypography.uiText(
+                            context,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: _mode == sub.$1 ? c.indigo : c.ink2,
+                          ),
+                        ),
+                        selected: _mode == sub.$1,
+                        selectedColor: c.indigoBg,
+                        backgroundColor: c.elevated,
+                        side: BorderSide(
+                          color: _mode == sub.$1 ? c.indigo : c.border,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        onSelected: (_) => _selectMode(sub.$1),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 9),
+
+              // Paper-lined Hero Amount Display
               Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: BoxDecoration(
                   color: c.inputBg,
-                  borderRadius: BorderRadius.circular(15),
-                  border: Border.all(color: c.border),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: c.borderStrong),
                 ),
                 child: Column(
                   children: [
@@ -676,7 +735,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                               : 'Exact Integer IDR'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: NaivesTheme.tabular(
+                      style: NaivesTypography.money(
                         context,
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,
@@ -684,32 +743,119 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                       ),
                     ),
                     const SizedBox(height: 2),
+                    Divider(height: 6, thickness: 0.7, color: c.border),
+                    const SizedBox(height: 2),
                     FittedBox(
                       fit: BoxFit.scaleDown,
                       child: Text(
                         IdrFormatters.formatRp(val),
-                        style: NaivesTheme.tabular(
+                        style: NaivesTypography.money(
                           context,
                           fontSize: 28,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w700,
                           color: amtColor,
-                          letterSpacing: -0.5,
+                          letterSpacing: -0.7,
                         ),
                       ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 9),
 
-              // Merchant + Date row
+              // 2-Column Structured Dropdown Row (ZERO horizontal scroll!)
+              if (_needsTo) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: AccountDropdownField(
+                        accounts: fromList,
+                        selectedId: _fromAccId,
+                        positions: positions,
+                        masked: masked,
+                        label: 'From Account',
+                        compact: true,
+                        onSelected: (id) => setState(() => _fromAccId = id),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      child: Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 16,
+                        color: c.ink2,
+                      ),
+                    ),
+                    Expanded(
+                      child: AccountDropdownField(
+                        accounts: toList,
+                        selectedId: _toAccId,
+                        positions: positions,
+                        masked: masked,
+                        label: _mode == TxType.ccPayment
+                            ? 'Credit Card'
+                            : 'To Account',
+                        compact: true,
+                        onSelected: (id) {
+                          setState(() {
+                            _toAccId = id;
+                            final match = widget.store.accountById(id);
+                            if (_mode == TxType.ccPayment &&
+                                match?.defaultFundingAccountId != null &&
+                                widget.store.snapshot.accounts.any((x) =>
+                                    x.id == match!.defaultFundingAccountId &&
+                                    !x.isArchived)) {
+                              _fromAccId = match!.defaultFundingAccountId!;
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ] else ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: AccountDropdownField(
+                        accounts: fromList,
+                        selectedId: _fromAccId,
+                        positions: positions,
+                        masked: masked,
+                        label: 'Account',
+                        onSelected: (id) => setState(() => _fromAccId = id),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: CategoryDropdownField(
+                        categories: cats,
+                        selectedId: _catId,
+                        categorySpendIdr: widget.store.computed.categorySpendIdr,
+                        label: 'Category',
+                        onSelected: (id) {
+                          setState(() {
+                            _catId = id;
+                            if (id == 'family') {
+                              _scope = OwnerScope.familySupport;
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+
+              const SizedBox(height: 8),
+              // Merchant + Date row (Merchant stays FIRST TextField in sheet!)
               Row(
                 children: [
                   Expanded(
                     child: TextField(
                       controller: _merchCtrl,
                       decoration: const InputDecoration(
-                        hintText: 'Merchant (Fore Coffee, SPBU, Indomaret...)',
+                        hintText: 'Merchant (Fore Coffee, SPBU...)',
                       ),
                       onChanged: (txt) {
                         if (!_needsTo) {
@@ -731,73 +877,121 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                     ),
                   ),
                   const SizedBox(width: 7),
-                  InkWell(
+                  KakeiboPressScale(
                     onTap: _pickDate,
-                    borderRadius: BorderRadius.circular(12),
                     child: Container(
-                      height: 44,
+                      height: 46,
                       padding: const EdgeInsets.symmetric(horizontal: 10),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: c.inputBg,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: c.border),
+                        border: Border.all(color: c.borderStrong),
                       ),
-                      child: Text(
-                        _dateIso,
-                        style: NaivesTheme.tabular(
-                          context,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _dateIso,
+                            style: NaivesTypography.money(
+                              context,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 14,
+                            color: c.ink2,
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
 
-              // Primary Account + Split toggle
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              const SizedBox(height: 8),
+              // Compact utility chips row: Note + Fee/Split/Scope + Shared/Private
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text(
-                    _needsTo ? 'From Account' : 'Primary Account',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: c.ink2,
-                    ),
-                  ),
                   if (_mode == TxType.expense)
-                    GestureDetector(
-                      onTap: () => setState(() => _useSplit = !_useSplit),
-                      child: Text(
-                        _useSplit ? '− Remove Split' : '+ Split Tender',
-                        style: TextStyle(
-                          fontSize: 11,
+                    ActionChip(
+                      label: Text(
+                        _useSplit ? '− Remove Split' : '+ Split',
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 10.5,
                           fontWeight: FontWeight.w700,
-                          color: c.sage,
+                          color: _useSplit ? c.vermilion : c.sage,
                         ),
                       ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 5),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: fromList.map((a) {
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: _PickChip(
-                        label: a.name,
-                        active: _fromAccId == a.id,
-                        onTap: () => setState(() => _fromAccId = a.id),
+                      backgroundColor: _useSplit ? c.vermilionBg : c.sageBg,
+                      side: BorderSide(
+                        color: _useSplit ? c.vermilion : c.sage,
                       ),
-                    );
-                  }).toList(),
-                ),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      onPressed: () => setState(() => _useSplit = !_useSplit),
+                    ),
+                  if (!_needsTo)
+                    ActionChip(
+                      label: Text(
+                        'Scope: ${_scope.dbValue}',
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: c.ink,
+                        ),
+                      ),
+                      backgroundColor: c.elevated,
+                      side: BorderSide(color: c.border),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      onPressed: () {
+                        const order = OwnerScope.values;
+                        setState(() {
+                          _scope =
+                              order[(order.indexOf(_scope) + 1) % order.length];
+                        });
+                      },
+                    ),
+                  ChoiceChip(
+                    label: Text(
+                      _visibility == RecordVisibility.shared
+                          ? 'Shared'
+                          : 'Private',
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: _visibility == RecordVisibility.private
+                            ? c.ochre
+                            : c.ink2,
+                      ),
+                    ),
+                    selected: _visibility == RecordVisibility.private,
+                    selectedColor: c.ochreBg,
+                    backgroundColor: c.elevated,
+                    side: BorderSide(
+                      color: _visibility == RecordVisibility.private
+                          ? c.ochre
+                          : c.border,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onSelected: (_) => setState(() {
+                      _visibility = _visibility == RecordVisibility.shared
+                          ? RecordVisibility.private
+                          : RecordVisibility.shared;
+                    }),
+                  ),
+                ],
               ),
 
               if (_mode == TxType.expense && _useSplit) ...[
@@ -813,34 +1007,14 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                     children: [
                       Expanded(
                         flex: 6,
-                        child: DropdownButtonFormField<String>(
-                          isExpanded: true,
-                          initialValue: widget.store.snapshot.accounts
-                                  .any((a) => a.id == _split2AccId)
-                              ? _split2AccId
-                              : null,
-                          decoration: const InputDecoration(
-                            labelText: '2nd Source',
-                          ),
-                          items: widget.store.snapshot.accounts
-                              .where((a) =>
-                                  !a.isArchived &&
-                                  a.id != _fromAccId &&
-                                  a.accountType != AccountType.fixedAsset &&
-                                  a.accountType != AccountType.clearing)
-                              .map((a) => DropdownMenuItem(
-                                    value: a.id,
-                                    child: Text(
-                                      a.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                  ))
-                              .toList(),
-                          onChanged: (v) {
-                            if (v != null) setState(() => _split2AccId = v);
-                          },
+                        child: AccountDropdownField(
+                          accounts: split2List,
+                          selectedId: _split2AccId,
+                          positions: positions,
+                          masked: masked,
+                          label: '2nd Source',
+                          compact: true,
+                          onSelected: (id) => setState(() => _split2AccId = id),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -861,149 +1035,37 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 ),
               ],
 
-              const SizedBox(height: 8),
-              if (_needsTo) ...[
-                Text(
-                  'To Destination',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    color: c.ink2,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: toList.map((a) {
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: _PickChip(
-                          label: a.name,
-                          active: _toAccId == a.id,
-                          onTap: () {
-                            setState(() {
-                              _toAccId = a.id;
-                              if (_mode == TxType.ccPayment &&
-                                  a.defaultFundingAccountId != null &&
-                                  widget.store.snapshot.accounts.any((x) =>
-                                      x.id == a.defaultFundingAccountId &&
-                                      !x.isArchived)) {
-                                _fromAccId = a.defaultFundingAccountId!;
-                              }
-                            });
-                          },
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-                if (_mode == TxType.transfer) ...[
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _feeCtrl,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [IdrThousandsInputFormatter()],
-                    decoration: const InputDecoration(
-                      labelText: 'Bank Transfer Fee (Rp, optional)',
-                      hintText: '0 (e.g. 2.500 or 6.500)',
-                    ),
-                  ),
-                ],
-              ] else ...[
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'Category',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        color: c.ink2,
-                      ),
-                    ),
-                    GestureDetector(
-                      onTap: () {
-                        const order = OwnerScope.values;
-                        setState(() {
-                          _scope =
-                              order[(order.indexOf(_scope) + 1) % order.length];
-                        });
-                      },
-                      child: Text(
-                        'Scope: ${_scope.dbValue}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: c.sage,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 5),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: cats.map((cat) {
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: _PickChip(
-                          label: '${cat.emoticon} ${cat.name}',
-                          active: _catId == cat.id,
-                          onTap: () {
-                            setState(() {
-                              _catId = cat.id;
-                              if (cat.id == 'family') {
-                                _scope = OwnerScope.familySupport;
-                              }
-                            });
-                          },
-                        ),
-                      );
-                    }).toList(),
+              if (_mode == TxType.transfer) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _feeCtrl,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [IdrThousandsInputFormatter()],
+                  decoration: const InputDecoration(
+                    labelText: 'Bank Transfer Fee (Rp, optional)',
+                    hintText: '0 (e.g. 2.500 or 6.500)',
                   ),
                 ),
               ],
 
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _noteCtrl,
-                      decoration: const InputDecoration(
-                        hintText: 'Optional note...',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  ChoiceChip(
-                    label: Text(
-                      _visibility == RecordVisibility.shared ? 'Shared' : 'Private',
-                      style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
-                    ),
-                    selected: _visibility == RecordVisibility.private,
-                    onSelected: (_) => setState(() {
-                      _visibility = _visibility == RecordVisibility.shared
-                          ? RecordVisibility.private
-                          : RecordVisibility.shared;
-                    }),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                ],
+              const SizedBox(height: 7),
+              TextField(
+                controller: _noteCtrl,
+                decoration: const InputDecoration(
+                  hintText: 'Optional note...',
+                  isDense: true,
+                ),
               ),
               const SizedBox(height: 10),
-              // Calculator Numpad (7-9 ⌫ | 4-6 + | 1-3 - | 000 0 C ✓)
+
+              // Tactile Calculator Numpad (80ms press scale 0.95 + selectionClick)
               GridView.count(
                 crossAxisCount: 4,
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 mainAxisSpacing: 6,
                 crossAxisSpacing: 6,
-                childAspectRatio: 2.0,
+                childAspectRatio: 2.05,
                 children: const [
                   '7', '8', '9', '⌫',
                   '4', '5', '6', '+',
@@ -1013,59 +1075,57 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                   final isOk = k == '✓';
                   final is000 = k == '000';
                   final isOp = k == '⌫' || k == '+' || k == '-' || k == 'C';
-                  return Material(
-                    color: isOk ? c.sage : c.elevated,
-                    borderRadius: BorderRadius.circular(11),
-                    child: InkWell(
-                      onTap: () => _onNumpadKey(k),
-                      borderRadius: BorderRadius.circular(11),
-                      child: Container(
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(11),
-                          border: isOk ? null : Border.all(color: c.border),
-                        ),
-                        child: k == '⌫'
-                            ? Icon(
-                                Icons.backspace_outlined,
-                                size: 18,
-                                color: c.indigo,
-                              )
-                            : isOk
-                                ? Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.check_rounded,
-                                        size: 16,
-                                        color: Color(0xFF101412),
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Text(
-                                        widget.editing != null ? 'Save' : 'Log',
-                                        style: NaivesTheme.tabular(
-                                          context,
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w800,
-                                          color: const Color(0xFF101412),
-                                        ),
-                                      ),
-                                    ],
-                                  )
-                                : Text(
-                                    k,
-                                    style: NaivesTheme.tabular(
-                                      context,
-                                      fontSize: is000 ? 13 : 15,
-                                      fontWeight: FontWeight.w800,
-                                      color: is000
-                                          ? c.sage
-                                          : isOp
-                                              ? c.indigo
-                                              : c.ink,
-                                    ),
-                                  ),
+                  return KakeiboPressScale(
+                    scale: 0.95,
+                    enableHaptics: false, // _onNumpadKey triggers selectionClick
+                    onTap: () => _onNumpadKey(k),
+                    child: Container(
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: isOk ? c.sage : c.elevated,
+                        borderRadius: BorderRadius.circular(11),
+                        border: isOk ? null : Border.all(color: c.border),
                       ),
+                      child: k == '⌫'
+                          ? Icon(
+                              Icons.backspace_outlined,
+                              size: 18,
+                              color: c.indigo,
+                            )
+                          : isOk
+                              ? Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.check_rounded,
+                                      size: 16,
+                                      color: c.onPrimary,
+                                    ),
+                                    const SizedBox(width: 3),
+                                    Text(
+                                      widget.editing != null ? 'Save' : 'Log',
+                                      style: NaivesTypography.money(
+                                        context,
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: c.onPrimary,
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : Text(
+                                  k,
+                                  style: NaivesTypography.money(
+                                    context,
+                                    fontSize: is000 ? 13 : 15.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: is000
+                                        ? c.sage
+                                        : isOp
+                                            ? c.indigo
+                                            : c.ink,
+                                  ),
+                                ),
                     ),
                   );
                 }).toList(),
@@ -1093,42 +1153,6 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 ),
               ],
             ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PickChip extends StatelessWidget {
-  const _PickChip({
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = NaivesColors.of(context);
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        decoration: BoxDecoration(
-          color: active ? c.sageBg : c.elevated,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: active ? c.sage : c.border),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w700,
-            color: active ? c.ink : c.ink2,
           ),
         ),
       ),

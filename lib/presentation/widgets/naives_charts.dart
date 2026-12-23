@@ -379,12 +379,21 @@ class InteractiveDonutChart extends StatelessWidget {
   final bool showCompactValue;
 
   static const List<Color> palette = [
-    Color(0xFF6EA887),
-    Color(0xFF7A9CC6),
-    Color(0xFFD9A65B),
-    Color(0xFFDF7365),
-    Color(0xFF9C89B8),
-    Color(0xFF5E9EA0),
+    Color(0xFF24594C), // Tokiwa Evergreen
+    Color(0xFF294A78), // Aiiro Indigo
+    Color(0xFFB68635), // Kinpaku Gold
+    Color(0xFFC84A32), // Hanko Vermilion
+    Color(0xFFC97B8E), // Sakura
+    Color(0xFF646A76), // Sumi Slate
+  ];
+
+  static const List<Color> darkPalette = [
+    Color(0xFF4DA889), // Luminous Matcha Jade
+    Color(0xFF6F9EE0), // Indigo Mist
+    Color(0xFFE2B25C), // Kinpaku Gold
+    Color(0xFFE56B57), // Vermilion Coral
+    Color(0xFFE2A3B0), // Sakura Dust
+    Color(0xFF8B9099), // Nezumi
   ];
 
   @override
@@ -407,8 +416,8 @@ class InteractiveDonutChart extends StatelessWidget {
       children: [
         RepaintBoundary(
           child: SizedBox(
-            width: 94,
-            height: 94,
+            width: 96,
+            height: 96,
             child: CustomPaint(
               painter: _DonutPainter(
                 slices: slices,
@@ -509,13 +518,13 @@ class _DonutPainter extends CustomPainter {
       Paint()
         ..color = trackColor
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 11,
+        ..strokeWidth = 9,
     );
 
     var startAngle = -math.pi / 2;
     for (final s in slices) {
       final frac = s.valueIdr / total;
-      final sweep = math.max(0.0, frac * math.pi * 2 - 0.04);
+      final sweep = math.max(0.0, frac * math.pi * 2 - 0.035);
       final active = selectedKey == s.key;
       canvas.drawArc(
         Rect.fromCircle(center: center, radius: radius),
@@ -525,7 +534,7 @@ class _DonutPainter extends CustomPainter {
         Paint()
           ..color = s.color
           ..style = PaintingStyle.stroke
-          ..strokeWidth = active ? 14 : 11
+          ..strokeWidth = active ? 12 : 9
           ..strokeCap = StrokeCap.butt,
       );
       startAngle += frac * math.pi * 2;
