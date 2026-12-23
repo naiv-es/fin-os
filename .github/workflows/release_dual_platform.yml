@@ -302,7 +302,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Validate Cloudflare Pages secrets
+      - name: Validate Cloudflare secrets
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_web }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -315,11 +315,11 @@ jobs:
           [[ -z "${CLOUDFLARE_ACCOUNT_ID}" ]] && MISSING+=("CLOUDFLARE_ACCOUNT_ID")
           [[ -z "${CLOUDFLARE_PAGES_PROJECT}" ]] && MISSING+=("CLOUDFLARE_PAGES_PROJECT")
           if (( ${#MISSING[@]} > 0 )); then
-            echo "::error::Missing required GitHub Secrets for Cloudflare Pages deploy: ${MISSING[*]}"
+            echo "::error::Missing required GitHub Secrets for Cloudflare deploy: ${MISSING[*]}"
             exit 1
           fi
 
-      - name: Deploy Flutter Web PWA to Cloudflare Pages
+      - name: Deploy Flutter Web PWA to Cloudflare Workers (Static Assets)
         id: cf_deploy
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_web }}
         uses: cloudflare/wrangler-action@v4
@@ -328,27 +328,18 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}
           command: >-
-            pages deploy build/web
-            --project-name=${{ secrets.CLOUDFLARE_PAGES_PROJECT }}
-            --branch=${{ needs.verify_and_version.outputs.pages_branch }}
-            --commit-hash=${{ github.sha }}
-            --commit-message=Release-v${{ needs.verify_and_version.outputs.app_version }}
-            --commit-dirty=true
+            deploy
+            --name=${{ secrets.CLOUDFLARE_PAGES_PROJECT }}
+            --message=Release-v${{ needs.verify_and_version.outputs.app_version }}
 
       - name: Summarize Web PWA deployment
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_web }}
         env:
           DEPLOY_URL: ${{ steps.cf_deploy.outputs.deployment-url }}
-          ALIAS_URL: ${{ steps.cf_deploy.outputs.pages-deployment-alias-url }}
-          CF_ENV: ${{ steps.cf_deploy.outputs.pages-environment }}
         run: |
           {
-            echo "### Flutter Web PWA (Cloudflare Pages)"
+            echo "### Flutter Web PWA (Cloudflare Workers Static Assets)"
             echo "- **APP_VERSION:** \`${APP_VERSION}\`"
-            echo "- **Environment:** \`${CF_ENV}\`"
             echo "- **Branch:** \`${PAGES_BRANCH}\`"
             echo "- **Deployment URL:** ${DEPLOY_URL}"
-            if [[ -n "${ALIAS_URL}" ]]; then
-              echo "- **Alias URL:** ${ALIAS_URL}"
-            fi
           } >> "${GITHUB_STEP_SUMMARY}"
