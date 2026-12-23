@@ -885,15 +885,15 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         final accId = r['account_id'] as String;
         if (!migratedAccountIds.contains(accId)) continue;
         final id = r['id'] as String;
-        final principal =
-            ((r['total_principal_minor'] as num?)?.toInt() ?? 1).clamp(1, 1 << 62);
+        final principal = ((r['total_principal_minor'] as num?)?.toInt() ?? 1)
+            .clamp(1, 9007199254740991);
         final months =
             ((r['total_months'] as num?)?.toInt() ?? 1).clamp(1, 600);
         final paid =
             ((r['paid_months'] as num?)?.toInt() ?? 0).clamp(0, months);
         final monthly = ((r['monthly_payment_minor'] as num?)?.toInt() ??
                 (principal ~/ months))
-            .clamp(1, 1 << 62);
+            .clamp(1, 9007199254740991);
         final rem = principal - (monthly * months);
         final startIso = clock.normalizeDateToIso(
           r['start_date_iso'] as String? ?? clock.todayIso(),

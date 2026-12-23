@@ -151,10 +151,11 @@ class NaivesRepository {
     return rows.map(PendingOp.fromMap).toList();
   }
 
-  /// Loads `pending` and previously `failed` ops in strict FIFO order for SyncEngine flush.
-  Future<List<PendingOp>> loadFlushablePendingOps({int limit = 200}) async {
+  /// Loads `pending`, `failed`, and interrupted `in_flight` ops for SyncEngine flush.
+  /// Safe because SyncEngine guards flushes with `_syncInProgress`.
+  Future<List<PendingOp>> loadFlushablePendingOps({int limit = 500}) async {
     final rows = await driftDb.queryMaps(
-      "SELECT * FROM pending_ops WHERE status IN ('pending', 'failed') ORDER BY created_at_ms ASC, op_id ASC LIMIT ?",
+      "SELECT * FROM pending_ops WHERE status IN ('pending', 'failed', 'in_flight') ORDER BY created_at_ms ASC, op_id ASC LIMIT ?",
       [limit],
     );
     return rows.map(PendingOp.fromMap).toList();

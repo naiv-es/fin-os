@@ -272,15 +272,25 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
     required int sinceMs,
   }) async {
     if (!SyncableTables.isKnown(table)) return const [];
-    final rows = await _client
-        .from(table)
-        .select()
-        .eq('household_id', householdId)
-        .gte('updated_at_ms', sinceMs)
-        .order('updated_at_ms', ascending: true);
-    return rows
-        .map<Map<String, dynamic>>((e) => Map<String, dynamic>.from(e))
-        .toList();
+    const pageSize = 1000;
+    final all = <Map<String, dynamic>>[];
+    var from = 0;
+    while (true) {
+      final rows = await _client
+          .from(table)
+          .select()
+          .eq('household_id', householdId)
+          .gte('updated_at_ms', sinceMs)
+          .order('updated_at_ms', ascending: true)
+          .range(from, from + pageSize - 1);
+      final batch = rows
+          .map<Map<String, dynamic>>((e) => Map<String, dynamic>.from(e))
+          .toList();
+      all.addAll(batch);
+      if (batch.length < pageSize) break;
+      from += pageSize;
+    }
+    return all;
   }
 
   @override

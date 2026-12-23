@@ -950,6 +950,94 @@ void main() {
       await repo.close();
       server.dispose();
     });
+
+    test('UuidV7 preserves full 48-bit Unix ms timestamp without 32-bit truncation', () {
+      const sampleMs = 1798007000123; // Dec 2026
+      final id = UuidV7.generate(timestampMs: sampleMs);
+      expect(UuidV7.isValid(id), isTrue, reason: 'Invalid UUIDv7: $id');
+      expect(id.startsWith('0000'), isFalse, reason: 'Top 16 bits zeroed: $id');
+      expect(UuidV7.extractTimestampMs(id), sampleMs);
+    });
+
+    test('flushPendingOps sorts child ops after parents, recovers in_flight ops, and self-heals 23503 FK errors', () async {
+      final server = FakeSupabaseServer();
+      final repo = NaivesRepository.inMemory();
+      await repo.init();
+      final snap = await repo.loadOrSeed(includeDemoData: false);
+      final catId = snap.categories.first.id;
+      final baseGateway = FakeSupabaseGateway(server);
+
+      final gw = _InterceptingGateway(
+        baseGateway,
+        onUpsert: (table, row) async {
+          // Enforce real Postgres-style FK check for transactions -> accounts & categories & self-FK accounts.
+          if (table == 'accounts') {
+            final funding = row['default_funding_account_id'] as String?;
+            if (funding != null && !server.tables['accounts']!.containsKey('${row['household_id']}:$funding')) {
+              throw StateError('PostgrestException(code: 23503, message: violates foreign key constraint "accounts_default_funding_account_id_fkey", details: Key is not present in table "accounts".)');
+            }
+          }
+          if (table == 'transactions') {
+            final accId = row['account_id'] as String;
+            final cId = row['category_id'] as String;
+            if (!server.tables['accounts']!.containsKey('${row['household_id']}:$accId')) {
+              throw StateError('PostgrestException(code: 23503, message: violates foreign key constraint "transactions_account_id_fkey", details: Key is not present in table "accounts".)');
+            }
+            if (!server.tables['categories']!.containsKey('${row['household_id']}:$cId')) {
+              throw StateError('PostgrestException(code: 23503, message: violates foreign key constraint "transactions_category_id_fkey", details: Key is not present in table "categories".)');
+            }
+          }
+          await baseGateway.upsertRemoteRow(table: table, row: row);
+        },
+      );
+
+      final engine = SyncEngine(
+        repository: repo,
+        gateway: gw,
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.shellaWeb,
+      );
+      final sess = await engine.signUp(
+        email: 'shella@example.com',
+        password: 'password123',
+      );
+
+      // Simulate wiped remote tables (missing categories & accounts) while local SQLite has them!
+      server.tables['categories']!.clear();
+      server.tables['accounts']!.clear();
+      server.tables['transactions']!.clear();
+
+      // Queue ONLY a transaction referencing cc_bri (which itself references bri!) and mark it in_flight.
+      final tx = LedgerTransaction(
+        id: UuidV7.generate(),
+        txDate: '2026-12-23',
+        txType: TxType.expense,
+        accountId: 'cc_bri',
+        amountIdr: 50000,
+        categoryId: catId,
+        merchant: 'FK Self-Heal Test',
+        createdAt: '2026-12-23T14:00:00+07:00',
+        updatedAt: '2026-12-23T14:00:00+07:00',
+        householdId: sess.householdId,
+        ownerUserId: sess.userId,
+      );
+      await repo.upsertTransaction(tx);
+      final opsBefore = await repo.loadPendingOps();
+      await repo.markPendingOpStatus(opsBefore.first.opId, PendingOpStatus.inFlight);
+
+      // Must recover in_flight op, catch 23503, push category -> bri -> cc_bri -> tx, and drain cleanly!
+      final res = await engine.flushPendingOps();
+      expect(res.failed, 0, reason: 'Self-heal must resolve 23503: ${res.lastError}');
+      expect(await repo.countUnflushedOps(), 0);
+      expect(server.tables['categories']!.containsKey('${sess.householdId}:$catId'), isTrue);
+      expect(server.tables['accounts']!.containsKey('${sess.householdId}:bri'), isTrue);
+      expect(server.tables['accounts']!.containsKey('${sess.householdId}:cc_bri'), isTrue);
+      expect(server.tables['transactions']!.containsKey('${sess.householdId}:${tx.id}'), isTrue);
+
+      await engine.dispose();
+      await repo.close();
+      server.dispose();
+    });
   });
 }
 
