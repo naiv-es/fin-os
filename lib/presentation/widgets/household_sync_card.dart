@@ -347,10 +347,35 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                       ),
                     ],
                   ),
+                  if (st.hasIdentityMismatch) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: c.ochreBg,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: c.ochre.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Text(
+                        'Wrong account for ${id.platformLabel}! Currently signed in as '
+                        '$resolvedDisplayName (${session.email}). Sign out and sign in with '
+                        '${id.selfName}\'s own email so entries logged here are attributed to ${id.selfName}.',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: c.ochre,
+                          fontWeight: FontWeight.w600,
+                          height: 1.3,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 3),
                   Text(
-                    '${session.email} • Outbox: ${st.pendingOpsCount} pending',
-                    maxLines: 1,
+                    '${session.email} • Outbox: ${st.pendingOpsCount} pending'
+                    '${st.ledgerEpoch > 0 ? ' • Epoch #${st.ledgerEpoch}' : ''}',
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: NaivesTheme.tabular(
                       context,
@@ -358,6 +383,21 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                       color: c.ink2,
                     ),
                   ),
+                  if (st.lastServerSyncMs > 0 || st.serverClockOffsetMs.abs() >= 2000) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      'Server cursor synced'
+                      '${st.lastServerSyncMs > 0 ? ' • ${DateTime.fromMillisecondsSinceEpoch(st.lastServerSyncMs, isUtc: true).toIso8601String().substring(11, 19)} UTC' : ''}'
+                      '${st.serverClockOffsetMs.abs() >= 2000 ? ' • Clock Δ ${(st.serverClockOffsetMs / 1000).round()}s corrected' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: NaivesTheme.tabular(
+                        context,
+                        fontSize: 9.5,
+                        color: c.ink3,
+                      ),
+                    ),
+                  ],
                   if (st.syncLastError != null) ...[
                     const SizedBox(height: 4),
                     Text(

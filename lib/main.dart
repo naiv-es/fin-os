@@ -46,7 +46,10 @@ class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
     } else {
       _store = NaivesStore(repository: NaivesRepository());
       _ownsStore = true;
-      _store.init(startWithSplash: widget.startWithSplash);
+      _store.init(
+        includeDemoData: false,
+        startWithSplash: widget.startWithSplash,
+      );
     }
   }
 

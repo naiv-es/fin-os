@@ -44,6 +44,8 @@ class NaivesRepository {
 
   String? _householdId;
   String? _ownerUserId;
+  String _actorDisplayName = '';
+  int _serverClockOffsetMs = 0;
   int _lastUtcMs = 0;
   final Map<String, Set<String>> _tableColumnsCache = {};
 
@@ -59,20 +61,70 @@ class NaivesRepository {
 
   String? get householdId => _householdId;
   String? get ownerUserId => _ownerUserId;
+  String get actorDisplayName => _actorDisplayName;
+  int get serverClockOffsetMs => _serverClockOffsetMs;
 
-  void setSyncIdentity({String? householdId, String? ownerUserId}) {
+  void _recalibrateLastUtcMsIfAhead() {
+    final serverNow =
+        DateTime.now().toUtc().millisecondsSinceEpoch + _serverClockOffsetMs;
+    if (_lastUtcMs > serverNow + 60000) {
+      _lastUtcMs = serverNow;
+    }
+  }
+
+  void setSyncIdentity({
+    String? householdId,
+    String? ownerUserId,
+    String? actorDisplayName,
+    int? serverClockOffsetMs,
+  }) {
     _householdId = householdId;
     _ownerUserId = ownerUserId;
+    if (actorDisplayName != null) {
+      _actorDisplayName = actorDisplayName.trim();
+    }
+    if (serverClockOffsetMs != null) {
+      final clamped = SyncableTables.clampClockOffsetMs(serverClockOffsetMs);
+      final changed = _serverClockOffsetMs != clamped;
+      _serverClockOffsetMs = clamped;
+      if (changed) {
+        _recalibrateLastUtcMsIfAhead();
+      }
+    }
   }
 
   int _nowUtcMs() {
-    final candidate = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final candidate =
+        DateTime.now().toUtc().millisecondsSinceEpoch + _serverClockOffsetMs;
     if (candidate <= _lastUtcMs) {
       _lastUtcMs += 1;
     } else {
       _lastUtcMs = candidate;
     }
     return _lastUtcMs;
+  }
+
+  /// Hybrid Logical Clock (HLC) send rule: guarantees an edit/delete is strictly
+  /// greater than the local version the user observed, even under clock jitter.
+  int _nextCausalUtcMs(int? existingUpdatedMs) {
+    final base = _nowUtcMs();
+    if (existingUpdatedMs != null && existingUpdatedMs >= base) {
+      _lastUtcMs = existingUpdatedMs + 1;
+      return _lastUtcMs;
+    }
+    return base;
+  }
+
+  /// Hybrid Logical Clock (HLC) receive rule: advances local logical clock on
+  /// incoming remote rows (ignoring absurd far-future values beyond +60s of server time).
+  void _observeRemoteUtcMs(int incomingUpdatedMs) {
+    if (incomingUpdatedMs <= _lastUtcMs) return;
+    final ceiling = DateTime.now().toUtc().millisecondsSinceEpoch +
+        _serverClockOffsetMs +
+        60000;
+    if (incomingUpdatedMs <= ceiling) {
+      _lastUtcMs = incomingUpdatedMs;
+    }
   }
 
   Future<void> init() async {
@@ -260,25 +312,134 @@ class NaivesRepository {
 
     var applied = false;
     await driftDb.transaction(() async {
-      final existing = await getRawEntityRow(table, keyVal.toString());
+      final keyStr = keyVal.toString();
+      final existing = await getRawEntityRow(table, keyStr);
+
+      // Protect unflushed offline edits: never silently discard a local pending_ops
+      // mutation unless the incoming remote write is strictly newer (server-corrected LWW).
+      final pendingRows = await driftDb.queryMaps(
+        "SELECT op_id, updated_at_ms FROM pending_ops WHERE entity_table = ? AND entity_id = ? AND status IN ('pending', 'failed', 'in_flight') ORDER BY updated_at_ms DESC",
+        [table, keyStr],
+      );
+      if (pendingRows.isNotEmpty) {
+        final maxLocalPendingMs =
+            (pendingRows.first['updated_at_ms'] as num?)?.toInt() ?? 0;
+        if (incomingUpdatedMs <= maxLocalPendingMs) {
+          applied = false;
+          return;
+        }
+      }
+
       if (existing != null) {
         final localUpdatedMs = (existing['updated_at_ms'] as num?)?.toInt() ?? 0;
         final localDeletedMs = (existing['deleted_at_ms'] as num?)?.toInt();
-        final decision = SyncConflictResolver.resolveLww(
-          localUpdatedAtMs: localUpdatedMs,
-          incomingUpdatedAtMs: incomingUpdatedMs,
-          localOwnerUserId: existing['owner_user_id'] as String?,
-          incomingOwnerUserId: rowOwnerUserId,
-          localIsDeleted: localDeletedMs != null,
-          incomingIsDeleted: incomingDeletedMs != null,
-        );
+        final localSyncSeq = (existing['sync_seq'] as num?)?.toInt() ?? 0;
+        final incomingSyncSeq = (sanitized['sync_seq'] as num?)?.toInt() ?? 0;
+        final localUpdatedBy = (existing['updated_by_user_id'] as String?) ?? '';
+        final incomingUpdatedBy = (sanitized['updated_by_user_id'] as String?) ?? '';
+
+        // Echo / metadata refresh: ONLY when the same logical version AND same editor
+        // comes back from Postgres (never swallow a partner's same-ms edit!).
+        final sameEditor = localUpdatedBy.isEmpty ||
+            incomingUpdatedBy.isEmpty ||
+            localUpdatedBy == incomingUpdatedBy;
+        if (incomingUpdatedMs == localUpdatedMs &&
+            incomingDeletedMs == localDeletedMs &&
+            sameEditor &&
+            (localSyncSeq == 0 || incomingSyncSeq == localSyncSeq)) {
+          final metaUpdates = <String, Object?>{};
+          for (final col in const [
+            'server_updated_at_ms',
+            'sync_seq',
+            'created_by_user_id',
+            'created_by_name',
+            'updated_by_user_id',
+            'updated_by_name',
+          ]) {
+            if (validCols.contains(col) && sanitized.containsKey(col)) {
+              final nextVal = sanitized[col];
+              if (nextVal != null &&
+                  (col != 'created_by_name' && col != 'updated_by_name' ||
+                      nextVal.toString().isNotEmpty)) {
+                metaUpdates[col] = nextVal;
+              }
+            }
+          }
+          if (metaUpdates.isNotEmpty) {
+            final setClause = metaUpdates.keys.map((k) => '$k = ?').join(', ');
+            await driftDb.executeUpdate(
+              'UPDATE $table SET $setClause WHERE $keyCol = ?',
+              [...metaUpdates.values, keyVal],
+            );
+          }
+          applied = false;
+          return;
+        }
+
+        // Server-committed sync_seq is strictly monotonic and only bumps on
+        // writes that WIN LWW inside PostgreSQL. When this device has NO
+        // unflushed pending_ops for the row, a higher incoming sync_seq is
+        // provably newer canonical state (including server-clamped fast clocks!).
+        final incomingIsDel = incomingDeletedMs != null;
+        final localIsDel = localDeletedMs != null;
+        LwwDecision decision;
+        if (pendingRows.isEmpty &&
+            incomingSyncSeq > 0 &&
+            incomingSyncSeq > localSyncSeq) {
+          decision = LwwDecision.applyIncoming;
+        } else if (incomingUpdatedMs == localUpdatedMs &&
+            incomingIsDel == localIsDel &&
+            incomingSyncSeq > 0 &&
+            localSyncSeq > 0 &&
+            incomingSyncSeq != localSyncSeq) {
+          decision = incomingSyncSeq > localSyncSeq
+              ? LwwDecision.applyIncoming
+              : LwwDecision.keepLocal;
+        } else if (incomingUpdatedMs == localUpdatedMs &&
+            incomingIsDel == localIsDel &&
+            incomingUpdatedBy != localUpdatedBy &&
+            incomingSyncSeq > localSyncSeq) {
+          decision = LwwDecision.applyIncoming;
+        } else {
+          decision = SyncConflictResolver.resolveLww(
+            localUpdatedAtMs: localUpdatedMs,
+            incomingUpdatedAtMs: incomingUpdatedMs,
+            localOwnerUserId: existing['owner_user_id'] as String?,
+            incomingOwnerUserId: rowOwnerUserId,
+            localIsDeleted: localIsDel,
+            incomingIsDeleted: incomingIsDel,
+          );
+        }
         if (decision == LwwDecision.keepLocal) {
           applied = false;
           return;
         }
       }
 
+      // Preserve existing author display name if incoming row omitted it.
+      if (existing != null &&
+          (sanitized['created_by_name'] == null ||
+              sanitized['created_by_name'].toString().isEmpty) &&
+          (existing['created_by_name']?.toString().isNotEmpty ?? false)) {
+        sanitized['created_by_name'] = existing['created_by_name'];
+      }
+
       await driftDb.upsertRow(table, keyCol, keyVal, sanitized);
+      _observeRemoteUtcMs(incomingUpdatedMs);
+
+      // Supersede strictly older conflicting local pending ops so they don't bounce back later.
+      if (pendingRows.isNotEmpty) {
+        for (final pr in pendingRows) {
+          final opMs = (pr['updated_at_ms'] as num?)?.toInt() ?? 0;
+          if (incomingUpdatedMs > opMs) {
+            await driftDb.executeUpdate(
+              'UPDATE pending_ops SET status = ?, last_error = ? WHERE op_id = ?',
+              [PendingOpStatus.synced.dbValue, 'superseded_by_newer_remote', pr['op_id']],
+            );
+          }
+        }
+      }
+
       if (table == 'transactions' && incomingDeletedMs != null) {
         await driftDb.executeUpdate(
           'UPDATE transaction_splits SET deleted_at_ms = ?, updated_at_ms = ? WHERE transaction_id = ? AND deleted_at_ms IS NULL',
@@ -319,17 +480,39 @@ class NaivesRepository {
           if (keyVal == null) continue;
           if (skipIds.contains(keyVal.toString())) continue;
           final nowMs = _nowUtcMs();
+          final resolvedOwner = (r['owner_user_id'] as String?) ?? ownerUserId;
+          final resolvedCreatedBy = (r['created_by_user_id'] as String?) ?? resolvedOwner;
+          final rawCreatedName = (r['created_by_name'] as String?)?.trim() ?? '';
+          final resolvedCreatedName =
+              rawCreatedName.isNotEmpty ? rawCreatedName : _actorDisplayName;
+          final resolvedUpdatedBy = (r['updated_by_user_id'] as String?) ?? ownerUserId;
+          final rawUpdatedName = (r['updated_by_name'] as String?)?.trim() ?? '';
+          final resolvedUpdatedName =
+              rawUpdatedName.isNotEmpty ? rawUpdatedName : _actorDisplayName;
+          final resolvedMs = ((r['updated_at_ms'] as num?)?.toInt() ?? 0) > 0
+              ? (r['updated_at_ms'] as num).toInt()
+              : nowMs;
           await driftDb.executeUpdate(
-            'UPDATE $table SET household_id = ?, owner_user_id = COALESCE(owner_user_id, ?), updated_at_ms = CASE WHEN updated_at_ms > 0 THEN updated_at_ms ELSE ? END WHERE $keyCol = ?',
-            [householdId, ownerUserId, nowMs, keyVal],
+            'UPDATE $table SET household_id = ?, owner_user_id = ?, created_by_user_id = ?, created_by_name = ?, updated_by_user_id = ?, updated_by_name = ?, updated_at_ms = ? WHERE $keyCol = ?',
+            [
+              householdId,
+              resolvedOwner,
+              resolvedCreatedBy,
+              resolvedCreatedName,
+              resolvedUpdatedBy,
+              resolvedUpdatedName,
+              resolvedMs,
+              keyVal,
+            ],
           );
           final updatedRow = Map<String, Object?>.from(r)
             ..['household_id'] = householdId
-            ..['owner_user_id'] = (r['owner_user_id'] as String?) ?? ownerUserId
-            ..['updated_at_ms'] =
-                ((r['updated_at_ms'] as num?)?.toInt() ?? 0) > 0
-                    ? (r['updated_at_ms'] as num).toInt()
-                    : nowMs;
+            ..['owner_user_id'] = resolvedOwner
+            ..['created_by_user_id'] = resolvedCreatedBy
+            ..['created_by_name'] = resolvedCreatedName
+            ..['updated_by_user_id'] = resolvedUpdatedBy
+            ..['updated_by_name'] = resolvedUpdatedName
+            ..['updated_at_ms'] = resolvedMs;
           final isDeleted = updatedRow['deleted_at_ms'] != null;
           await _enqueuePendingOp(
             entityTable: table,
@@ -362,6 +545,12 @@ class NaivesRepository {
     final settings = NaivesSettings.fromKeyValues(kv);
     _householdId ??= settings.householdId;
     _ownerUserId ??= settings.ownerUserId;
+    if (_actorDisplayName.isEmpty && settings.actorDisplayName.isNotEmpty) {
+      _actorDisplayName = settings.actorDisplayName;
+    }
+    if (_serverClockOffsetMs == 0 && settings.serverClockOffsetMs != 0) {
+      _serverClockOffsetMs = settings.serverClockOffsetMs;
+    }
 
     final categories = (await d.queryMaps(
       'SELECT * FROM categories WHERE deleted_at_ms IS NULL ORDER BY sort_order ASC, name ASC',
@@ -449,12 +638,20 @@ class NaivesRepository {
 
   /// Seeds personalized Indonesian defaults if DB is brand new.
   /// Does NOT pollute `pending_ops` with demo fixtures.
-  Future<NaivesLedgerSnapshot> loadOrSeed({bool includeDemoData = true}) async {
+  Future<NaivesLedgerSnapshot> loadOrSeed({bool includeDemoData = false}) async {
     final existing = await loadSnapshot();
     if (existing != null) return existing;
-    final seed = NaivesSeedData.buildInitialSnapshot(
+    final rawSeed = NaivesSeedData.buildInitialSnapshot(
       clock: clock,
       includeDemoData: includeDemoData,
+    );
+    final seed = rawSeed.copyWith(
+      settings: rawSeed.settings.copyWith(
+        householdId: _householdId,
+        ownerUserId: _ownerUserId,
+        actorDisplayName: _actorDisplayName,
+        serverClockOffsetMs: _serverClockOffsetMs,
+      ),
     );
     await replaceAll(seed, recordOutbox: false);
     return (await loadSnapshot()) ?? seed;
@@ -468,6 +665,18 @@ class NaivesRepository {
     final nowTs = clock.nowIsoTimestamp();
     final nowMs = _nowUtcMs();
     final d = driftDb;
+
+    _householdId = snapshot.settings.householdId;
+    _ownerUserId = snapshot.settings.ownerUserId;
+    if (snapshot.settings.actorDisplayName.isNotEmpty) {
+      _actorDisplayName = snapshot.settings.actorDisplayName;
+    }
+    final clampedOffset = SyncableTables.clampClockOffsetMs(snapshot.settings.serverClockOffsetMs);
+    final offsetChanged = _serverClockOffsetMs != clampedOffset;
+    _serverClockOffsetMs = clampedOffset;
+    if (offsetChanged) {
+      _recalibrateLastUtcMsIfAhead();
+    }
 
     await d.transaction(() async {
       await d.executeUpdate('DELETE FROM pending_ops');
@@ -662,6 +871,15 @@ class NaivesRepository {
           updatedAtMs: rl.updatedAtMs > 0 ? rl.updatedAtMs : nowMs,
         );
         await d.insertIgnoreRow('reconciliation_logs', stamped.toMap());
+        if (recordOutbox) {
+          await _enqueuePendingOp(
+            entityTable: 'reconciliation_logs',
+            entityId: stamped.id,
+            opType: PendingOpType.upsert,
+            payload: stamped.toMap(),
+            updatedAtMs: stamped.updatedAtMs,
+          );
+        }
       }
 
       for (final mc in snapshot.monthlyClosings) {
@@ -671,6 +889,15 @@ class NaivesRepository {
           updatedAtMs: mc.updatedAtMs > 0 ? mc.updatedAtMs : nowMs,
         );
         await d.insertIgnoreRow('monthly_closings', stamped.toMap());
+        if (recordOutbox) {
+          await _enqueuePendingOp(
+            entityTable: 'monthly_closings',
+            entityId: stamped.periodYm,
+            opType: PendingOpType.upsert,
+            payload: stamped.toMap(),
+            updatedAtMs: stamped.updatedAtMs,
+          );
+        }
       }
     });
   }
@@ -680,6 +907,10 @@ class NaivesRepository {
     final nowTs = clock.nowIsoTimestamp();
     _householdId = settings.householdId;
     _ownerUserId = settings.ownerUserId;
+    if (settings.actorDisplayName.isNotEmpty) {
+      _actorDisplayName = settings.actorDisplayName;
+    }
+    _serverClockOffsetMs = settings.serverClockOffsetMs;
     await driftDb.transaction(() async {
       for (final kv in settings.toKeyValues().entries) {
         await driftDb.upsertRow('app_settings', 'key', kv.key, {
@@ -693,21 +924,35 @@ class NaivesRepository {
 
   // --- ACCOUNTS CRUD ---
   Future<void> upsertAccount(Account account) async {
-    final nowMs = _nowUtcMs();
-    final stamped = account.copyWith(
-      householdId: account.householdId ?? _householdId,
-      ownerUserId: account.ownerUserId ?? _ownerUserId,
-      updatedAtMs: nowMs,
-      clearDeletedAtMs: true,
-    );
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('accounts', account.id);
+      final causalMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final creatorId = (existing?['created_by_user_id'] as String?) ??
+          account.createdByUserId ??
+          account.ownerUserId ??
+          _ownerUserId;
+      final creatorName = ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+          ? (existing!['created_by_name'] as String).trim()
+          : (account.createdByName.trim().isNotEmpty
+              ? account.createdByName.trim()
+              : _actorDisplayName);
+      final stamped = account.copyWith(
+        householdId: (existing?['household_id'] as String?) ?? account.householdId ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? account.ownerUserId ?? _ownerUserId,
+        createdByUserId: creatorId,
+        createdByName: creatorName,
+        updatedByUserId: _ownerUserId ?? account.updatedByUserId ?? creatorId,
+        updatedByName: _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName,
+        updatedAtMs: causalMs,
+        clearDeletedAtMs: true,
+      );
       await driftDb.upsertRow('accounts', 'id', stamped.id, stamped.toMap());
       await _enqueuePendingOp(
         entityTable: 'accounts',
         entityId: stamped.id,
         opType: PendingOpType.upsert,
         payload: stamped.toMap(),
-        updatedAtMs: nowMs,
+        updatedAtMs: causalMs,
         householdId: stamped.householdId,
         ownerUserId: stamped.ownerUserId,
       );
@@ -736,19 +981,23 @@ class NaivesRepository {
   /// Blocks delete if active linked records exist; soft-deletes otherwise with tombstone + outbox op.
   Future<bool> deleteAccountIfUnlinked(String accountId) async {
     if (await accountHasLinkedRecords(accountId)) return false;
-    final nowMs = _nowUtcMs();
     final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('accounts', accountId);
+      final nowMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
       await driftDb.executeUpdate(
-        'UPDATE accounts SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ? WHERE id = ?',
-        [nowMs, nowMs, nowTs, accountId],
+        'UPDATE accounts SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [nowMs, nowMs, nowTs, updBy, updName, accountId],
       );
       await _enqueuePendingOp(
         entityTable: 'accounts',
         entityId: accountId,
         opType: PendingOpType.delete,
-        payload: {'id': accountId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs},
+        payload: {'id': accountId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs, 'updated_by_user_id': updBy, 'updated_by_name': updName},
         updatedAtMs: nowMs,
         householdId: (existing?['household_id'] as String?) ?? _householdId,
         ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
@@ -758,13 +1007,17 @@ class NaivesRepository {
   }
 
   Future<void> archiveAccount(String accountId, {bool archived = true}) async {
-    final nowMs = _nowUtcMs();
     final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('accounts', accountId);
+      final nowMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
       await driftDb.executeUpdate(
-        'UPDATE accounts SET is_archived = ?, updated_at = ?, updated_at_ms = ? WHERE id = ?',
-        [archived ? 1 : 0, nowTs, nowMs, accountId],
+        'UPDATE accounts SET is_archived = ?, updated_at = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [archived ? 1 : 0, nowTs, nowMs, updBy, updName, accountId],
       );
       await _enqueuePendingOp(
         entityTable: 'accounts',
@@ -775,6 +1028,8 @@ class NaivesRepository {
           'is_archived': archived ? 1 : 0,
           'updated_at': nowTs,
           'updated_at_ms': nowMs,
+          'updated_by_user_id': updBy,
+          'updated_by_name': updName,
         },
         updatedAtMs: nowMs,
         householdId: (existing?['household_id'] as String?) ?? _householdId,
@@ -785,21 +1040,35 @@ class NaivesRepository {
 
   // --- CATEGORIES CRUD ---
   Future<void> upsertCategory(CategoryItem category) async {
-    final nowMs = _nowUtcMs();
-    final stamped = category.copyWith(
-      householdId: category.householdId ?? _householdId,
-      ownerUserId: category.ownerUserId ?? _ownerUserId,
-      updatedAtMs: nowMs,
-      clearDeletedAtMs: true,
-    );
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('categories', category.id);
+      final causalMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final creatorId = (existing?['created_by_user_id'] as String?) ??
+          category.createdByUserId ??
+          category.ownerUserId ??
+          _ownerUserId;
+      final creatorName = ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+          ? (existing!['created_by_name'] as String).trim()
+          : (category.createdByName.trim().isNotEmpty
+              ? category.createdByName.trim()
+              : _actorDisplayName);
+      final stamped = category.copyWith(
+        householdId: (existing?['household_id'] as String?) ?? category.householdId ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? category.ownerUserId ?? _ownerUserId,
+        createdByUserId: creatorId,
+        createdByName: creatorName,
+        updatedByUserId: _ownerUserId ?? category.updatedByUserId ?? creatorId,
+        updatedByName: _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName,
+        updatedAtMs: causalMs,
+        clearDeletedAtMs: true,
+      );
       await driftDb.upsertRow('categories', 'id', stamped.id, stamped.toMap());
       await _enqueuePendingOp(
         entityTable: 'categories',
         entityId: stamped.id,
         opType: PendingOpType.upsert,
         payload: stamped.toMap(),
-        updatedAtMs: nowMs,
+        updatedAtMs: causalMs,
         householdId: stamped.householdId,
         ownerUserId: stamped.ownerUserId,
       );
@@ -812,18 +1081,22 @@ class NaivesRepository {
       [categoryId],
     );
     if (count > 0) return false;
-    final nowMs = _nowUtcMs();
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('categories', categoryId);
+      final nowMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
       await driftDb.executeUpdate(
-        'UPDATE categories SET deleted_at_ms = ?, updated_at_ms = ? WHERE id = ?',
-        [nowMs, nowMs, categoryId],
+        'UPDATE categories SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [nowMs, nowMs, updBy, updName, categoryId],
       );
       await _enqueuePendingOp(
         entityTable: 'categories',
         entityId: categoryId,
         opType: PendingOpType.delete,
-        payload: {'id': categoryId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs},
+        payload: {'id': categoryId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs, 'updated_by_user_id': updBy, 'updated_by_name': updName},
         updatedAtMs: nowMs,
         householdId: (existing?['household_id'] as String?) ?? _householdId,
         ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
@@ -842,27 +1115,56 @@ class NaivesRepository {
         );
       }
     }
-    final nowMs = _nowUtcMs();
-    final stampedSplits = tx.splits
-        .map(
-          (sp) => sp.copyWith(
-            householdId: sp.householdId ?? tx.householdId ?? _householdId,
-            ownerUserId: sp.ownerUserId ?? tx.ownerUserId ?? _ownerUserId,
-            visibility: sp.visibility,
-            updatedAtMs: nowMs,
-            clearDeletedAtMs: true,
-          ),
-        )
-        .toList();
-    final stamped = tx.copyWith(
-      householdId: tx.householdId ?? _householdId,
-      ownerUserId: tx.ownerUserId ?? _ownerUserId,
-      updatedAtMs: nowMs,
-      clearDeletedAtMs: true,
-      splits: stampedSplits,
-    );
-
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('transactions', tx.id);
+      final causalMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final txOwnerId = (existing?['owner_user_id'] as String?) ??
+          tx.ownerUserId ??
+          _ownerUserId;
+      final txHouseholdId = (existing?['household_id'] as String?) ??
+          tx.householdId ??
+          _householdId;
+      final creatorId = (existing?['created_by_user_id'] as String?) ??
+          tx.createdByUserId ??
+          txOwnerId;
+      final creatorName = ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+          ? (existing!['created_by_name'] as String).trim()
+          : (tx.createdByName.trim().isNotEmpty
+              ? tx.createdByName.trim()
+              : _actorDisplayName);
+      final updaterId = _ownerUserId ?? tx.updatedByUserId ?? creatorId;
+      final updaterName =
+          _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName;
+
+      final stampedSplits = tx.splits
+          .map(
+            (sp) => sp.copyWith(
+              householdId: sp.householdId ?? txHouseholdId,
+              ownerUserId: sp.ownerUserId ?? txOwnerId,
+              visibility: sp.visibility,
+              createdByUserId: sp.createdByUserId ?? creatorId,
+              createdByName: sp.createdByName.isNotEmpty
+                  ? sp.createdByName
+                  : creatorName,
+              updatedByUserId: updaterId,
+              updatedByName: updaterName,
+              updatedAtMs: causalMs,
+              clearDeletedAtMs: true,
+            ),
+          )
+          .toList();
+      final stamped = tx.copyWith(
+        householdId: txHouseholdId,
+        ownerUserId: txOwnerId,
+        createdByUserId: creatorId,
+        createdByName: creatorName,
+        updatedByUserId: updaterId,
+        updatedByName: updaterName,
+        updatedAtMs: causalMs,
+        clearDeletedAtMs: true,
+        splits: stampedSplits,
+      );
+
       await driftDb.upsertRow(
         'transactions',
         'id',
@@ -876,7 +1178,7 @@ class NaivesRepository {
       );
       await driftDb.executeUpdate(
         'UPDATE transaction_splits SET deleted_at_ms = ?, updated_at_ms = ? WHERE transaction_id = ? AND deleted_at_ms IS NULL',
-        [nowMs, nowMs, stamped.id],
+        [causalMs, causalMs, stamped.id],
       );
       for (final oldSp in priorSplits) {
         final oldId = oldSp['id'] as String?;
@@ -887,10 +1189,10 @@ class NaivesRepository {
             opType: PendingOpType.delete,
             payload: {
               ...oldSp,
-              'deleted_at_ms': nowMs,
-              'updated_at_ms': nowMs,
+              'deleted_at_ms': causalMs,
+              'updated_at_ms': causalMs,
             },
-            updatedAtMs: nowMs,
+            updatedAtMs: causalMs,
             householdId: (oldSp['household_id'] as String?) ?? stamped.householdId,
             ownerUserId: (oldSp['owner_user_id'] as String?) ?? stamped.ownerUserId,
           );
@@ -904,7 +1206,7 @@ class NaivesRepository {
         entityId: stamped.id,
         opType: PendingOpType.upsert,
         payload: stamped.toJsonMap(),
-        updatedAtMs: nowMs,
+        updatedAtMs: causalMs,
         householdId: stamped.householdId,
         ownerUserId: stamped.ownerUserId,
       );
@@ -914,25 +1216,29 @@ class NaivesRepository {
   /// Soft-deletes the transaction + child splits (clearing `source_hash` so
   /// undone notification approvals can be re-approved cleanly) and queues a tombstone op.
   Future<void> deleteTransaction(String txId) async {
-    final nowMs = _nowUtcMs();
     final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('transactions', txId);
+      final nowMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
       final rowHh = existing?['household_id'] as String?;
       final rowOwner = existing?['owner_user_id'] as String?;
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
       await driftDb.executeUpdate(
-        'UPDATE transactions SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ?, source_hash = NULL WHERE id = ?',
-        [nowMs, nowMs, nowTs, txId],
+        'UPDATE transactions SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ?, updated_by_user_id = ?, updated_by_name = ?, source_hash = NULL WHERE id = ?',
+        [nowMs, nowMs, nowTs, updBy, updName, txId],
       );
       await driftDb.executeUpdate(
-        'UPDATE transaction_splits SET deleted_at_ms = ?, updated_at_ms = ? WHERE transaction_id = ? AND deleted_at_ms IS NULL',
-        [nowMs, nowMs, txId],
+        'UPDATE transaction_splits SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE transaction_id = ? AND deleted_at_ms IS NULL',
+        [nowMs, nowMs, updBy, updName, txId],
       );
       await _enqueuePendingOp(
         entityTable: 'transactions',
         entityId: txId,
         opType: PendingOpType.delete,
-        payload: {'id': txId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs},
+        payload: {'id': txId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs, 'updated_by_user_id': updBy, 'updated_by_name': updName},
         updatedAtMs: nowMs,
         householdId: rowHh ?? _householdId,
         ownerUserId: rowOwner ?? _ownerUserId,
@@ -944,21 +1250,34 @@ class NaivesRepository {
   /// Returns number of newly inserted rows.
   Future<int> insertTransactionsDeduped(List<LedgerTransaction> batch) async {
     var inserted = 0;
-    final nowMs = _nowUtcMs();
     await driftDb.transaction(() async {
       for (final tx in batch) {
+        final nowMs = _nowUtcMs();
+        final ownerId = tx.ownerUserId ?? _ownerUserId;
+        final cName =
+            tx.createdByName.isNotEmpty ? tx.createdByName : _actorDisplayName;
         final stampedSplits = tx.splits
             .map(
               (sp) => sp.copyWith(
                 householdId: sp.householdId ?? _householdId,
-                ownerUserId: sp.ownerUserId ?? _ownerUserId,
+                ownerUserId: sp.ownerUserId ?? ownerId,
+                createdByUserId: sp.createdByUserId ?? ownerId,
+                createdByName: sp.createdByName.isNotEmpty
+                    ? sp.createdByName
+                    : cName,
+                updatedByUserId: _ownerUserId ?? ownerId,
+                updatedByName: _actorDisplayName.isNotEmpty ? _actorDisplayName : cName,
                 updatedAtMs: nowMs,
               ),
             )
             .toList();
         final stamped = tx.copyWith(
           householdId: tx.householdId ?? _householdId,
-          ownerUserId: tx.ownerUserId ?? _ownerUserId,
+          ownerUserId: ownerId,
+          createdByUserId: tx.createdByUserId ?? ownerId,
+          createdByName: cName,
+          updatedByUserId: _ownerUserId ?? ownerId,
+          updatedByName: _actorDisplayName.isNotEmpty ? _actorDisplayName : cName,
           updatedAtMs: nowMs,
           splits: stampedSplits,
         );
@@ -988,14 +1307,28 @@ class NaivesRepository {
 
   // --- ATOMIC CICILAN CRUD + POST / UNDO ---
   Future<void> upsertCicilan(CicilanPlan plan) async {
-    final nowMs = _nowUtcMs();
-    final stamped = plan.copyWith(
-      householdId: plan.householdId ?? _householdId,
-      ownerUserId: plan.ownerUserId ?? _ownerUserId,
-      updatedAtMs: nowMs,
-      clearDeletedAtMs: true,
-    );
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('cicilan_plans', plan.id);
+      final causalMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final creatorId = (existing?['created_by_user_id'] as String?) ??
+          plan.createdByUserId ??
+          plan.ownerUserId ??
+          _ownerUserId;
+      final creatorName = ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+          ? (existing!['created_by_name'] as String).trim()
+          : (plan.createdByName.trim().isNotEmpty
+              ? plan.createdByName.trim()
+              : _actorDisplayName);
+      final stamped = plan.copyWith(
+        householdId: (existing?['household_id'] as String?) ?? plan.householdId ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? plan.ownerUserId ?? _ownerUserId,
+        createdByUserId: creatorId,
+        createdByName: creatorName,
+        updatedByUserId: _ownerUserId ?? plan.updatedByUserId ?? creatorId,
+        updatedByName: _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName,
+        updatedAtMs: causalMs,
+        clearDeletedAtMs: true,
+      );
       await driftDb.upsertRow(
         'cicilan_plans',
         'id',
@@ -1007,7 +1340,7 @@ class NaivesRepository {
         entityId: stamped.id,
         opType: PendingOpType.upsert,
         payload: stamped.toMap(),
-        updatedAtMs: nowMs,
+        updatedAtMs: causalMs,
         householdId: stamped.householdId,
         ownerUserId: stamped.ownerUserId,
       );
@@ -1015,19 +1348,23 @@ class NaivesRepository {
   }
 
   Future<void> deleteCicilan(String planId) async {
-    final nowMs = _nowUtcMs();
     final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('cicilan_plans', planId);
+      final nowMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
       await driftDb.executeUpdate(
-        'UPDATE cicilan_plans SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ? WHERE id = ?',
-        [nowMs, nowMs, nowTs, planId],
+        'UPDATE cicilan_plans SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [nowMs, nowMs, nowTs, updBy, updName, planId],
       );
       await _enqueuePendingOp(
         entityTable: 'cicilan_plans',
         entityId: planId,
         opType: PendingOpType.delete,
-        payload: {'id': planId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs},
+        payload: {'id': planId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs, 'updated_by_user_id': updBy, 'updated_by_name': updName},
         updatedAtMs: nowMs,
         householdId: (existing?['household_id'] as String?) ?? _householdId,
         ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
@@ -1073,8 +1410,12 @@ class NaivesRepository {
         createdAt: nowTs,
         updatedAt: nowTs,
         householdId: plan.householdId ?? _householdId,
-        ownerUserId: plan.ownerUserId ?? _ownerUserId,
+        ownerUserId: _ownerUserId ?? plan.ownerUserId,
         visibility: plan.visibility,
+        createdByUserId: _ownerUserId ?? plan.ownerUserId,
+        createdByName: _actorDisplayName,
+        updatedByUserId: _ownerUserId ?? plan.ownerUserId,
+        updatedByName: _actorDisplayName,
         updatedAtMs: nowMs,
       );
 
@@ -1082,6 +1423,10 @@ class NaivesRepository {
         paidMonths: nextNo,
         isPaidOff: isNowPaidOff,
         updatedAt: nowTs,
+        updatedByUserId: _ownerUserId ?? plan.updatedByUserId,
+        updatedByName: _actorDisplayName.isNotEmpty
+            ? _actorDisplayName
+            : plan.updatedByName,
         updatedAtMs: nowMs,
       );
 
@@ -1137,11 +1482,15 @@ class NaivesRepository {
         'SELECT * FROM transactions WHERE linked_cicilan_id = ? AND installment_no = ? AND deleted_at_ms IS NULL LIMIT 1',
         [plan.id, targetNo],
       );
+      final updBy = _ownerUserId ?? plan.updatedByUserId;
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : plan.updatedByName;
       if (linkedRows.isNotEmpty) {
         deletedTx = LedgerTransaction.fromMap(linkedRows.first);
         await driftDb.executeUpdate(
-          'UPDATE transactions SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ?, source_hash = NULL WHERE id = ?',
-          [nowMs, nowMs, nowTs, deletedTx!.id],
+          'UPDATE transactions SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ?, updated_by_user_id = ?, updated_by_name = ?, source_hash = NULL WHERE id = ?',
+          [nowMs, nowMs, nowTs, updBy, updName, deletedTx!.id],
         );
         await _enqueuePendingOp(
           entityTable: 'transactions',
@@ -1151,6 +1500,8 @@ class NaivesRepository {
             'id': deletedTx!.id,
             'deleted_at_ms': nowMs,
             'updated_at_ms': nowMs,
+            'updated_by_user_id': updBy,
+            'updated_by_name': updName,
           },
           updatedAtMs: nowMs,
           householdId: deletedTx!.householdId ?? plan.householdId ?? _householdId,
@@ -1162,6 +1513,8 @@ class NaivesRepository {
         paidMonths: targetNo - 1,
         isPaidOff: false,
         updatedAt: nowTs,
+        updatedByUserId: updBy,
+        updatedByName: updName,
         updatedAtMs: nowMs,
       );
       await driftDb.upsertRow(
@@ -1216,14 +1569,22 @@ class NaivesRepository {
         createdAt: nowTs,
         updatedAt: nowTs,
         householdId: plan.householdId ?? _householdId,
-        ownerUserId: plan.ownerUserId ?? _ownerUserId,
+        ownerUserId: _ownerUserId ?? plan.ownerUserId,
         visibility: plan.visibility,
+        createdByUserId: _ownerUserId ?? plan.ownerUserId,
+        createdByName: _actorDisplayName,
+        updatedByUserId: _ownerUserId ?? plan.ownerUserId,
+        updatedByName: _actorDisplayName,
         updatedAtMs: nowMs,
       );
       final updatedPlan = plan.copyWith(
         paidMonths: plan.totalMonths,
         isPaidOff: true,
         updatedAt: nowTs,
+        updatedByUserId: _ownerUserId ?? plan.updatedByUserId,
+        updatedByName: _actorDisplayName.isNotEmpty
+            ? _actorDisplayName
+            : plan.updatedByName,
         updatedAtMs: nowMs,
       );
       await driftDb.insertIgnoreRow('transactions', tx.toDbMap());
@@ -1259,14 +1620,28 @@ class NaivesRepository {
 
   // --- RECURRING RULES CRUD ---
   Future<void> upsertRecurringRule(RecurringRule rule) async {
-    final nowMs = _nowUtcMs();
-    final stamped = rule.copyWith(
-      householdId: rule.householdId ?? _householdId,
-      ownerUserId: rule.ownerUserId ?? _ownerUserId,
-      updatedAtMs: nowMs,
-      clearDeletedAtMs: true,
-    );
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('recurring_rules', rule.id);
+      final causalMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final creatorId = (existing?['created_by_user_id'] as String?) ??
+          rule.createdByUserId ??
+          rule.ownerUserId ??
+          _ownerUserId;
+      final creatorName = ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+          ? (existing!['created_by_name'] as String).trim()
+          : (rule.createdByName.trim().isNotEmpty
+              ? rule.createdByName.trim()
+              : _actorDisplayName);
+      final stamped = rule.copyWith(
+        householdId: (existing?['household_id'] as String?) ?? rule.householdId ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? rule.ownerUserId ?? _ownerUserId,
+        createdByUserId: creatorId,
+        createdByName: creatorName,
+        updatedByUserId: _ownerUserId ?? rule.updatedByUserId ?? creatorId,
+        updatedByName: _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName,
+        updatedAtMs: causalMs,
+        clearDeletedAtMs: true,
+      );
       await driftDb.upsertRow(
         'recurring_rules',
         'id',
@@ -1278,7 +1653,7 @@ class NaivesRepository {
         entityId: stamped.id,
         opType: PendingOpType.upsert,
         payload: stamped.toMap(),
-        updatedAtMs: nowMs,
+        updatedAtMs: causalMs,
         householdId: stamped.householdId,
         ownerUserId: stamped.ownerUserId,
       );
@@ -1286,18 +1661,22 @@ class NaivesRepository {
   }
 
   Future<void> deleteRecurringRule(String ruleId) async {
-    final nowMs = _nowUtcMs();
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('recurring_rules', ruleId);
+      final nowMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
       await driftDb.executeUpdate(
-        'UPDATE recurring_rules SET deleted_at_ms = ?, updated_at_ms = ? WHERE id = ?',
-        [nowMs, nowMs, ruleId],
+        'UPDATE recurring_rules SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [nowMs, nowMs, updBy, updName, ruleId],
       );
       await _enqueuePendingOp(
         entityTable: 'recurring_rules',
         entityId: ruleId,
         opType: PendingOpType.delete,
-        payload: {'id': ruleId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs},
+        payload: {'id': ruleId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs, 'updated_by_user_id': updBy, 'updated_by_name': updName},
         updatedAtMs: nowMs,
         householdId: (existing?['household_id'] as String?) ?? _householdId,
         ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
@@ -1332,12 +1711,20 @@ class NaivesRepository {
           createdAt: nowTs,
           updatedAt: nowTs,
           householdId: rule.householdId ?? _householdId,
-          ownerUserId: rule.ownerUserId ?? _ownerUserId,
+          ownerUserId: _ownerUserId ?? rule.ownerUserId,
           visibility: rule.visibility,
+          createdByUserId: _ownerUserId ?? rule.ownerUserId,
+          createdByName: _actorDisplayName,
+          updatedByUserId: _ownerUserId ?? rule.ownerUserId,
+          updatedByName: _actorDisplayName,
           updatedAtMs: nowMs,
         );
         final updatedRule = rule.copyWith(
           lastPostedYm: periodYm,
+          updatedByUserId: _ownerUserId ?? rule.updatedByUserId,
+          updatedByName: _actorDisplayName.isNotEmpty
+              ? _actorDisplayName
+              : rule.updatedByName,
           updatedAtMs: nowMs,
         );
         await driftDb.insertIgnoreRow('transactions', tx.toDbMap());
@@ -1374,14 +1761,28 @@ class NaivesRepository {
 
   // --- PORTFOLIO HOLDINGS & ACTIVITIES CRUD ---
   Future<void> upsertHolding(PortfolioHolding holding) async {
-    final nowMs = _nowUtcMs();
-    final stamped = holding.copyWith(
-      householdId: holding.householdId ?? _householdId,
-      ownerUserId: holding.ownerUserId ?? _ownerUserId,
-      updatedAtMs: nowMs,
-      clearDeletedAtMs: true,
-    );
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('portfolio_holdings', holding.id);
+      final causalMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final creatorId = (existing?['created_by_user_id'] as String?) ??
+          holding.createdByUserId ??
+          holding.ownerUserId ??
+          _ownerUserId;
+      final creatorName = ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+          ? (existing!['created_by_name'] as String).trim()
+          : (holding.createdByName.trim().isNotEmpty
+              ? holding.createdByName.trim()
+              : _actorDisplayName);
+      final stamped = holding.copyWith(
+        householdId: (existing?['household_id'] as String?) ?? holding.householdId ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? holding.ownerUserId ?? _ownerUserId,
+        createdByUserId: creatorId,
+        createdByName: creatorName,
+        updatedByUserId: _ownerUserId ?? holding.updatedByUserId ?? creatorId,
+        updatedByName: _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName,
+        updatedAtMs: causalMs,
+        clearDeletedAtMs: true,
+      );
       await driftDb.upsertRow(
         'portfolio_holdings',
         'id',
@@ -1393,7 +1794,7 @@ class NaivesRepository {
         entityId: stamped.id,
         opType: PendingOpType.upsert,
         payload: stamped.toMap(),
-        updatedAtMs: nowMs,
+        updatedAtMs: causalMs,
         householdId: stamped.householdId,
         ownerUserId: stamped.ownerUserId,
       );
@@ -1401,12 +1802,16 @@ class NaivesRepository {
   }
 
   Future<void> deleteHolding(String holdingId) async {
-    final nowMs = _nowUtcMs();
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('portfolio_holdings', holdingId);
+      final nowMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
       await driftDb.executeUpdate(
-        'UPDATE portfolio_holdings SET deleted_at_ms = ?, updated_at_ms = ? WHERE id = ?',
-        [nowMs, nowMs, holdingId],
+        'UPDATE portfolio_holdings SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [nowMs, nowMs, updBy, updName, holdingId],
       );
       await _enqueuePendingOp(
         entityTable: 'portfolio_holdings',
@@ -1416,6 +1821,8 @@ class NaivesRepository {
           'id': holdingId,
           'deleted_at_ms': nowMs,
           'updated_at_ms': nowMs,
+          'updated_by_user_id': updBy,
+          'updated_by_name': updName,
         },
         updatedAtMs: nowMs,
         householdId: (existing?['household_id'] as String?) ?? _householdId,
@@ -1425,14 +1832,28 @@ class NaivesRepository {
   }
 
   Future<void> insertPortfolioActivity(PortfolioActivity activity) async {
-    final nowMs = _nowUtcMs();
-    final stamped = activity.copyWith(
-      householdId: activity.householdId ?? _householdId,
-      ownerUserId: activity.ownerUserId ?? _ownerUserId,
-      updatedAtMs: nowMs,
-      clearDeletedAtMs: true,
-    );
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('portfolio_activities', activity.id);
+      final causalMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final creatorId = (existing?['created_by_user_id'] as String?) ??
+          activity.createdByUserId ??
+          activity.ownerUserId ??
+          _ownerUserId;
+      final creatorName = ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+          ? (existing!['created_by_name'] as String).trim()
+          : (activity.createdByName.trim().isNotEmpty
+              ? activity.createdByName.trim()
+              : _actorDisplayName);
+      final stamped = activity.copyWith(
+        householdId: (existing?['household_id'] as String?) ?? activity.householdId ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? activity.ownerUserId ?? _ownerUserId,
+        createdByUserId: creatorId,
+        createdByName: creatorName,
+        updatedByUserId: _ownerUserId ?? activity.updatedByUserId ?? creatorId,
+        updatedByName: _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName,
+        updatedAtMs: causalMs,
+        clearDeletedAtMs: true,
+      );
       await driftDb.upsertRow(
         'portfolio_activities',
         'id',
@@ -1444,20 +1865,126 @@ class NaivesRepository {
         entityId: stamped.id,
         opType: PendingOpType.upsert,
         payload: stamped.toMap(),
-        updatedAtMs: nowMs,
+        updatedAtMs: causalMs,
         householdId: stamped.householdId,
         ownerUserId: stamped.ownerUserId,
       );
     });
   }
 
-  Future<void> deletePortfolioActivity(String activityId) async {
+  /// Atomically inserts a portfolio activity and recalculates the parent holding's
+  /// quantity, weighted average cost, and frozen USD/IDR trade FX rate in ONE DB transaction.
+  Future<void> recordPortfolioActivityAndUpdateHolding({
+    required PortfolioActivity activity,
+    required int liveUsdIdr,
+  }) async {
     final nowMs = _nowUtcMs();
+    final nowTs = clock.nowIsoTimestamp();
+    await driftDb.transaction(() async {
+      final actStamped = activity.copyWith(
+        householdId: activity.householdId ?? _householdId,
+        ownerUserId: activity.ownerUserId ?? _ownerUserId,
+        createdByUserId: activity.createdByUserId ?? _ownerUserId,
+        createdByName: activity.createdByName.isNotEmpty
+            ? activity.createdByName
+            : _actorDisplayName,
+        updatedByUserId: _ownerUserId ?? activity.updatedByUserId,
+        updatedByName: _actorDisplayName.isNotEmpty
+            ? _actorDisplayName
+            : activity.createdByName,
+        updatedAtMs: nowMs,
+        clearDeletedAtMs: true,
+      );
+      await driftDb.upsertRow(
+        'portfolio_activities',
+        'id',
+        actStamped.id,
+        actStamped.toMap(),
+      );
+      await _enqueuePendingOp(
+        entityTable: 'portfolio_activities',
+        entityId: actStamped.id,
+        opType: PendingOpType.upsert,
+        payload: actStamped.toMap(),
+        updatedAtMs: nowMs,
+        householdId: actStamped.householdId,
+        ownerUserId: actStamped.ownerUserId,
+      );
+
+      final hRows = await driftDb.queryMaps(
+        'SELECT * FROM portfolio_holdings WHERE id = ? AND deleted_at_ms IS NULL LIMIT 1',
+        [activity.holdingId],
+      );
+      if (hRows.isEmpty) return;
+      final h = PortfolioHolding.fromMap(hRows.first);
+      var qty = h.quantity;
+      var avg = h.avgCostNative;
+      var tradeFx = h.tradeFxRate;
+      if (activity.activityType == PortfolioActivityType.buy &&
+          activity.quantity > 0) {
+        final prevCostNative = qty * avg;
+        final newCostNative =
+            (activity.quantity * activity.unitPriceNative) + activity.feeNative;
+        final nextQty = qty + activity.quantity;
+        if (h.currency == Currency.usd && nextQty > 0) {
+          final prevCostIdr = prevCostNative * tradeFx;
+          final addCostIdr =
+              newCostNative * (activity.fxRate > 0 ? activity.fxRate : liveUsdIdr);
+          final totalNative = prevCostNative + newCostNative;
+          if (totalNative > 0) {
+            tradeFx = ((prevCostIdr + addCostIdr) / totalNative).round();
+          }
+        }
+        qty = nextQty;
+        avg = nextQty > 0 ? (prevCostNative + newCostNative) / nextQty : avg;
+      } else if (activity.activityType == PortfolioActivityType.sell &&
+          activity.quantity > 0) {
+        qty = (qty - activity.quantity).clamp(0.0, double.infinity);
+        if (qty == 0) {
+          avg = 0;
+        }
+      }
+
+      final updatedHolding = h.copyWith(
+        quantity: qty,
+        avgCostNative: avg,
+        tradeFxRate: tradeFx,
+        updatedAt: nowTs,
+        updatedByUserId: _ownerUserId ?? h.updatedByUserId,
+        updatedByName: _actorDisplayName.isNotEmpty
+            ? _actorDisplayName
+            : h.updatedByName,
+        updatedAtMs: nowMs,
+      );
+      await driftDb.upsertRow(
+        'portfolio_holdings',
+        'id',
+        updatedHolding.id,
+        updatedHolding.toMap(),
+      );
+      await _enqueuePendingOp(
+        entityTable: 'portfolio_holdings',
+        entityId: updatedHolding.id,
+        opType: PendingOpType.upsert,
+        payload: updatedHolding.toMap(),
+        updatedAtMs: nowMs,
+        householdId: updatedHolding.householdId,
+        ownerUserId: updatedHolding.ownerUserId,
+      );
+    });
+  }
+
+  Future<void> deletePortfolioActivity(String activityId) async {
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('portfolio_activities', activityId);
+      final nowMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
       await driftDb.executeUpdate(
-        'UPDATE portfolio_activities SET deleted_at_ms = ?, updated_at_ms = ? WHERE id = ?',
-        [nowMs, nowMs, activityId],
+        'UPDATE portfolio_activities SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [nowMs, nowMs, updBy, updName, activityId],
       );
       await _enqueuePendingOp(
         entityTable: 'portfolio_activities',
@@ -1467,6 +1994,8 @@ class NaivesRepository {
           'id': activityId,
           'deleted_at_ms': nowMs,
           'updated_at_ms': nowMs,
+          'updated_by_user_id': updBy,
+          'updated_by_name': updName,
         },
         updatedAtMs: nowMs,
         householdId: (existing?['household_id'] as String?) ?? _householdId,
@@ -1507,8 +2036,12 @@ class NaivesRepository {
           createdAt: nowTs,
           updatedAt: nowTs,
           householdId: account.householdId ?? _householdId,
-          ownerUserId: account.ownerUserId ?? _ownerUserId,
+          ownerUserId: _ownerUserId ?? account.ownerUserId,
           visibility: account.visibility,
+          createdByUserId: _ownerUserId ?? account.ownerUserId,
+          createdByName: _actorDisplayName,
+          updatedByUserId: _ownerUserId ?? account.ownerUserId,
+          updatedByName: _actorDisplayName,
           updatedAtMs: nowMs,
         );
         await driftDb.insertIgnoreRow('transactions', tx.toDbMap());
@@ -1554,8 +2087,12 @@ class NaivesRepository {
         adjustmentTxId: adjTx?.id,
         note: note,
         householdId: account.householdId ?? _householdId,
-        ownerUserId: account.ownerUserId ?? _ownerUserId,
+        ownerUserId: _ownerUserId ?? account.ownerUserId,
         visibility: account.visibility,
+        createdByUserId: _ownerUserId ?? account.ownerUserId,
+        createdByName: _actorDisplayName,
+        updatedByUserId: _ownerUserId ?? account.ownerUserId,
+        updatedByName: _actorDisplayName,
         updatedAtMs: nowMs,
       );
       await driftDb.insertIgnoreRow('reconciliation_logs', rlog.toMap());
@@ -1664,6 +2201,10 @@ class NaivesRepository {
         updatedAt: nowTs,
         householdId: _householdId,
         ownerUserId: _ownerUserId,
+        createdByUserId: _ownerUserId,
+        createdByName: _actorDisplayName,
+        updatedByUserId: _ownerUserId,
+        updatedByName: _actorDisplayName,
         updatedAtMs: nowMs,
       );
 
@@ -1704,24 +2245,88 @@ class NaivesRepository {
   }
 
   // --- MONTHLY CLOSINGS & SOFT PERIOD LOCK ---
+  Future<void> _syncLockStateForPeriod({
+    required String periodYm,
+    required bool locked,
+    required int nowMs,
+    required String nowTs,
+  }) async {
+    final lockVal = locked ? 1 : 0;
+    final affected = await driftDb.queryMaps(
+      'SELECT * FROM transactions WHERE tx_date LIKE ? AND deleted_at_ms IS NULL AND is_locked != ?',
+      ['$periodYm%', lockVal],
+    );
+    if (affected.isEmpty) return;
+    await driftDb.executeUpdate(
+      "UPDATE transactions SET is_locked = ?, updated_at = ?, updated_at_ms = ?, updated_by_user_id = COALESCE(?, updated_by_user_id), updated_by_name = CASE WHEN ? != '' THEN ? ELSE updated_by_name END WHERE tx_date LIKE ? AND deleted_at_ms IS NULL AND is_locked != ?",
+      [
+        lockVal,
+        nowTs,
+        nowMs,
+        _ownerUserId,
+        _actorDisplayName,
+        _actorDisplayName,
+        '$periodYm%',
+        lockVal,
+      ],
+    );
+    for (final row in affected) {
+      final updatedPayload = Map<String, Object?>.from(row)
+        ..['is_locked'] = lockVal
+        ..['updated_at'] = nowTs
+        ..['updated_at_ms'] = nowMs;
+      if (_ownerUserId != null) {
+        updatedPayload['updated_by_user_id'] = _ownerUserId;
+      }
+      if (_actorDisplayName.isNotEmpty) {
+        updatedPayload['updated_by_name'] = _actorDisplayName;
+      }
+      await _enqueuePendingOp(
+        entityTable: 'transactions',
+        entityId: row['id'] as String,
+        opType: PendingOpType.upsert,
+        payload: updatedPayload,
+        updatedAtMs: nowMs,
+        householdId: (row['household_id'] as String?) ?? _householdId,
+        ownerUserId: (row['owner_user_id'] as String?) ?? _ownerUserId,
+      );
+    }
+  }
+
   Future<void> saveMonthlyClosing(MonthlyClosing closing) async {
     final nowMs = _nowUtcMs();
-    final stamped = closing.copyWith(
-      householdId: closing.householdId ?? _householdId,
-      ownerUserId: closing.ownerUserId ?? _ownerUserId,
-      updatedAtMs: nowMs,
-      clearDeletedAtMs: true,
-    );
+    final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('monthly_closings', closing.periodYm);
+      final creatorId = (existing?['created_by_user_id'] as String?) ??
+          closing.createdByUserId ??
+          _ownerUserId;
+      final creatorName = ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+          ? (existing!['created_by_name'] as String).trim()
+          : (closing.createdByName.trim().isNotEmpty
+              ? closing.createdByName.trim()
+              : _actorDisplayName);
+      final stamped = closing.copyWith(
+        householdId: (existing?['household_id'] as String?) ?? closing.householdId ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? closing.ownerUserId ?? _ownerUserId,
+        createdByUserId: creatorId,
+        createdByName: creatorName,
+        updatedByUserId: _ownerUserId ?? creatorId,
+        updatedByName: _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName,
+        updatedAtMs: nowMs,
+        clearDeletedAtMs: true,
+      );
       await driftDb.upsertRow(
         'monthly_closings',
         'period_ym',
         stamped.periodYm,
         stamped.toMap(),
       );
-      await driftDb.executeUpdate(
-        'UPDATE transactions SET is_locked = ?, updated_at_ms = ? WHERE tx_date LIKE ? AND deleted_at_ms IS NULL',
-        [stamped.isLocked ? 1 : 0, nowMs, '${stamped.periodYm}%'],
+      await _syncLockStateForPeriod(
+        periodYm: stamped.periodYm,
+        locked: stamped.isLocked,
+        nowMs: nowMs,
+        nowTs: nowTs,
       );
       await _enqueuePendingOp(
         entityTable: 'monthly_closings',
@@ -1737,24 +2342,30 @@ class NaivesRepository {
 
   Future<void> setMonthlyClosingLock(String periodYm, bool locked) async {
     final nowMs = _nowUtcMs();
+    final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('monthly_closings', periodYm);
       await driftDb.executeUpdate(
-        'UPDATE monthly_closings SET is_locked = ?, updated_at_ms = ? WHERE period_ym = ?',
-        [locked ? 1 : 0, nowMs, periodYm],
+        "UPDATE monthly_closings SET is_locked = ?, updated_at_ms = ?, updated_by_user_id = COALESCE(?, updated_by_user_id), updated_by_name = CASE WHEN ? != '' THEN ? ELSE updated_by_name END WHERE period_ym = ?",
+        [locked ? 1 : 0, nowMs, _ownerUserId, _actorDisplayName, _actorDisplayName, periodYm],
       );
-      await driftDb.executeUpdate(
-        'UPDATE transactions SET is_locked = ?, updated_at_ms = ? WHERE tx_date LIKE ? AND deleted_at_ms IS NULL',
-        [locked ? 1 : 0, nowMs, '$periodYm%'],
+      await _syncLockStateForPeriod(
+        periodYm: periodYm,
+        locked: locked,
+        nowMs: nowMs,
+        nowTs: nowTs,
       );
       await _enqueuePendingOp(
         entityTable: 'monthly_closings',
         entityId: periodYm,
         opType: PendingOpType.upsert,
         payload: {
+          ...?existing,
           'period_ym': periodYm,
           'is_locked': locked ? 1 : 0,
           'updated_at_ms': nowMs,
+          if (_ownerUserId != null) 'updated_by_user_id': _ownerUserId,
+          if (_actorDisplayName.isNotEmpty) 'updated_by_name': _actorDisplayName,
         },
         updatedAtMs: nowMs,
         householdId: (existing?['household_id'] as String?) ?? _householdId,

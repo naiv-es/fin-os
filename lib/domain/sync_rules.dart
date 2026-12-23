@@ -90,6 +90,12 @@ class SyncableTables {
     'reconciliation_logs': {'note'},
   };
 
+  /// Columns stamped strictly by PostgreSQL triggers (never written by client).
+  static const Set<String> serverManagedColumns = {
+    'server_updated_at_ms',
+    'sync_seq',
+  };
+
   /// Orders `accounts` rows so parent funding accounts (`default_funding_account_id == null`)
   /// are always inserted/pushed before child credit cards referencing them.
   static List<T> sortAccountsForFkOrder<T>(
@@ -118,7 +124,9 @@ class SyncableTables {
     final nonNullTextCols = nonNullTextColumnsByTable[table] ?? const <String>{};
     final out = <String, dynamic>{};
     for (final entry in localRow.entries) {
-      if (entry.key == 'splits') continue;
+      if (entry.key == 'splits' || serverManagedColumns.contains(entry.key)) {
+        continue;
+      }
       final v = entry.value;
       if (boolCols.contains(entry.key) && v != null) {
         out[entry.key] = v is bool ? v : ((v as num).toInt() != 0);
@@ -157,6 +165,75 @@ class SyncableTables {
       }
     }
     return out;
+  }
+
+  /// Parses persisted per-table `server_updated_at_ms` cursor JSON safely.
+  static Map<String, int> parseSyncCursors(String rawJson) {
+    if (rawJson.trim().isEmpty) return <String, int>{};
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map) return <String, int>{};
+      final out = <String, int>{};
+      for (final entry in decoded.entries) {
+        final key = entry.key.toString();
+        final val = entry.value;
+        if (isKnown(key) && val is num && val.toInt() >= 0) {
+          out[key] = val.toInt();
+        }
+      }
+      return out;
+    } catch (_) {
+      return <String, int>{};
+    }
+  }
+
+  static String encodeSyncCursors(Map<String, int> cursors) {
+    final clean = <String, int>{};
+    for (final entry in cursors.entries) {
+      if (isKnown(entry.key) && entry.value > 0) {
+        clean[entry.key] = entry.value;
+      }
+    }
+    return jsonEncode(clean);
+  }
+
+  /// Applies a small lookback overlap window when pulling by `server_updated_at_ms`
+  /// so concurrent Postgres transactions committing slightly out-of-order are never skipped.
+  static int computePullSinceMs({
+    required int cursorServerMs,
+    int overlapMs = 10000,
+  }) {
+    if (cursorServerMs <= 0) return 0;
+    return cursorServerMs > overlapMs ? cursorServerMs - overlapMs : 0;
+  }
+
+  /// Clamps estimated `(serverNowMs - clientNowMs)` clock offset to +/- 365 days.
+  static int clampClockOffsetMs(int rawOffsetMs) {
+    const maxOffset = 365 * 24 * 60 * 60 * 1000;
+    if (rawOffsetMs > maxOffset) return maxOffset;
+    if (rawOffsetMs < -maxOffset) return -maxOffset;
+    return rawOffsetMs;
+  }
+
+  /// Resolves a human-readable author label preferring immutable `createdByName`,
+  /// then live `household_members` lookup by `createdByUserId` / `ownerUserId`.
+  static String resolveAuthorName({
+    String? createdByName,
+    String? createdByUserId,
+    String? ownerUserId,
+    Map<String, String> memberNamesById = const {},
+  }) {
+    final explicit = createdByName?.trim() ?? '';
+    if (explicit.isNotEmpty) return explicit;
+    if (createdByUserId != null && createdByUserId.isNotEmpty) {
+      final mapped = memberNamesById[createdByUserId]?.trim() ?? '';
+      if (mapped.isNotEmpty) return mapped;
+    }
+    if (ownerUserId != null && ownerUserId.isNotEmpty) {
+      final mapped = memberNamesById[ownerUserId]?.trim() ?? '';
+      if (mapped.isNotEmpty) return mapped;
+    }
+    return '';
   }
 }
 

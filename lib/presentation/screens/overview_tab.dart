@@ -108,8 +108,8 @@ class OverviewTab extends StatelessWidget {
     });
 
     final lensPillLabel = switch (store.activeLens) {
-      HouseholdLens.me => 'Me',
-      HouseholdLens.partner => 'Partner',
+      HouseholdLens.me => store.identity.selfName,
+      HouseholdLens.partner => store.identity.partnerName,
       HouseholdLens.household => 'Household',
     };
 
@@ -405,10 +405,15 @@ class OverviewTab extends StatelessWidget {
               _QuickPill(
                 icon: Icons.credit_card_rounded,
                 label: 'Pay CC',
-                onTap: () => onOpenQuickRecord(
-                  presetType: TxType.ccPayment,
-                  targetCcId: 'cc_bri',
-                ),
+                onTap: () {
+                  final activeCc = store.snapshot.accounts
+                      .where((a) => !a.isArchived && a.accountType == AccountType.cc)
+                      .toList();
+                  onOpenQuickRecord(
+                    presetType: TxType.ccPayment,
+                    targetCcId: activeCc.isNotEmpty ? activeCc.first.id : null,
+                  );
+                },
               ),
               const SizedBox(width: 6),
               _QuickPill(

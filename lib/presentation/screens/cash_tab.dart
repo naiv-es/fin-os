@@ -668,6 +668,17 @@ class _LedgerSubView extends StatelessWidget {
             ? store.ledgerFilterAcc
             : 'all';
 
+    final authorOptions = <String>{
+      store.identity.selfName,
+      store.identity.partnerName,
+      for (final n in store.memberNames.values)
+        if (n.trim().isNotEmpty) n.trim(),
+    }.toList();
+    final activeAuthor = store.ledgerAuthorFilter == 'all' ||
+            authorOptions.contains(store.ledgerAuthorFilter)
+        ? store.ledgerAuthorFilter
+        : 'all';
+
     final filtered = store.visibleTransactions.where((t) {
       if (activeFilterAcc != 'all' &&
           t.accountId != activeFilterAcc &&
@@ -679,6 +690,16 @@ class _LedgerSubView extends StatelessWidget {
       } else if (store.ledgerFilterType != 'all' &&
           t.txType.dbValue != store.ledgerFilterType) {
         return false;
+      }
+      if (activeAuthor != 'all') {
+        final author = store.resolveAuthorName(
+          createdByName: t.createdByName,
+          createdByUserId: t.createdByUserId,
+          ownerUserId: t.ownerUserId,
+        );
+        if (author.toLowerCase() != activeAuthor.toLowerCase()) {
+          return false;
+        }
       }
       if (q.isNotEmpty) {
         final catName = store.categoryById(t.categoryId).name.toLowerCase();
@@ -758,6 +779,27 @@ class _LedgerSubView extends StatelessWidget {
             ),
           ],
         ),
+        const SizedBox(height: 7),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final opt in ['all', ...authorOptions])
+                ChoiceChip(
+                  label: Text(
+                    opt == 'all' ? 'All Entries' : 'By $opt',
+                    style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+                  ),
+                  selected: activeAuthor == opt,
+                  onSelected: (_) => store.setLedgerAuthorFilter(opt),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+            ],
+          ),
+        ),
         const SizedBox(height: 10),
         if (filtered.isEmpty)
           NaivesSemanticCard(
@@ -790,6 +832,11 @@ class _LedgerSubView extends StatelessWidget {
           ...filtered.map((t) {
             final cat = store.categoryById(t.categoryId);
             final acc = store.accountById(t.accountId);
+            final authorName = store.resolveAuthorName(
+              createdByName: t.createdByName,
+              createdByUserId: t.createdByUserId,
+              ownerUserId: t.ownerUserId,
+            );
             final isSpouse = t.txType == TxType.spouseTransfer;
             final isIn = t.txType.isInflow ||
                 (isSpouse &&
@@ -855,6 +902,22 @@ class _LedgerSubView extends StatelessWidget {
                                   color: c.ink2,
                                 ),
                               ),
+                              if (authorName.isNotEmpty)
+                                NaivesPill(
+                                  text: authorName,
+                                  color: authorName.toLowerCase() == 'shella'
+                                      ? c.indigo
+                                      : c.sage,
+                                  background: authorName.toLowerCase() == 'shella'
+                                      ? c.indigoBg
+                                      : c.sageBg,
+                                ),
+                              if (t.visibility == RecordVisibility.private)
+                                NaivesPill(
+                                  text: 'Private',
+                                  color: c.ochre,
+                                  background: c.ochreBg,
+                                ),
                               if (isSpouse)
                                 NaivesPill(
                                   text: store.activeLens ==

@@ -148,15 +148,41 @@ abstract class HouseholdSyncGateway {
     required Map<String, dynamic> row,
   });
 
-  /// Pulls rows updated at or after [sinceMs] for [householdId] (RLS filters private rows).
+  /// Pulls rows updated at or after [sinceMs] (`server_updated_at_ms`) for [householdId]
+  /// ordered deterministically by `(server_updated_at_ms ASC, sync_seq ASC)`.
   Future<List<Map<String, dynamic>>> fetchDeltaRows({
     required String table,
     required String householdId,
     required int sinceMs,
   });
 
+  /// Returns authoritative PostgreSQL UTC epoch milliseconds (from `health_ping()`),
+  /// or `null` if unavailable.
+  Future<int?> fetchServerNowMs() async => null;
+
+  /// Returns the household's monotonic `ledger_epoch` (bumped on cloud reset-to-zero).
+  Future<int?> fetchHouseholdLedgerEpoch({
+    required String householdId,
+  }) async =>
+      null;
+
+  /// Returns `user_id -> display_name` map for current household members.
+  Future<Map<String, String>> fetchHouseholdMemberNames({
+    required String householdId,
+  }) async =>
+      const {};
+
+  /// Atomically wipes all 10 synced tables for [householdId] in Postgres and returns
+  /// the incremented `ledger_epoch`.
+  Future<int> resetHouseholdLedger({
+    required String householdId,
+  }) async {
+    throw UnsupportedError('Cloud reset is not implemented by this gateway.');
+  }
+
   /// Subscribes to Supabase Realtime `PostgresChanges` scoped by [householdId].
   Stream<RemoteChangeEvent> subscribeHouseholdChanges({
     required String householdId,
+    void Function(String status)? onStatus,
   });
 }

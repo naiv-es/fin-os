@@ -82,6 +82,7 @@ class NaivesStore extends ChangeNotifier {
   String _ledgerSearch = '';
   String _ledgerFilterAcc = 'all';
   String _ledgerFilterType = 'all';
+  String _ledgerAuthorFilter = 'all';
   String? _pendingDeepLink;
 
   bool get ready => _ready;
@@ -98,6 +99,47 @@ class NaivesStore extends ChangeNotifier {
   HouseholdLens get activeLens => _activeLens;
   String? get currentUserId =>
       syncEngine.session?.userId ?? _snapshot?.settings.ownerUserId;
+  Map<String, String> get memberNames => syncEngine.memberNames;
+  int get serverClockOffsetMs => syncEngine.serverClockOffsetMs;
+  int get lastServerSyncMs => syncEngine.lastServerSyncMs;
+  int get ledgerEpoch => syncEngine.ledgerEpoch;
+  String get effectiveActorName {
+    final sName = syncEngine.session?.displayName?.trim() ?? '';
+    if (sName.isNotEmpty) return sName;
+    final stored = _snapshot?.settings.actorDisplayName.trim() ?? '';
+    if (stored.isNotEmpty) return stored;
+    return identity.selfName;
+  }
+
+  /// True when the signed-in Supabase account role/name does not match this
+  /// device's expected auto-identity (e.g., Vian's email signed in on Web PWA).
+  bool get hasIdentityMismatch {
+    final sess = syncEngine.session;
+    if (sess == null || !sess.hasHousehold) return false;
+    final role = (sess.role ?? '').trim().toLowerCase();
+    final name = (sess.displayName ?? '').trim().toLowerCase();
+    if (role.isNotEmpty && role != identity.preferredRole.toLowerCase()) {
+      return true;
+    }
+    if (name.isNotEmpty &&
+        name != 'member' &&
+        name != identity.selfName.toLowerCase()) {
+      return true;
+    }
+    return false;
+  }
+
+  String resolveAuthorName({
+    String? createdByName,
+    String? createdByUserId,
+    String? ownerUserId,
+  }) =>
+      SyncableTables.resolveAuthorName(
+        createdByName: createdByName,
+        createdByUserId: createdByUserId,
+        ownerUserId: ownerUserId,
+        memberNamesById: syncEngine.memberNames,
+      );
 
   List<Account> get visibleAccounts => NaivesLedgerEngine.filterAccountsForLens(
         accounts: snapshot.accounts,
@@ -117,6 +159,7 @@ class NaivesStore extends ChangeNotifier {
         transactions: snapshot.transactions,
         visibleAccountIds: {for (final a in visibleAccounts) a.id},
         lens: _activeLens,
+        currentUserId: currentUserId,
       );
 
   List<PortfolioHolding> get visibleHoldings =>
@@ -134,6 +177,7 @@ class NaivesStore extends ChangeNotifier {
   String get ledgerSearch => _ledgerSearch;
   String get ledgerFilterAcc => _ledgerFilterAcc;
   String get ledgerFilterType => _ledgerFilterType;
+  String get ledgerAuthorFilter => _ledgerAuthorFilter;
   String? get pendingDeepLink => _pendingDeepLink;
 
   Future<void> _refreshPendingOpsCount() async {
@@ -143,12 +187,17 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<void> init({
-    bool includeDemoData = true,
+    bool includeDemoData = false,
     bool startWithSplash = true,
   }) async {
     _showSplash = startWithSplash;
     _selectedYm = clock.currentYm();
     await repository.init();
+    repository.setSyncIdentity(
+      householdId: repository.householdId,
+      ownerUserId: repository.ownerUserId,
+      actorDisplayName: identity.selfName,
+    );
     _snapshot = await repository.loadOrSeed(includeDemoData: includeDemoData);
     _recompute();
     await _refreshPendingOpsCount();
@@ -220,7 +269,10 @@ class NaivesStore extends ChangeNotifier {
     bool scheduleRemotePush = true,
   }) async {
     _snapshot = await repository.loadSnapshot() ??
-        NaivesSeedData.buildInitialSnapshot(clock: clock);
+        NaivesSeedData.buildInitialSnapshot(
+          clock: clock,
+          includeDemoData: false,
+        );
     _recompute();
     await _refreshPendingOpsCount();
     notifyListeners();
@@ -386,6 +438,11 @@ class NaivesStore extends ChangeNotifier {
 
   void setLedgerFilterType(String type) {
     _ledgerFilterType = type;
+    notifyListeners();
+  }
+
+  void setLedgerAuthorFilter(String author) {
+    _ledgerAuthorFilter = author;
     notifyListeners();
   }
 
@@ -578,42 +635,10 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<void> addPortfolioActivity(PortfolioActivity activity) async {
-    await repository.insertPortfolioActivity(activity);
-    // Recompute holding quantity & avg cost when BUY/SELL recorded.
-    final idx = snapshot.holdings.indexWhere((h) => h.id == activity.holdingId);
-    if (idx >= 0) {
-      final h = snapshot.holdings[idx];
-      var qty = h.quantity;
-      var avg = h.avgCostNative;
-      var tradeFx = h.tradeFxRate;
-      if (activity.activityType == PortfolioActivityType.buy &&
-          activity.quantity > 0) {
-        final prevCostNative = qty * avg;
-        final newCostNative =
-            (activity.quantity * activity.unitPriceNative) + activity.feeNative;
-        final nextQty = qty + activity.quantity;
-        if (h.currency == Currency.usd && nextQty > 0) {
-          final prevCostIdr = prevCostNative * tradeFx;
-          final addCostIdr = newCostNative *
-              (activity.fxRate > 0 ? activity.fxRate : settings.usdIdr);
-          final totalNative = prevCostNative + newCostNative;
-          if (totalNative > 0) {
-            tradeFx = ((prevCostIdr + addCostIdr) / totalNative).round();
-          }
-        }
-        qty = nextQty;
-        avg = nextQty > 0 ? (prevCostNative + newCostNative) / nextQty : avg;
-      } else if (activity.activityType == PortfolioActivityType.sell &&
-          activity.quantity > 0) {
-        qty = (qty - activity.quantity).clamp(0.0, double.infinity);
-      }
-      await repository.upsertHolding(h.copyWith(
-        quantity: qty,
-        avgCostNative: avg,
-        tradeFxRate: tradeFx,
-        updatedAt: clock.nowIsoTimestamp(),
-      ));
-    }
+    await repository.recordPortfolioActivityAndUpdateHolding(
+      activity: activity,
+      liveUsdIdr: settings.usdIdr,
+    );
     await reload();
   }
 
@@ -804,12 +829,54 @@ class NaivesStore extends ChangeNotifier {
     await reload();
   }
 
-  Future<void> resetBooks({required bool includeDemoData}) async {
+  Future<void> resetBooks({
+    required bool includeDemoData,
+    bool resetCloudHousehold = false,
+  }) async {
+    if (resetCloudHousehold && syncEngine.session?.hasHousehold == true) {
+      await syncEngine.resetCloudAndLocalLedger();
+      if (includeDemoData) {
+        final prev = settings;
+        final demo = NaivesSeedData.buildInitialSnapshot(
+          clock: clock,
+          includeDemoData: true,
+        );
+        await repository.replaceAll(
+          demo.copyWith(settings: prev),
+          recordOutbox: true,
+        );
+      }
+      await reload(scheduleRemotePush: includeDemoData);
+      return;
+    }
+    final prev = _snapshot?.settings ?? const NaivesSettings();
     final fresh = NaivesSeedData.buildInitialSnapshot(
       clock: clock,
       includeDemoData: includeDemoData,
     );
-    await repository.replaceAll(fresh);
-    await reload();
+    await repository.replaceAll(
+      fresh.copyWith(
+        settings: fresh.settings.copyWith(
+          themeMode: prev.themeMode,
+          mascotMode: prev.mascotMode,
+          privacyMode: prev.privacyMode,
+          biometricLock: prev.biometricLock,
+          ocrProvider: prev.ocrProvider,
+          ocrModel: prev.ocrModel,
+          ocrBaseUrl: prev.ocrBaseUrl,
+          notificationsEnabled: prev.notificationsEnabled,
+          householdSyncEnabled: prev.householdSyncEnabled,
+          householdId: prev.householdId,
+          ownerUserId: prev.ownerUserId,
+          actorDisplayName: prev.actorDisplayName,
+          serverClockOffsetMs: prev.serverClockOffsetMs,
+          ledgerEpoch: prev.ledgerEpoch,
+          lastSyncMs: 0,
+          lastServerSyncMs: 0,
+          syncCursorsJson: '{}',
+        ),
+      ),
+    );
+    await reload(scheduleRemotePush: false);
   }
 }
