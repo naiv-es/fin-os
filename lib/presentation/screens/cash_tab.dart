@@ -6,7 +6,9 @@ import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
+import '../theme/naives_typography.dart';
 import '../widgets/household_lens_switcher.dart';
+import '../widgets/kakeibo_pickers.dart';
 import 'crud_sheets.dart';
 import 'quick_record_sheet.dart';
 import 'reconcile_sheet.dart';
@@ -58,11 +60,10 @@ class CashTab extends StatelessWidget {
                   'Cashflow & Cards',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 16.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.3,
-                    color: c.ink,
+                  style: NaivesTypography.display(
+                    context,
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
@@ -103,7 +104,7 @@ class CashTab extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           NaivesSegmentBar(
-            labels: const ['Wallets & CC', 'Cicilan', 'Ledger'],
+            labels: const ['Accounts', 'Cicilan', 'Ledger'],
             selectedIndex: store.cashSubIndex,
             onChanged: store.setCashSub,
           ),
@@ -725,28 +726,15 @@ class _LedgerSubView extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
-                isExpanded: true,
-                initialValue: activeFilterAcc,
-                decoration: const InputDecoration(labelText: 'Account'),
-                items: [
-                  const DropdownMenuItem(
-                    value: 'all',
-                    child: Text('All Accounts'),
-                  ),
-                  ...visibleAccs.map((a) => DropdownMenuItem(
-                        value: a.id,
-                        child: Text(
-                          a.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      )),
-                ],
-                onChanged: (v) {
-                  if (v != null) store.setLedgerFilterAcc(v);
-                },
+              child: AccountDropdownField(
+                accounts: visibleAccs,
+                selectedId: activeFilterAcc,
+                positions: store.computed.positions,
+                masked: masked,
+                label: 'Account',
+                allowAllOption: true,
+                compact: true,
+                onSelected: store.setLedgerFilterAcc,
               ),
             ),
             const SizedBox(width: 8),
@@ -831,145 +819,151 @@ class _LedgerSubView extends StatelessWidget {
             ),
           )
         else
-          ...filtered.map((t) {
-            final cat = store.categoryById(t.categoryId);
-            final acc = store.accountById(t.accountId);
-            final authorName = store.resolveAuthorName(
-              createdByName: t.createdByName,
-              createdByUserId: t.createdByUserId,
-              ownerUserId: t.ownerUserId,
-            );
-            final isSpouse = t.txType == TxType.spouseTransfer;
-            final isIn = t.txType.isInflow ||
-                (isSpouse &&
-                    store.activeLens != HouseholdLens.household &&
-                    t.toAccountId != null &&
-                    validAccIds.contains(t.toAccountId) &&
-                    !validAccIds.contains(t.accountId));
-            final isNeutral = t.txType.isBalanceSheetTransfer ||
-                (isSpouse && store.activeLens == HouseholdLens.household);
-            final strip = isIn
-                ? c.sage
-                : isNeutral
-                    ? c.indigo
-                    : t.isUntraced
-                        ? c.ochre
-                        : c.vermilion;
-            final prefix = isIn
-                ? '+'
-                : isNeutral
-                    ? ''
-                    : (t.txType == TxType.reconciliationAdj &&
-                            t.reconciliationSignedDeltaIdr > 0
+          KakeiboPaperSheet(
+            children: [
+              for (final t in filtered)
+                Builder(
+                  builder: (_) {
+                    final cat = store.categoryById(t.categoryId);
+                    final acc = store.accountById(t.accountId);
+                    final authorName = store.resolveAuthorName(
+                      createdByName: t.createdByName,
+                      createdByUserId: t.createdByUserId,
+                      ownerUserId: t.ownerUserId,
+                    );
+                    final isSpouse = t.txType == TxType.spouseTransfer;
+                    final isIn = t.txType.isInflow ||
+                        (isSpouse &&
+                            store.activeLens != HouseholdLens.household &&
+                            t.toAccountId != null &&
+                            validAccIds.contains(t.toAccountId) &&
+                            !validAccIds.contains(t.accountId));
+                    final isNeutral = t.txType.isBalanceSheetTransfer ||
+                        (isSpouse && store.activeLens == HouseholdLens.household);
+                    final strip = isIn
+                        ? c.sage
+                        : isNeutral
+                            ? c.indigo
+                            : t.isUntraced
+                                ? c.ochre
+                                : c.vermilion;
+                    final prefix = isIn
                         ? '+'
-                        : '-');
-
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: NaivesSemanticCard(
-                stripColor: strip,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
-                onTap: () => onEditTx(t),
-                child: Row(
-                  children: [
-                    _EmoBadge(isSpouse ? '💞' : cat.emoticon),
-                    const SizedBox(width: 9),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            t.merchant,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: c.ink,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Wrap(
-                            spacing: 5,
-                            runSpacing: 3,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              NaivesPill(text: acc?.institution ?? t.accountId),
-                              Text(
-                                t.txDate,
-                                style: NaivesTheme.tabular(
-                                  context,
-                                  fontSize: 10,
-                                  color: c.ink2,
-                                ),
+                        : isNeutral
+                            ? ''
+                            : (t.txType == TxType.reconciliationAdj &&
+                                    t.reconciliationSignedDeltaIdr > 0
+                                ? '+'
+                                : '-');
+                    final isMarshella = authorName.toLowerCase().contains('shella');
+                    return InkWell(
+                      onTap: () => onEditTx(t),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 11,
+                        ),
+                        child: Row(
+                          children: [
+                            _EmoBadge(isSpouse ? '💞' : cat.emoticon),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    t.merchant,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: NaivesTypography.uiText(
+                                      context,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Wrap(
+                                    spacing: 5,
+                                    runSpacing: 3,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      NaivesPill(text: acc?.institution ?? t.accountId),
+                                      Text(
+                                        t.txDate,
+                                        style: NaivesTypography.money(
+                                          context,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w500,
+                                          color: c.ink2,
+                                        ),
+                                      ),
+                                      if (authorName.isNotEmpty)
+                                        NaivesPill(
+                                          text: authorName,
+                                          color: isMarshella ? c.sakura : c.sage,
+                                          background: isMarshella
+                                              ? c.sakuraBg
+                                              : c.sageBg,
+                                        ),
+                                      if (t.visibility == RecordVisibility.private)
+                                        NaivesPill(
+                                          text: 'Private',
+                                          color: c.ochre,
+                                          background: c.ochreBg,
+                                        ),
+                                      if (isSpouse)
+                                        NaivesPill(
+                                          text: store.activeLens ==
+                                                  HouseholdLens.household
+                                              ? 'Spouse • Net Rp 0'
+                                              : 'Spouse',
+                                          color: c.indigo,
+                                          background: c.indigoBg,
+                                        ),
+                                      if (t.splits.isNotEmpty)
+                                        NaivesPill(
+                                          text: 'Split',
+                                          color: c.indigo,
+                                          background: c.indigoBg,
+                                        ),
+                                      if (t.feeIdr > 0)
+                                        NaivesPill(
+                                          text:
+                                              'Fee ${IdrFormatters.formatCompactRp(t.feeIdr, masked: masked)}',
+                                          color: c.ochre,
+                                          background: c.ochreBg,
+                                        ),
+                                      if (t.isUntraced)
+                                        NaivesPill(
+                                          text: 'Untraced',
+                                          color: c.ochre,
+                                          background: c.ochreBg,
+                                        ),
+                                    ],
+                                  ),
+                                ],
                               ),
-                              if (authorName.isNotEmpty)
-                                NaivesPill(
-                                  text: authorName,
-                                  color: authorName.toLowerCase() == 'shella'
-                                      ? c.indigo
-                                      : c.sage,
-                                  background: authorName.toLowerCase() == 'shella'
-                                      ? c.indigoBg
-                                      : c.sageBg,
-                                ),
-                              if (t.visibility == RecordVisibility.private)
-                                NaivesPill(
-                                  text: 'Private',
-                                  color: c.ochre,
-                                  background: c.ochreBg,
-                                ),
-                              if (isSpouse)
-                                NaivesPill(
-                                  text: store.activeLens ==
-                                          HouseholdLens.household
-                                      ? 'Spouse • Net Rp 0'
-                                      : 'Spouse',
-                                  color: c.indigo,
-                                  background: c.indigoBg,
-                                ),
-                              if (t.splits.isNotEmpty)
-                                NaivesPill(
-                                  text: 'Split',
-                                  color: c.indigo,
-                                  background: c.indigoBg,
-                                ),
-                              if (t.feeIdr > 0)
-                                NaivesPill(
-                                  text:
-                                      'Fee ${IdrFormatters.formatCompactRp(t.feeIdr, masked: masked)}',
-                                  color: c.ochre,
-                                  background: c.ochreBg,
-                                ),
-                              if (t.isUntraced)
-                                NaivesPill(
-                                  text: 'Untraced',
-                                  color: c.ochre,
-                                  background: c.ochreBg,
-                                ),
-                            ],
-                          ),
-                        ],
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '$prefix${IdrFormatters.formatRp(t.amountIdr, masked: masked)}',
+                              style: NaivesTypography.money(
+                                context,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: strip,
+                              ),
+                            ),
+                            const SizedBox(width: 3),
+                            Icon(Icons.chevron_right_rounded, color: c.ink3, size: 18),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '$prefix${IdrFormatters.formatRp(t.amountIdr, masked: masked)}',
-                      style: NaivesTheme.tabular(
-                        context,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: strip,
-                      ),
-                    ),
-                    const SizedBox(width: 3),
-                    Icon(Icons.chevron_right_rounded, color: c.ink3, size: 18),
-                  ],
+                    );
+                  },
                 ),
-              ),
-            );
-          }),
+            ],
+          ),
       ],
     );
   }

@@ -230,7 +230,7 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                             }),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: c.sage,
-                      foregroundColor: const Color(0xFF101412),
+                      foregroundColor: c.onPrimary,
                       elevation: 0,
                       minimumSize: const Size(0, 44),
                     ),
@@ -288,7 +288,7 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                       }),
               style: ElevatedButton.styleFrom(
                 backgroundColor: c.sage,
-                foregroundColor: const Color(0xFF101412),
+                foregroundColor: c.onPrimary,
                 elevation: 0,
                 minimumSize: const Size(0, 44),
               ),
@@ -427,7 +427,7 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                             }),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: c.sage,
-                      foregroundColor: const Color(0xFF101412),
+                      foregroundColor: c.onPrimary,
                       elevation: 0,
                       minimumSize: const Size(0, 42),
                     ),

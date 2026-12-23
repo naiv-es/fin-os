@@ -11,10 +11,14 @@ import 'package:fin_os/domain/wib_clock.dart';
 import 'package:fin_os/main.dart';
 import 'package:fin_os/presentation/mascot/naives_mascot.dart';
 import 'package:fin_os/presentation/state/naives_store.dart';
+import 'package:fin_os/presentation/theme/naives_theme.dart';
+import 'package:fin_os/presentation/widgets/kakeibo_pickers.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  GoogleFonts.config.allowRuntimeFetching = false;
   final fixedClock = WibClock(
     nowUtc: () => DateTime.utc(2026, 12, 22, 5, 0, 0),
   );
@@ -266,17 +270,29 @@ void main() {
           expect(find.text('Wealth & Portfolio'), findsOneWidget);
           expect(tester.takeException(), isNull);
 
-          // Tools tab -> Close, Import, Vault, Mascot
+          // Tools tab -> Close, Import, Vault (with embedded Mascot Showcase)
           await tester.tap(find.text('Tools'));
           await tester.pumpAndSettle();
           expect(find.text('Tools, Close & Identity'), findsOneWidget);
           expect(tester.takeException(), isNull);
 
-          for (final subLbl in ['Import', 'Vault', 'Mascot', 'Close']) {
+          for (final subLbl in ['Import', 'Vault', 'Close']) {
             await tester.tap(find.text(subLbl));
             await tester.pumpAndSettle();
             expect(tester.takeException(), isNull);
+            if (subLbl == 'Vault') {
+              expect(find.text('3D FLOATING CHIBI HERO'), findsOneWidget);
+            }
+            final horizScrolls = tester
+                .widgetList<SingleChildScrollView>(
+                  find.byType(SingleChildScrollView),
+                )
+                .where((s) => s.scrollDirection == Axis.horizontal);
+            expect(horizScrolls, isEmpty);
           }
+
+          // Zero overlapping FloatingActionButtons anywhere in the shell
+          expect(find.byType(FloatingActionButton), findsNothing);
 
           // Back to Overview
           await tester.tap(find.text('Overview'));
@@ -418,5 +434,117 @@ void main() {
       await store.repository.close();
       store.dispose();
     });
+  });
+
+  group('v5.0 Tokyo Kakeibo — Pickers, Themes & Zero Horizontal Scroll', () {
+    test('Washi Daylight & Sumi Night palette tokens match specification', () {
+      expect(NaivesColors.washiLight.canvas, const Color(0xFFF7F3E9));
+      expect(NaivesColors.washiLight.surface, const Color(0xFFFFFEFB));
+      expect(NaivesColors.washiLight.sage, const Color(0xFF24594C));
+      expect(NaivesColors.washiLight.onPrimary, const Color(0xFFFAF7F0));
+      expect(NaivesColors.washiLight.vermilion, const Color(0xFFC84A32));
+      expect(NaivesColors.washiLight.indigo, const Color(0xFF294A78));
+      expect(NaivesColors.washiLight.ochre, const Color(0xFFB68635));
+      expect(NaivesColors.washiLight.sakura, const Color(0xFFC97B8E));
+
+      expect(NaivesColors.sumiDark.canvas, const Color(0xFF0C0E11));
+      expect(NaivesColors.sumiDark.surface, const Color(0xFF15181E));
+      expect(NaivesColors.sumiDark.sage, const Color(0xFF4DA889));
+      expect(NaivesColors.sumiDark.onPrimary, const Color(0xFF0A1410));
+      expect(NaivesColors.sumiDark.vermilion, const Color(0xFFE56B57));
+      expect(NaivesColors.sumiDark.indigo, const Color(0xFF6F9EE0));
+      expect(NaivesColors.sumiDark.ochre, const Color(0xFFE2B25C));
+      expect(NaivesColors.sumiDark.sakura, const Color(0xFFE2A3B0));
+    });
+
+    testWidgets(
+      'AccountDropdownField, CategoryDropdownField, MonthDropdownPill & LensDropdownPill open sheets cleanly with 0 horizontal scrolls in Quick Record',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        tester.platformDispatcher.textScaleFactorTestValue = 1.15;
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(disableAnimations: true);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          tester.platformDispatcher.clearTextScaleFactorTestValue();
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
+        });
+
+        late NaivesStore store;
+        await tester.runAsync(() async {
+          store = await buildTestStore(startWithSplash: false);
+        });
+
+        await tester.pumpWidget(
+          NaivesAccountantApp(storeOverride: store, startWithSplash: false),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Header LensDropdownPill switches to Partner (Marshella persona!)
+        expect(find.byType(LensDropdownPill), findsOneWidget);
+        await tester.tap(find.byType(LensDropdownPill));
+        await tester.pumpAndSettle();
+        expect(find.text('Ledger Lens'), findsOneWidget);
+        await tester.tap(find.text('Shella').last);
+        await tester.pumpAndSettle();
+        expect(store.activeLens, HouseholdLens.partner);
+        expect(store.activeMascotPersona, MascotPersona.marshella);
+
+        // 2. Open Quick Record -> verify ZERO horizontal scroll strips + test Account & Category pickers
+        await tester.tap(find.byIcon(Icons.add_rounded));
+        await tester.pumpAndSettle();
+        final horizScrolls = tester
+            .widgetList<SingleChildScrollView>(
+              find.byType(SingleChildScrollView),
+            )
+            .where((s) => s.scrollDirection == Axis.horizontal);
+        expect(horizScrolls, isEmpty);
+
+        // AccountDropdownField opens grouped sheet
+        await tester.tap(find.byType(AccountDropdownField).first);
+        await tester.pumpAndSettle();
+        expect(find.text('LIQUID BANKS'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('CREDIT CARDS & LOANS'),
+          150,
+          scrollable: find.byType(Scrollable).last,
+        );
+        expect(find.text('CREDIT CARDS & LOANS'), findsOneWidget);
+        await tester.drag(find.byType(ListView).last, const Offset(0, 600));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Krom Tabungan Utama').last);
+        await tester.pumpAndSettle();
+
+        // CategoryDropdownField opens 3-column emoticon grid sheet
+        await tester.tap(find.byType(CategoryDropdownField).first);
+        await tester.pumpAndSettle();
+        expect(find.text('Select Category'), findsOneWidget);
+        expect(find.byType(GridView), findsWidgets);
+        await tester.tap(find.text('Daily Meals').last);
+        await tester.pumpAndSettle();
+
+        // Close Quick Record
+        await tester.tap(find.byIcon(Icons.close_rounded));
+        await tester.pumpAndSettle();
+
+        // 3. Test MonthDropdownPill opens 12-month jump list
+        await tester.ensureVisible(find.byType(MonthDropdownPill));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Dec 2026').last);
+        await tester.pumpAndSettle();
+        expect(find.text('Jump to Month'), findsOneWidget);
+        await tester.tap(find.text('Nov 2026'));
+        await tester.pumpAndSettle();
+        expect(store.selectedYm, '2026-11');
+
+        expect(tester.takeException(), isNull);
+        await tester.runAsync(() async {
+          await store.repository.close();
+          store.dispose();
+        });
+      },
+    );
   });
 }

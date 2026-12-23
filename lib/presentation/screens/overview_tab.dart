@@ -7,13 +7,20 @@ import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
+import '../theme/naives_typography.dart';
 import '../widgets/household_lens_switcher.dart';
 import '../widgets/ios_pwa_install_hint.dart';
+import '../widgets/kakeibo_pickers.dart';
 import '../widgets/naives_charts.dart';
+import '../widgets/naives_wordmark.dart';
 import 'quick_record_sheet.dart';
 
-/// Tab 1: Overview — Companion Strip, Pending Inbox Banner, Net Worth Hero + Sparkline,
-/// 4-Pill Quick Strip, Safe-to-Spend Pace Bar, Monthly Cashflow + 6M Bars, Category Donut, FIRE Progress.
+/// Tab 1: Overview — Tokyo Kakeibo Craft (v5.0):
+/// - Greeting & Grade *Hanko* Ribbon + `54dp` floating persona mascot
+/// - Unified Net Worth Ledger Card (`30sp` tabular hero, hairline 3-col KPI strip, Sparkline)
+/// - Compact 4-Action Utility Bar (`OCR | Move | Pay CC | Close`)
+/// - Combined Safe-to-Spend Pace & Monthly Cashflow *Kakeibo* ledger card + `MonthDropdownPill`
+/// - Minimalist Spending Breakdown Ring & FIRE Progress card
 class OverviewTab extends StatelessWidget {
   const OverviewTab({
     super.key,
@@ -32,6 +39,9 @@ class OverviewTab extends StatelessWidget {
     final comp = store.computed;
     final masked = store.settings.privacyMode;
     final pendingCount = store.activePendingCaptures.length;
+    final palette = c.isDark
+        ? InteractiveDonutChart.darkPalette
+        : InteractiveDonutChart.palette;
 
     final isAlert = comp.surplusIdr < 0 ||
         comp.maxCcUtilizationPct >= 60 ||
@@ -45,12 +55,13 @@ class OverviewTab extends StatelessWidget {
     final coreCap = store.settings.coreMonthlyBudgetIdr > 0
         ? store.settings.coreMonthlyBudgetIdr
         : 1;
-    final budgetUsedPct = ((comp.coreExpenseIdr / coreCap) * 100).round().clamp(0, 100);
+    final budgetUsedPct =
+        ((comp.coreExpenseIdr / coreCap) * 100).round().clamp(0, 100);
     final onPace = budgetUsedPct <= monthElapsedPct + 5;
 
-    // Sparkline points from monthly_closings + live current net worth.
-    final sortedClosings = List<MonthlyClosing>.from(store.snapshot.monthlyClosings)
-      ..sort((a, b) => a.periodYm.compareTo(b.periodYm));
+    final sortedClosings =
+        List<MonthlyClosing>.from(store.snapshot.monthlyClosings)
+          ..sort((a, b) => a.periodYm.compareTo(b.periodYm));
     final sparkPoints = <SparklinePoint>[
       for (final mc in sortedClosings)
         SparklinePoint(
@@ -64,13 +75,13 @@ class OverviewTab extends StatelessWidget {
           valueIdr: comp.investableNetWorthIdr,
         ),
     ];
-    final firstNw =
-        sparkPoints.isNotEmpty ? sparkPoints.first.valueIdr : comp.investableNetWorthIdr;
+    final firstNw = sparkPoints.isNotEmpty
+        ? sparkPoints.first.valueIdr
+        : comp.investableNetWorthIdr;
     final growthPct = firstNw > 0
         ? (((comp.investableNetWorthIdr / firstNw) - 1.0) * 100.0)
         : 0.0;
 
-    // 6-month grouped bars (up to 5 prior closings + active selected month).
     final prior5 = sortedClosings
         .where((m) => m.periodYm.compareTo(store.selectedYm) < 0)
         .toList();
@@ -93,7 +104,6 @@ class OverviewTab extends StatelessWidget {
       ),
     ];
 
-    // Category spending donut slices.
     final catEntries = comp.categorySpendIdr.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
     final donutSlices = List.generate(catEntries.length, (i) {
@@ -103,10 +113,20 @@ class OverviewTab extends StatelessWidget {
         key: e.key,
         label: '${cat.emoticon} ${cat.name}',
         valueIdr: e.value,
-        color: InteractiveDonutChart.palette[i % InteractiveDonutChart.palette.length],
+        color: palette[i % palette.length],
       );
     });
 
+    final lockedPeriods = {
+      for (final mc in store.snapshot.monthlyClosings)
+        if (mc.isLocked) mc.periodYm,
+    };
+
+    final lensAccent = store.activeLens == HouseholdLens.household
+        ? c.indigo
+        : store.activeMascotPersona == MascotPersona.marshella
+            ? c.sakura
+            : c.sage;
     final lensPillLabel = switch (store.activeLens) {
       HouseholdLens.me => store.identity.selfName,
       HouseholdLens.partner => store.identity.partnerName,
@@ -116,7 +136,7 @@ class OverviewTab extends StatelessWidget {
     return NaivesTabStage(
       key: ValueKey('overview_${store.selectedYm}_${store.activeLens.name}'),
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(15, 13, 15, 100),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
         children: [
           const IosPwaInstallHint(),
           HouseholdLensSwitcher(
@@ -126,37 +146,48 @@ class OverviewTab extends StatelessWidget {
             meLabel: store.identity.selfName,
             partnerLabel: store.identity.partnerName,
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
 
-          // 1. Dynamic LINE-Sticker Companion Strip
-          NaivesSemanticCard(
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+          // 1. Greeting & Grade Ribbon (lightweight open *Ma* layout)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
             child: Row(
               children: [
+                HankoSeal(
+                  glyph: comp.grade,
+                  size: 32,
+                  color: isAlert ? c.vermilion : c.sage,
+                  borderWidth: 1.4,
+                ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         isAlert
-                            ? 'Whoa—check CC util or Flip rail!'
-                            : 'Grade ${comp.grade} • Tracing Accuracy ${IdrFormatters.formatBpsPercent(comp.tracingAccuracyBps)}',
-                        maxLines: 2,
+                            ? 'Check CC util or Flip rail'
+                            : 'Good rhythm, ${store.effectiveActorName}.',
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
+                        style: NaivesTypography.display(
+                          context,
+                          fontSize: 16,
                           fontWeight: FontWeight.w700,
-                          color: c.ink,
                         ),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 1),
                       Text(
                         isAlert
                             ? 'Peak CC ${comp.maxCcUtilizationPct}% • Flip ${IdrFormatters.formatCompactRp(comp.flipClearingBalanceIdr, masked: masked)}'
-                            : 'Surplus traced. Iced coffee authorized. (${comp.runwayMonths.toStringAsFixed(1)} mo runway)',
-                        maxLines: 2,
+                            : 'Tracing ${IdrFormatters.formatBpsPercent(comp.tracingAccuracyBps)} • ${comp.runwayMonths.toStringAsFixed(1)} mo runway',
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 10.5, color: c.ink2),
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 11,
+                          color: c.ink2,
+                        ),
                       ),
                     ],
                   ),
@@ -165,7 +196,7 @@ class OverviewTab extends StatelessWidget {
                 NaivesMascot(
                   mood: isAlert ? MascotMood.cashAlert : MascotMood.overviewCalm,
                   persona: store.activeMascotPersona,
-                  size: 56,
+                  size: 54,
                   enableFloat: true,
                   preferLineSticker: store.settings.preferLineSticker,
                 ),
@@ -174,56 +205,31 @@ class OverviewTab extends StatelessWidget {
           ),
 
           if (pendingCount > 0) ...[
-            const SizedBox(height: 11),
+            const SizedBox(height: 10),
             NaivesSemanticCard(
               stripColor: c.ochre,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               onTap: () {
                 store.setTab(3);
                 store.setToolsSub(1);
               },
               child: Row(
                 children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: c.elevated,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: c.border),
-                    ),
-                    child: Icon(
-                      Icons.inbox_rounded,
-                      size: 17,
-                      color: c.ochre,
-                    ),
-                  ),
+                  Icon(Icons.inbox_outlined, size: 18, color: c.ochre),
                   const SizedBox(width: 9),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '$pendingCount Pending Auto-Capture Ready',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: c.ink,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        NaivesPill(
-                          text: 'Tap to Approve in 3s',
-                          color: c.ochre,
-                          background: c.ochreBg,
-                        ),
-                      ],
+                    child: Text(
+                      '$pendingCount pending capture${pendingCount == 1 ? '' : 's'} ready to approve',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                  Icon(Icons.chevron_right_rounded, color: c.ink3, size: 20),
+                  Icon(Icons.chevron_right_rounded, color: c.ink3, size: 18),
                 ],
               ),
             ),
@@ -231,50 +237,36 @@ class OverviewTab extends StatelessWidget {
 
           const SizedBox(height: 12),
 
-          // 2. Investable Net Worth Hero + 3 KPIs + Touch-Scrub Sparkline
+          // 2. Unified Net Worth Ledger Card (ZERO nested boxes — hairline 3-col KPI strip!)
           NaivesSemanticCard(
+            padding: const EdgeInsets.fromLTRB(16, 15, 16, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              'INVESTABLE NET WORTH',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.8,
-                                color: c.ink2,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          NaivesPill(
-                            text: lensPillLabel,
-                            color: store.activeLens == HouseholdLens.household
-                                ? c.sage
-                                : store.activeLens == HouseholdLens.partner
-                                    ? c.indigo
-                                    : c.ink2,
-                            background:
-                                store.activeLens == HouseholdLens.household
-                                    ? c.sageBg
-                                    : store.activeLens == HouseholdLens.partner
-                                        ? c.indigoBg
-                                        : c.elevated,
-                          ),
-                        ],
+                    Flexible(
+                      child: Text(
+                        'INVESTABLE NET WORTH',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.9,
+                          color: c.ink2,
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
+                    const SizedBox(width: 6),
+                    NaivesPill(
+                      text: lensPillLabel,
+                      color: lensAccent,
+                      background: lensAccent.withValues(alpha: 0.12),
+                    ),
+                    const Spacer(),
+                    KakeiboPressScale(
                       onTap: () async {
                         await store.stampSnapshotUnlocked();
                         onToast(
@@ -283,7 +275,8 @@ class OverviewTab extends StatelessWidget {
                       },
                       child: Text(
                         '+ Snapshot',
-                        style: TextStyle(
+                        style: NaivesTypography.uiText(
+                          context,
                           fontSize: 11.5,
                           fontWeight: FontWeight.w700,
                           color: c.sage,
@@ -292,7 +285,7 @@ class OverviewTab extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 6),
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
@@ -301,74 +294,83 @@ class OverviewTab extends StatelessWidget {
                       comp.investableNetWorthIdr,
                       masked: masked,
                     ),
-                    style: NaivesTheme.tabular(
+                    style: NaivesTypography.money(
                       context,
-                      fontSize: 27,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.6,
+                      fontSize: 30,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.9,
                     ),
                   ),
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: NaivesKpiBox(
-                        label: 'Liquid Cash',
-                        value: IdrFormatters.formatCompactRp(
-                          comp.liquidCashIdr,
-                          masked: masked,
-                        ),
-                        stripColor: c.sage,
-                        valueColor: c.sage,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: NaivesKpiBox(
-                        label: 'CC & Cicilan',
-                        value: comp.shortTermDebtIdr > 0
-                            ? IdrFormatters.formatCompactRp(
-                                -comp.shortTermDebtIdr,
-                                masked: masked,
-                              )
-                            : IdrFormatters.formatCompactRp(0, masked: masked),
-                        stripColor: c.vermilion,
-                        valueColor: c.vermilion,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: NaivesKpiBox(
-                        label: 'Portfolio',
-                        value: IdrFormatters.formatCompactRp(
-                          comp.portfolioTotalIdr,
-                          masked: masked,
-                        ),
-                        stripColor: c.indigo,
-                        valueColor: c.indigo,
-                      ),
-                    ),
-                  ],
-                ),
+                const SizedBox(height: 12),
+                Divider(height: 1, thickness: 1, color: c.border),
                 const SizedBox(height: 11),
                 Row(
                   children: [
                     Expanded(
+                      child: _FlatKpiCol(
+                        label: 'Liquid',
+                        value: IdrFormatters.formatCompactRp(
+                          comp.liquidCashIdr,
+                          masked: masked,
+                        ),
+                        valueColor: c.sage,
+                      ),
+                    ),
+                    Container(width: 1, height: 32, color: c.border),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 10),
+                        child: _FlatKpiCol(
+                          label: 'CC & Cicilan',
+                          value: comp.shortTermDebtIdr > 0
+                              ? IdrFormatters.formatCompactRp(
+                                  -comp.shortTermDebtIdr,
+                                  masked: masked,
+                                )
+                              : IdrFormatters.formatCompactRp(0, masked: masked),
+                          valueColor: c.vermilion,
+                        ),
+                      ),
+                    ),
+                    Container(width: 1, height: 32, color: c.border),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 10),
+                        child: _FlatKpiCol(
+                          label: 'Portfolio',
+                          value: IdrFormatters.formatCompactRp(
+                            comp.portfolioTotalIdr,
+                            masked: masked,
+                          ),
+                          valueColor: c.indigo,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
                       child: Text(
-                        'Net Worth Trend (Excl. Fixed ${IdrFormatters.formatCompactRp(comp.fixedAssetsIdr, masked: masked)})',
+                        'Excl. Fixed ${IdrFormatters.formatCompactRp(comp.fixedAssetsIdr, masked: masked)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 10, color: c.ink2),
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 10.5,
+                          color: c.ink3,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 6),
                     Text(
                       IdrFormatters.formatPercent(growthPct, showPlus: true),
-                      style: NaivesTheme.tabular(
+                      style: NaivesTypography.money(
                         context,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w800,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
                         color: growthPct >= 0 ? c.sage : c.vermilion,
                       ),
                     ),
@@ -383,9 +385,9 @@ class OverviewTab extends StatelessWidget {
             ),
           ),
 
-          const SizedBox(height: 11),
+          const SizedBox(height: 10),
 
-          // 3. 4-Pill Quick Action Strip
+          // 3. Compact 4-Action Utility Bar (44dp tall, hairline border)
           Row(
             children: [
               _QuickPill(
@@ -404,11 +406,12 @@ class OverviewTab extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               _QuickPill(
-                icon: Icons.credit_card_rounded,
+                icon: Icons.credit_card_outlined,
                 label: 'Pay CC',
                 onTap: () {
                   final activeCc = store.snapshot.accounts
-                      .where((a) => !a.isArchived && a.accountType == AccountType.cc)
+                      .where(
+                          (a) => !a.isArchived && a.accountType == AccountType.cc)
                       .toList();
                   onOpenQuickRecord(
                     presetType: TxType.ccPayment,
@@ -430,49 +433,73 @@ class OverviewTab extends StatelessWidget {
 
           const SizedBox(height: 12),
 
-          // 4. Safe-to-Spend Daily Pace Bar
+          // 4. Combined Safe-to-Spend Pace & Monthly Cashflow Kakeibo Ledger Card
           NaivesSemanticCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Monthly Kakeibo',
+                      style: NaivesTypography.display(
+                        context,
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    MonthDropdownPill(
+                      selectedYm: store.selectedYm,
+                      currentYm: store.clock.currentYm(),
+                      lockedPeriods: lockedPeriods,
+                      onSelectedYm: store.setSelectedYm,
+                      onShiftMonth: store.shiftMonth,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
                       child: Text(
-                        'Safe-to-Spend Pace (Core Living)',
+                        'Core Living Pace',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: c.ink,
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: c.ink2,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 6),
                     NaivesPill(
-                      text: onPace ? 'Ahead of Pace' : 'Over Pace',
+                      text: onPace ? 'On Pace' : 'Over Pace',
                       color: onPace ? c.sage : c.vermilion,
                       background: onPace ? c.sageBg : c.vermilionBg,
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 SafeToSpendPaceBar(
                   spentFraction: comp.coreExpenseIdr / coreCap,
                   monthElapsedFraction: dom / daysTotal,
                   isOnPace: onPace,
                 ),
-                const SizedBox(height: 7),
+                const SizedBox(height: 5),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Flexible(
                       child: Text(
-                        'Spent ${IdrFormatters.formatCompactRp(comp.coreExpenseIdr, masked: masked)} ($budgetUsedPct%)',
+                        '${IdrFormatters.formatCompactRp(comp.coreExpenseIdr, masked: masked)} ($budgetUsedPct%)',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: NaivesTheme.tabular(
+                        style: NaivesTypography.money(
                           context,
                           fontSize: 10.5,
                           fontWeight: FontWeight.w600,
@@ -480,13 +507,12 @@ class OverviewTab extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 6),
                     Flexible(
                       child: Text(
                         'Month $monthElapsedPct% • Cap ${IdrFormatters.formatCompactRp(store.settings.coreMonthlyBudgetIdr, masked: masked)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: NaivesTheme.tabular(
+                        style: NaivesTypography.money(
                           context,
                           fontSize: 10.5,
                           fontWeight: FontWeight.w600,
@@ -496,52 +522,8 @@ class OverviewTab extends StatelessWidget {
                     ),
                   ],
                 ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 12),
-
-          // 5. Monthly Cashflow + Period Navigation + 6-Month Bars
-          NaivesSemanticCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Monthly Cashflow',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: c.ink,
-                        ),
-                      ),
-                    ),
-                    _MonthNavBtn(
-                      label: '‹',
-                      onTap: () => store.shiftMonth(-1),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Text(
-                        WibClock.formatMonthLabel(store.selectedYm),
-                        style: NaivesTheme.tabular(
-                          context,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    _MonthNavBtn(
-                      label: '›',
-                      onTap: () => store.shiftMonth(1),
-                    ),
-                  ],
-                ),
+                const SizedBox(height: 10),
+                Divider(color: c.border, height: 1),
                 const SizedBox(height: 8),
                 _CfLine(
                   label: 'Income & Dividends',
@@ -565,7 +547,7 @@ class OverviewTab extends StatelessWidget {
                   valueColor: c.ochre,
                 ),
                 _CfLine(
-                  label: 'RDN Funding (Balance-Sheet Neutral)',
+                  label: 'RDN Funding (Neutral)',
                   value: IdrFormatters.formatRp(
                     comp.investedIdr,
                     masked: masked,
@@ -574,7 +556,7 @@ class OverviewTab extends StatelessWidget {
                 ),
                 if (comp.eliminatedSpouseTransferIdr > 0)
                   _CfLine(
-                    label: 'Spouse Transfers Eliminated (Net Rp 0)',
+                    label: 'Spouse Transfers (Net Rp 0)',
                     value: IdrFormatters.formatRp(
                       comp.eliminatedSpouseTransferIdr,
                       masked: masked,
@@ -584,7 +566,7 @@ class OverviewTab extends StatelessWidget {
                 if (comp.lens != HouseholdLens.household &&
                     comp.spouseTransferInIdr > 0)
                   _CfLine(
-                    label: '↳ Incl. Spouse Transfer In',
+                    label: '↳ Spouse Transfer In',
                     value: IdrFormatters.formatRp(
                       comp.spouseTransferInIdr,
                       masked: masked,
@@ -595,7 +577,7 @@ class OverviewTab extends StatelessWidget {
                 if (comp.lens != HouseholdLens.household &&
                     comp.spouseTransferOutIdr > 0)
                   _CfLine(
-                    label: '↳ Incl. Spouse Transfer Out',
+                    label: '↳ Spouse Transfer Out',
                     value: IdrFormatters.formatRp(
                       comp.spouseTransferOutIdr,
                       masked: masked,
@@ -617,36 +599,34 @@ class OverviewTab extends StatelessWidget {
 
           const SizedBox(height: 12),
 
-          // 6. Interactive Category Spending Donut
+          // 5. Minimalist Spending Ring
           NaivesSemanticCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Expanded(
                       child: Text(
                         'Spending Breakdown',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
+                        style: NaivesTypography.display(
+                          context,
+                          fontSize: 15.5,
                           fontWeight: FontWeight.w700,
-                          color: c.ink,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
                     Text(
                       IdrFormatters.formatCompactRp(
                         comp.totalExpenseIdr,
                         masked: masked,
                       ),
-                      style: NaivesTheme.tabular(
+                      style: NaivesTypography.money(
                         context,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
                         color: c.ink2,
                       ),
                     ),
@@ -666,7 +646,7 @@ class OverviewTab extends StatelessWidget {
 
           const SizedBox(height: 12),
 
-          // 7. FIRE Progress
+          // 6. FIRE Progress (*Kinpaku* Gold)
           NaivesSemanticCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -675,23 +655,23 @@ class OverviewTab extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        'FIRE Progress (4% SWR • Savings ${IdrFormatters.formatBpsPercent(comp.savingsRateBps)})',
+                        'FIRE Progress • Savings ${IdrFormatters.formatBpsPercent(comp.savingsRateBps)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: c.ink,
                         ),
                       ),
                     ),
                     const SizedBox(width: 6),
                     Text(
                       IdrFormatters.formatPercent(comp.fireProgressPct),
-                      style: NaivesTheme.tabular(
+                      style: NaivesTypography.money(
                         context,
                         fontSize: 12,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         color: c.ochre,
                       ),
                     ),
@@ -702,9 +682,9 @@ class OverviewTab extends StatelessWidget {
                   borderRadius: BorderRadius.circular(99),
                   child: LinearProgressIndicator(
                     value: (comp.fireProgressPct / 100.0).clamp(0.0, 1.0),
-                    minHeight: 7,
+                    minHeight: 6,
                     backgroundColor: c.elevated,
-                    color: c.sage,
+                    color: c.ochre,
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -716,22 +696,23 @@ class OverviewTab extends StatelessWidget {
                         'Investable ${IdrFormatters.formatCompactRp(comp.investableNetWorthIdr, masked: masked)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: NaivesTheme.tabular(
+                        style: NaivesTypography.money(
                           context,
                           fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
                           color: c.ink2,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 6),
                     Flexible(
                       child: Text(
                         'Target ${IdrFormatters.formatCompactRp(comp.fireTargetIdr, masked: masked)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: NaivesTheme.tabular(
+                        style: NaivesTypography.money(
                           context,
                           fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
                           color: c.ink2,
                         ),
                       ),
@@ -743,6 +724,54 @@ class OverviewTab extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _FlatKpiCol extends StatelessWidget {
+  const _FlatKpiCol({
+    required this.label,
+    required this.value,
+    required this.valueColor,
+  });
+
+  final String label;
+  final String value;
+  final Color valueColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: NaivesTypography.uiText(
+            context,
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
+            color: c.ink2,
+          ),
+        ),
+        const SizedBox(height: 3),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            maxLines: 1,
+            style: NaivesTypography.money(
+              context,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: valueColor,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -762,73 +791,37 @@ class _QuickPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
     return Expanded(
-      child: Material(
-        color: c.surface,
-        borderRadius: BorderRadius.circular(12),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
-          child: Container(
-            height: 44,
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: c.border),
-            ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(icon, size: 14, color: c.sage),
-                  const SizedBox(width: 4),
-                  Text(
-                    label,
-                    maxLines: 1,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: c.ink,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+      child: KakeiboPressScale(
+        onTap: onTap,
+        child: Container(
+          height: 44,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.border),
+            boxShadow: c.subtleShadow,
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MonthNavBtn extends StatelessWidget {
-  const _MonthNavBtn({required this.label, required this.onTap});
-
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = NaivesColors.of(context);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(99),
-      child: Container(
-        width: 28,
-        height: 26,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: c.elevated,
-          borderRadius: BorderRadius.circular(99),
-          border: Border.all(color: c.border),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w800,
-            color: c.ink,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 15, color: c.sage),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  maxLines: 1,
+                  style: NaivesTypography.uiText(
+                    context,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: c.ink,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -861,9 +854,10 @@ class _CfLine extends StatelessWidget {
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: boldLabel ? 13 : 12,
-                fontWeight: boldLabel ? FontWeight.w800 : FontWeight.w500,
+              style: NaivesTypography.uiText(
+                context,
+                fontSize: boldLabel ? 12.5 : 12,
+                fontWeight: boldLabel ? FontWeight.w700 : FontWeight.w500,
                 color: boldLabel ? c.ink : c.ink2,
               ),
             ),
@@ -871,10 +865,10 @@ class _CfLine extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             value,
-            style: NaivesTheme.tabular(
+            style: NaivesTypography.money(
               context,
               fontSize: boldLabel ? 13 : 12,
-              fontWeight: boldLabel ? FontWeight.w800 : FontWeight.w700,
+              fontWeight: boldLabel ? FontWeight.w700 : FontWeight.w600,
               color: valueColor,
             ),
           ),

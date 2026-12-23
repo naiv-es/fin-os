@@ -89,7 +89,7 @@ Future<void> showFxRateSheet(
                       },
                       style: ElevatedButton.styleFrom(
                         backgroundColor: c.sage,
-                        foregroundColor: const Color(0xFF101412),
+                        foregroundColor: c.onPrimary,
                       ),
                       child: const Text(
                         'Update Live FX',
@@ -437,7 +437,7 @@ Future<void> showAccountCrudSheet(
                           },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: c.sage,
-                            foregroundColor: const Color(0xFF101412),
+                            foregroundColor: c.onPrimary,
                           ),
                           child: Text(
                             editing != null ? 'Save Changes' : 'Create Account',
@@ -655,7 +655,7 @@ Future<void> showCicilanCrudSheet(
                           },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: c.sage,
-                            foregroundColor: const Color(0xFF101412),
+                            foregroundColor: c.onPrimary,
                           ),
                           child: Text(
                             editing != null ? 'Save Plan' : 'Create Cicilan',
@@ -943,7 +943,7 @@ Future<void> showHoldingCrudSheet(
                           },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: c.sage,
-                            foregroundColor: const Color(0xFF101412),
+                            foregroundColor: c.onPrimary,
                           ),
                           child: Text(
                             editing != null ? 'Update Holding' : 'Add Holding',
