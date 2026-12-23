@@ -30,7 +30,26 @@ class NaivesShell extends StatefulWidget {
   State<NaivesShell> createState() => _NaivesShellState();
 }
 
-class _NaivesShellState extends State<NaivesShell> {
+class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.store.onAppResumed();
+    }
+  }
+
   void _showToast(String message, {VoidCallback? onUndo}) {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);

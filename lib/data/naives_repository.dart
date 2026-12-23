@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import '../domain/csv_dedupe_engine.dart';
 import '../domain/models.dart';
 import '../domain/seed_data.dart';
+import '../domain/sync_rules.dart';
 import '../domain/uuid_v7.dart';
 import '../domain/wib_clock.dart';
 import 'db/db_connection.dart';
@@ -44,6 +45,7 @@ class NaivesRepository {
   String? _householdId;
   String? _ownerUserId;
   int _lastUtcMs = 0;
+  final Map<String, Set<String>> _tableColumnsCache = {};
 
   NaivesDriftDatabase? _db;
 
@@ -87,6 +89,7 @@ class NaivesRepository {
   }
 
   Future<void> close() async {
+    _tableColumnsCache.clear();
     await _db?.close();
     _db = null;
   }
@@ -98,7 +101,16 @@ class NaivesRepository {
   ]) =>
       driftDb.queryMaps(sql, args);
 
-  // --- OUTBOX HELPERS ---
+  // --- OUTBOX & REMOTE SYNC HELPERS ---
+  Future<Set<String>> _columnsForTable(String table) async {
+    final cached = _tableColumnsCache[table];
+    if (cached != null) return cached;
+    final info = await driftDb.queryMaps('PRAGMA table_info($table)');
+    final cols = info.map((r) => r['name'] as String).toSet();
+    _tableColumnsCache[table] = cols;
+    return cols;
+  }
+
   Future<void> _enqueuePendingOp({
     required String entityTable,
     required String entityId,
@@ -139,12 +151,27 @@ class NaivesRepository {
     return rows.map(PendingOp.fromMap).toList();
   }
 
+  /// Loads `pending` and previously `failed` ops in strict FIFO order for SyncEngine flush.
+  Future<List<PendingOp>> loadFlushablePendingOps({int limit = 200}) async {
+    final rows = await driftDb.queryMaps(
+      "SELECT * FROM pending_ops WHERE status IN ('pending', 'failed') ORDER BY created_at_ms ASC, op_id ASC LIMIT ?",
+      [limit],
+    );
+    return rows.map(PendingOp.fromMap).toList();
+  }
+
   Future<int> countPendingOps({
     PendingOpStatus status = PendingOpStatus.pending,
   }) {
     return driftDb.queryCount(
       'SELECT COUNT(*) FROM pending_ops WHERE status = ?',
       [status.dbValue],
+    );
+  }
+
+  Future<int> countUnflushedOps() {
+    return driftDb.queryCount(
+      "SELECT COUNT(*) FROM pending_ops WHERE status IN ('pending', 'failed', 'in_flight')",
     );
   }
 
@@ -172,6 +199,140 @@ class NaivesRepository {
       'DELETE FROM pending_ops WHERE status = ?',
       [PendingOpStatus.synced.dbValue],
     );
+  }
+
+  /// Fetches raw row (including tombstoned rows) for LWW conflict checks & full-row push hydration.
+  Future<Map<String, Object?>?> getRawEntityRow(
+    String table,
+    String entityId,
+  ) async {
+    if (!SyncableTables.isKnown(table)) return null;
+    final keyCol = SyncableTables.primaryKeyColumn(table);
+    final rows = await driftDb.queryMaps(
+      'SELECT * FROM $table WHERE $keyCol = ? LIMIT 1',
+      [entityId],
+    );
+    if (rows.isEmpty) return null;
+    return Map<String, Object?>.from(rows.first);
+  }
+
+  /// Applies an incoming remote row (or tombstone) into local Drift SQLite using
+  /// client-side RLS defense-in-depth + deterministic LWW, WITHOUT enqueueing an echo op.
+  ///
+  /// Returns `true` when the incoming row was applied; `false` when rejected by RLS or LWW.
+  Future<bool> applyRemoteRowWithLww({
+    required String table,
+    required Map<String, Object?> row,
+    required String viewerHouseholdId,
+    required String viewerUserId,
+  }) async {
+    if (!SyncableTables.isKnown(table)) return false;
+
+    final rowHouseholdId = row['household_id'] as String?;
+    final rowOwnerUserId = row['owner_user_id'] as String?;
+    final visibility = RecordVisibility.fromDb(row['visibility'] as String?);
+    if (!SyncConflictResolver.isRowVisibleToUser(
+      rowHouseholdId: rowHouseholdId,
+      rowOwnerUserId: rowOwnerUserId,
+      visibility: visibility,
+      viewerHouseholdId: viewerHouseholdId,
+      viewerUserId: viewerUserId,
+    )) {
+      return false;
+    }
+
+    final keyCol = SyncableTables.primaryKeyColumn(table);
+    final keyVal = row[keyCol];
+    if (keyVal == null || keyVal.toString().isEmpty) return false;
+
+    final validCols = await _columnsForTable(table);
+    final sanitized = <String, Object?>{
+      for (final e in row.entries)
+        if (validCols.contains(e.key)) e.key: e.value,
+    };
+    final incomingUpdatedMs = (sanitized['updated_at_ms'] as num?)?.toInt() ?? 0;
+    final incomingDeletedMs = (sanitized['deleted_at_ms'] as num?)?.toInt();
+
+    if (table == 'transactions' && incomingDeletedMs != null) {
+      sanitized['source_hash'] = null;
+    }
+
+    var applied = false;
+    await driftDb.transaction(() async {
+      final existing = await getRawEntityRow(table, keyVal.toString());
+      if (existing != null) {
+        final localUpdatedMs = (existing['updated_at_ms'] as num?)?.toInt() ?? 0;
+        final localDeletedMs = (existing['deleted_at_ms'] as num?)?.toInt();
+        final decision = SyncConflictResolver.resolveLww(
+          localUpdatedAtMs: localUpdatedMs,
+          incomingUpdatedAtMs: incomingUpdatedMs,
+          localOwnerUserId: existing['owner_user_id'] as String?,
+          incomingOwnerUserId: rowOwnerUserId,
+          localIsDeleted: localDeletedMs != null,
+          incomingIsDeleted: incomingDeletedMs != null,
+        );
+        if (decision == LwwDecision.keepLocal) {
+          applied = false;
+          return;
+        }
+      }
+
+      await driftDb.upsertRow(table, keyCol, keyVal, sanitized);
+      if (table == 'transactions' && incomingDeletedMs != null) {
+        await driftDb.executeUpdate(
+          'UPDATE transaction_splits SET deleted_at_ms = ?, updated_at_ms = ? WHERE transaction_id = ? AND deleted_at_ms IS NULL',
+          [incomingDeletedMs, incomingUpdatedMs, keyVal],
+        );
+      }
+      applied = true;
+    });
+
+    return applied;
+  }
+
+  /// Stamps local records created while offline (`household_id IS NULL`) with the
+  /// newly joined/created household identity and enqueues them in FK-safe order.
+  Future<int> adoptUnassignedRecords({
+    required String householdId,
+    required String ownerUserId,
+  }) async {
+    var adopted = 0;
+    await driftDb.transaction(() async {
+      for (final table in SyncableTables.ordered) {
+        final keyCol = SyncableTables.primaryKeyColumn(table);
+        final rows = await driftDb.queryMaps(
+          'SELECT * FROM $table WHERE household_id IS NULL',
+        );
+        for (final r in rows) {
+          final keyVal = r[keyCol];
+          if (keyVal == null) continue;
+          final nowMs = _nowUtcMs();
+          await driftDb.executeUpdate(
+            'UPDATE $table SET household_id = ?, owner_user_id = COALESCE(owner_user_id, ?), updated_at_ms = CASE WHEN updated_at_ms > 0 THEN updated_at_ms ELSE ? END WHERE $keyCol = ?',
+            [householdId, ownerUserId, nowMs, keyVal],
+          );
+          final updatedRow = Map<String, Object?>.from(r)
+            ..['household_id'] = householdId
+            ..['owner_user_id'] = (r['owner_user_id'] as String?) ?? ownerUserId
+            ..['updated_at_ms'] =
+                ((r['updated_at_ms'] as num?)?.toInt() ?? 0) > 0
+                    ? (r['updated_at_ms'] as num).toInt()
+                    : nowMs;
+          final isDeleted = updatedRow['deleted_at_ms'] != null;
+          await _enqueuePendingOp(
+            entityTable: table,
+            entityId: keyVal.toString(),
+            opType: isDeleted ? PendingOpType.delete : PendingOpType.upsert,
+            payload: updatedRow,
+            updatedAtMs: (updatedRow['updated_at_ms'] as num).toInt(),
+            householdId: householdId,
+            ownerUserId: updatedRow['owner_user_id'] as String?,
+          );
+          adopted++;
+        }
+      }
+    });
+    return adopted;
   }
 
   // --- SNAPSHOT LOAD / SEED / REPLACE ---

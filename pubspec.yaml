@@ -51,6 +51,7 @@ dependencies:
   path_provider: ^2.1.7
   drift: ^2.36.0
   sqlite3: ^3.9.3
+  supabase_flutter: ^2.18.6
 
 dev_dependencies:
   flutter_test:

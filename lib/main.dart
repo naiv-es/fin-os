@@ -4,13 +4,15 @@ import 'package:material_ui/material_ui.dart';
 import 'core/state/fin_os_store.dart';
 import 'core/theme/fin_theme.dart';
 import 'data/naives_repository.dart';
+import 'data/sync/supabase_config.dart';
 import 'features/shell/fin_shell.dart';
 import 'presentation/screens/naives_shell.dart';
 import 'presentation/state/naives_store.dart';
 import 'presentation/theme/naives_theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SupabaseConfig.initializeIfConfigured();
   runApp(const NaivesAccountantApp());
 }
 
