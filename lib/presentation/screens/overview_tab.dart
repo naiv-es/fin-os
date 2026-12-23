@@ -7,6 +7,8 @@ import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
+import '../widgets/household_lens_switcher.dart';
+import '../widgets/ios_pwa_install_hint.dart';
 import '../widgets/naives_charts.dart';
 import 'quick_record_sheet.dart';
 
@@ -105,11 +107,25 @@ class OverviewTab extends StatelessWidget {
       );
     });
 
+    final lensPillLabel = switch (store.activeLens) {
+      HouseholdLens.me => 'Me',
+      HouseholdLens.partner => 'Partner',
+      HouseholdLens.household => 'Household',
+    };
+
     return NaivesTabStage(
-      key: ValueKey('overview_${store.selectedYm}'),
+      key: ValueKey('overview_${store.selectedYm}_${store.activeLens.name}'),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(15, 13, 15, 100),
         children: [
+          const IosPwaInstallHint(),
+          HouseholdLensSwitcher(
+            activeLens: store.activeLens,
+            onChanged: store.setLens,
+            eliminatedSpouseTransferIdr: comp.eliminatedSpouseTransferIdr,
+          ),
+          const SizedBox(height: 10),
+
           // 1. Dynamic LINE-Sticker Companion Strip
           NaivesSemanticCard(
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
@@ -221,16 +237,37 @@ class OverviewTab extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Expanded(
-                      child: Text(
-                        'INVESTABLE NET WORTH',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.8,
-                          color: c.ink2,
-                        ),
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'INVESTABLE NET WORTH',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.8,
+                                color: c.ink2,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          NaivesPill(
+                            text: lensPillLabel,
+                            color: store.activeLens == HouseholdLens.household
+                                ? c.sage
+                                : store.activeLens == HouseholdLens.partner
+                                    ? c.indigo
+                                    : c.ink2,
+                            background:
+                                store.activeLens == HouseholdLens.household
+                                    ? c.sageBg
+                                    : store.activeLens == HouseholdLens.partner
+                                        ? c.indigoBg
+                                        : c.elevated,
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -527,6 +564,36 @@ class OverviewTab extends StatelessWidget {
                   ),
                   valueColor: c.indigo,
                 ),
+                if (comp.eliminatedSpouseTransferIdr > 0)
+                  _CfLine(
+                    label: 'Spouse Transfers Eliminated (Net Rp 0)',
+                    value: IdrFormatters.formatRp(
+                      comp.eliminatedSpouseTransferIdr,
+                      masked: masked,
+                    ),
+                    valueColor: c.indigo,
+                  ),
+                if (comp.lens != HouseholdLens.household &&
+                    comp.spouseTransferInIdr > 0)
+                  _CfLine(
+                    label: '↳ Incl. Spouse Transfer In',
+                    value: IdrFormatters.formatRp(
+                      comp.spouseTransferInIdr,
+                      masked: masked,
+                      showPlus: true,
+                    ),
+                    valueColor: c.sage,
+                  ),
+                if (comp.lens != HouseholdLens.household &&
+                    comp.spouseTransferOutIdr > 0)
+                  _CfLine(
+                    label: '↳ Incl. Spouse Transfer Out',
+                    value: IdrFormatters.formatRp(
+                      comp.spouseTransferOutIdr,
+                      masked: masked,
+                    ),
+                    valueColor: c.ochre,
+                  ),
                 Divider(color: c.border, height: 16),
                 _CfLine(
                   label: 'Net Monthly Surplus',

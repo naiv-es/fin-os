@@ -70,6 +70,7 @@ class NaivesStore extends ChangeNotifier {
   int _tabIndex = 0; // 0=Overview, 1=Cash, 2=Portfolio, 3=Tools
   int _cashSubIndex = 0; // 0=Wallets & CC, 1=Cicilan, 2=Ledger
   int _toolsSubIndex = 0; // 0=Close, 1=Import, 2=Vault, 3=Mascot
+  HouseholdLens _activeLens = HouseholdLens.household;
   String _selectedYm = '';
   String? _selectedDonutCat;
   String _ledgerSearch = '';
@@ -88,6 +89,36 @@ class NaivesStore extends ChangeNotifier {
   HouseholdInviteResult? get activeInvite => _activeInvite;
   SyncEngineState get syncState => syncEngine.state;
   String? get syncLastError => syncEngine.lastError;
+  HouseholdLens get activeLens => _activeLens;
+  String? get currentUserId =>
+      syncEngine.session?.userId ?? _snapshot?.settings.ownerUserId;
+
+  List<Account> get visibleAccounts => NaivesLedgerEngine.filterAccountsForLens(
+        accounts: snapshot.accounts,
+        lens: _activeLens,
+        currentUserId: currentUserId,
+      );
+
+  List<CicilanPlan> get visibleCicilanPlans =>
+      NaivesLedgerEngine.filterCicilanForLens(
+        plans: snapshot.cicilanPlans,
+        visibleAccountIds: {for (final a in visibleAccounts) a.id},
+        lens: _activeLens,
+      );
+
+  List<LedgerTransaction> get visibleTransactions =>
+      NaivesLedgerEngine.filterTransactionsForLens(
+        transactions: snapshot.transactions,
+        visibleAccountIds: {for (final a in visibleAccounts) a.id},
+        lens: _activeLens,
+      );
+
+  List<PortfolioHolding> get visibleHoldings =>
+      NaivesLedgerEngine.filterHoldingsForLens(
+        holdings: snapshot.holdings,
+        lens: _activeLens,
+        currentUserId: currentUserId,
+      );
 
   int get tabIndex => _tabIndex;
   int get cashSubIndex => _cashSubIndex;
@@ -173,6 +204,8 @@ class NaivesStore extends ChangeNotifier {
     _computed = NaivesLedgerEngine.compute(
       snapshot: _snapshot!,
       periodYm: _selectedYm,
+      lens: _activeLens,
+      currentUserId: currentUserId,
     );
   }
 
@@ -302,6 +335,15 @@ class NaivesStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setLens(HouseholdLens lens) {
+    if (_activeLens == lens) return;
+    _activeLens = lens;
+    _selectedDonutCat = null;
+    _ledgerFilterAcc = 'all';
+    _recompute();
+    notifyListeners();
+  }
+
   void shiftMonth(int delta) {
     _selectedYm = WibClock.shiftYm(_selectedYm, delta);
     _selectedDonutCat = null;
@@ -346,15 +388,26 @@ class NaivesStore extends ChangeNotifier {
   bool isPeriodLocked(String ym) => snapshot.monthlyClosings
       .any((c) => c.periodYm == ym && c.isLocked);
 
-  CategoryItem categoryById(String id) => snapshot.categories.firstWhere(
-        (c) => c.id == id,
-        orElse: () => const CategoryItem(
-          id: 'other',
-          name: 'General',
-          emoticon: '🧾',
-          categoryGroup: CategoryGroup.expense,
-        ),
+  CategoryItem categoryById(String id) {
+    if (id == 'spouse_transfer') {
+      return const CategoryItem(
+        id: 'spouse_transfer',
+        name: 'Spouse Transfer',
+        emoticon: '💞',
+        categoryGroup: CategoryGroup.transfer,
+        isCoreLiving: false,
       );
+    }
+    return snapshot.categories.firstWhere(
+      (c) => c.id == id,
+      orElse: () => const CategoryItem(
+        id: 'other',
+        name: 'General',
+        emoticon: '🧾',
+        categoryGroup: CategoryGroup.expense,
+      ),
+    );
+  }
 
   Account? accountById(String id) {
     for (final a in snapshot.accounts) {

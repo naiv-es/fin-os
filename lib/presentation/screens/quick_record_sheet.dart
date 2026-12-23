@@ -86,6 +86,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     (TxType.expense, 'Spend'),
     (TxType.income, 'Income'),
     (TxType.transfer, 'Transfer'),
+    (TxType.spouseTransfer, 'Spouse'),
     (TxType.ccPayment, 'CC Pay'),
     (TxType.investmentFunding, 'Invest RDN'),
   ];
@@ -191,6 +192,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
 
   bool get _needsTo =>
       _mode == TxType.transfer ||
+      _mode == TxType.spouseTransfer ||
       _mode == TxType.ccPayment ||
       _mode == TxType.investmentFunding ||
       _mode == TxType.rdnWithdrawal;
@@ -371,7 +373,11 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     final merch = _merchCtrl.text.trim().isNotEmpty
         ? _merchCtrl.text.trim()
         : (_needsTo
-            ? (_mode == TxType.ccPayment ? 'Pay CC' : 'Transfer')
+            ? (_mode == TxType.ccPayment
+                ? 'Pay CC'
+                : _mode == TxType.spouseTransfer
+                    ? 'Spouse Transfer'
+                    : 'Transfer')
             : catObj.name);
 
     final entry = LedgerTransaction(

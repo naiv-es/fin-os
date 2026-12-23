@@ -52,11 +52,164 @@ class NaivesDriftDatabase extends GeneratedDatabase {
           }
         },
         beforeOpen: (details) async {
+          await _ensureSpouseTransferCheckConstraint();
           // Safe on both Native and Web Wasm. Native WAL is set inside
           // NativeDatabase.setup so Web OPFS/IndexedDB never executes WAL pragma.
           await customStatement('PRAGMA foreign_keys = ON');
         },
       );
+
+  Future<void> _ensureSpouseTransferCheckConstraint() async {
+    final txRows = await queryMaps(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'transactions'",
+    );
+    final txSql =
+        (txRows.isNotEmpty ? txRows.first['sql'] as String? : null) ?? '';
+    final needsTxRebuild =
+        txSql.isNotEmpty && !txSql.contains("'spouse_transfer'");
+
+    final rrRows = await queryMaps(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'recurring_rules'",
+    );
+    final rrSql =
+        (rrRows.isNotEmpty ? rrRows.first['sql'] as String? : null) ?? '';
+    final needsRrRebuild =
+        rrSql.isNotEmpty && !rrSql.contains("'spouse_transfer'");
+
+    if (!needsTxRebuild && !needsRrRebuild) return;
+
+    await customStatement('PRAGMA foreign_keys = OFF');
+    await transaction(() async {
+      if (needsTxRebuild) {
+        await customStatement(
+          'ALTER TABLE transactions RENAME TO _transactions_old_4c',
+        );
+        final oldColsInfo = await queryMaps(
+          'PRAGMA table_info(_transactions_old_4c)',
+        );
+        final oldCols = oldColsInfo.map((r) => r['name'] as String).toSet();
+        final isLockedSelect =
+            oldCols.contains('is_locked') ? 'is_locked' : '0';
+
+        await customStatement('''
+          CREATE TABLE transactions (
+            id TEXT PRIMARY KEY,
+            tx_date TEXT NOT NULL,
+            tx_type TEXT NOT NULL CHECK (
+              tx_type IN (
+                'expense', 'income', 'transfer', 'cc_payment',
+                'investment_funding', 'rdn_withdrawal', 'dividend',
+                'p2p_yield', 'installment_bill', 'reconciliation_adj',
+                'spouse_transfer'
+              )
+            ),
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            to_account_id TEXT DEFAULT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            amount_idr INTEGER NOT NULL CHECK (amount_idr > 0),
+            fee_idr INTEGER NOT NULL DEFAULT 0 CHECK (fee_idr >= 0),
+            category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+            merchant TEXT NOT NULL,
+            note TEXT DEFAULT '',
+            ref_no TEXT DEFAULT NULL,
+            source TEXT NOT NULL DEFAULT 'manual' CHECK (
+              source IN ('manual', 'ocr', 'csv', 'notification', 'cicilan', 'recurring', 'reconciliation')
+            ),
+            source_hash TEXT DEFAULT NULL,
+            linked_cicilan_id TEXT DEFAULT NULL REFERENCES cicilan_plans(id) ON DELETE SET NULL,
+            installment_no INTEGER DEFAULT NULL,
+            owner_scope TEXT NOT NULL DEFAULT 'personal' CHECK (owner_scope IN ('personal', 'household', 'family_support')),
+            is_untraced INTEGER NOT NULL DEFAULT 0 CHECK (is_untraced IN (0, 1)),
+            is_reconciled INTEGER NOT NULL DEFAULT 0 CHECK (is_reconciled IN (0, 1)),
+            is_locked INTEGER NOT NULL DEFAULT 0 CHECK (is_locked IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            household_id TEXT DEFAULT NULL,
+            owner_user_id TEXT DEFAULT NULL,
+            visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+            updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            deleted_at_ms INTEGER DEFAULT NULL
+          )
+        ''');
+        await customStatement('''
+          INSERT INTO transactions (
+            id, tx_date, tx_type, account_id, to_account_id, amount_idr, fee_idr,
+            category_id, merchant, note, ref_no, source, source_hash,
+            linked_cicilan_id, installment_no, owner_scope, is_untraced,
+            is_reconciled, is_locked, created_at, updated_at, household_id,
+            owner_user_id, visibility, updated_at_ms, deleted_at_ms
+          )
+          SELECT
+            id, tx_date, tx_type, account_id, to_account_id, amount_idr, fee_idr,
+            category_id, merchant, note, ref_no, source, source_hash,
+            linked_cicilan_id, installment_no, owner_scope, is_untraced,
+            is_reconciled, $isLockedSelect, created_at, updated_at, household_id,
+            owner_user_id, visibility, updated_at_ms, deleted_at_ms
+          FROM _transactions_old_4c
+        ''');
+        await customStatement('DROP TABLE _transactions_old_4c');
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(tx_date DESC)',
+        );
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_tx_account ON transactions(account_id, tx_date)',
+        );
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_tx_to_account ON transactions(to_account_id, tx_date)',
+        );
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_tx_cicilan ON transactions(linked_cicilan_id, installment_no)',
+        );
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_tx_ref ON transactions(ref_no)',
+        );
+        await customStatement(
+          'CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_source_hash_active ON transactions(source_hash) WHERE source_hash IS NOT NULL AND deleted_at_ms IS NULL',
+        );
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_tx_sync ON transactions(household_id, updated_at_ms)',
+        );
+      }
+
+      if (needsRrRebuild) {
+        await customStatement(
+          'ALTER TABLE recurring_rules RENAME TO _recurring_rules_old_4c',
+        );
+        await customStatement('''
+          CREATE TABLE recurring_rules (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            tx_type TEXT NOT NULL CHECK (tx_type IN ('expense', 'income', 'transfer', 'spouse_transfer')),
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            to_account_id TEXT DEFAULT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            amount_idr INTEGER NOT NULL CHECK (amount_idr > 0),
+            category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+            day_of_month INTEGER NOT NULL CHECK (day_of_month BETWEEN 1 AND 31),
+            owner_scope TEXT NOT NULL DEFAULT 'personal' CHECK (owner_scope IN ('personal', 'household', 'family_support')),
+            last_posted_ym TEXT DEFAULT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            household_id TEXT DEFAULT NULL,
+            owner_user_id TEXT DEFAULT NULL,
+            visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+            updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            deleted_at_ms INTEGER DEFAULT NULL
+          )
+        ''');
+        await customStatement('''
+          INSERT INTO recurring_rules (
+            id, title, tx_type, account_id, to_account_id, amount_idr,
+            category_id, day_of_month, owner_scope, last_posted_ym, is_active,
+            household_id, owner_user_id, visibility, updated_at_ms, deleted_at_ms
+          )
+          SELECT
+            id, title, tx_type, account_id, to_account_id, amount_idr,
+            category_id, day_of_month, owner_scope, last_posted_ym, is_active,
+            household_id, owner_user_id, visibility, updated_at_ms, deleted_at_ms
+          FROM _recurring_rules_old_4c
+        ''');
+        await customStatement('DROP TABLE _recurring_rules_old_4c');
+      }
+    });
+  }
 
   Variable<Object> _toVariable(Object? arg) {
     if (arg == null) return const Variable<Object>(null);
@@ -238,7 +391,8 @@ class NaivesDriftDatabase extends GeneratedDatabase {
           tx_type IN (
             'expense', 'income', 'transfer', 'cc_payment',
             'investment_funding', 'rdn_withdrawal', 'dividend',
-            'p2p_yield', 'installment_bill', 'reconciliation_adj'
+            'p2p_yield', 'installment_bill', 'reconciliation_adj',
+            'spouse_transfer'
           )
         ),
         account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
@@ -287,7 +441,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
       CREATE TABLE IF NOT EXISTS recurring_rules (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
-        tx_type TEXT NOT NULL CHECK (tx_type IN ('expense', 'income', 'transfer')),
+        tx_type TEXT NOT NULL CHECK (tx_type IN ('expense', 'income', 'transfer', 'spouse_transfer')),
         account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
         to_account_id TEXT DEFAULT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
         amount_idr INTEGER NOT NULL CHECK (amount_idr > 0),

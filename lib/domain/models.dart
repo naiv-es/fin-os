@@ -71,6 +71,16 @@ enum CategoryGroup {
       );
 }
 
+enum HouseholdLens {
+  me('me', 'Me'),
+  partner('partner', 'Partner'),
+  household('household', 'Household');
+
+  const HouseholdLens(this.dbValue, this.label);
+  final String dbValue;
+  final String label;
+}
+
 enum TxType {
   expense('expense', 'Expense'),
   income('income', 'Income'),
@@ -81,7 +91,8 @@ enum TxType {
   dividend('dividend', 'Dividend'),
   p2pYield('p2p_yield', 'P2P Yield'),
   installmentBill('installment_bill', 'Cicilan Bill'),
-  reconciliationAdj('reconciliation_adj', 'Reconcile Drift');
+  reconciliationAdj('reconciliation_adj', 'Reconcile Drift'),
+  spouseTransfer('spouse_transfer', 'Spouse Transfer');
 
   const TxType(this.dbValue, this.label);
   final String dbValue;

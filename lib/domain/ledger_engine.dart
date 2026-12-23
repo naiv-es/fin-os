@@ -128,6 +128,7 @@ class SptExportBundle {
 class LedgerComputation {
   const LedgerComputation({
     required this.periodYm,
+    this.lens = HouseholdLens.household,
     required this.positions,
     required this.liquidCashIdr,
     required this.rdnCashIdr,
@@ -164,9 +165,13 @@ class LedgerComputation {
     required this.momDriftCallouts,
     required this.fireTargetIdr,
     required this.fireProgressPct,
+    this.spouseTransferOutIdr = 0,
+    this.spouseTransferInIdr = 0,
+    this.eliminatedSpouseTransferIdr = 0,
   });
 
   final String periodYm;
+  final HouseholdLens lens;
   final Map<String, AccountPosition> positions;
   final int liquidCashIdr;
   final int rdnCashIdr;
@@ -203,6 +208,9 @@ class LedgerComputation {
   final List<MomCategoryDrift> momDriftCallouts;
   final int fireTargetIdr;
   final double fireProgressPct;
+  final int spouseTransferOutIdr;
+  final int spouseTransferInIdr;
+  final int eliminatedSpouseTransferIdr;
 
   int get netLiquidIdr => liquidCashIdr - shortTermDebtIdr;
   double get savingsRatePct => savingsRateBps / 100.0;
@@ -210,18 +218,124 @@ class LedgerComputation {
   double get runwayMonths => runwayMonthsX10 / 10.0;
 }
 
-/// Pure Dart accounting engine enforcing every Naives Accountant v3.0 invariant.
+/// Pure Dart accounting engine enforcing every Naives Accountant v3/v4 invariant,
+/// including 3-lens (`Me | Partner | Household`) ownership views and automatic
+/// inter-spouse `spouse_transfer` elimination (`Net = Rp 0` in Consolidated view).
 /// ZERO Flutter UI imports. Pure integer IDR math.
 class NaivesLedgerEngine {
+  static bool matchesOwnerLens({
+    required String? ownerUserId,
+    required HouseholdLens lens,
+    required String? currentUserId,
+  }) {
+    if (lens == HouseholdLens.household) return true;
+    final me = (currentUserId != null && currentUserId.isNotEmpty)
+        ? currentUserId
+        : null;
+    if (lens == HouseholdLens.me) {
+      if (me == null) return true;
+      return ownerUserId == null || ownerUserId.isEmpty || ownerUserId == me;
+    }
+    // HouseholdLens.partner
+    if (me == null) {
+      return ownerUserId != null && ownerUserId.isNotEmpty;
+    }
+    return ownerUserId != null && ownerUserId.isNotEmpty && ownerUserId != me;
+  }
+
+  static List<Account> filterAccountsForLens({
+    required List<Account> accounts,
+    required HouseholdLens lens,
+    String? currentUserId,
+  }) {
+    if (lens == HouseholdLens.household) return accounts;
+    return accounts
+        .where(
+          (a) => matchesOwnerLens(
+            ownerUserId: a.ownerUserId,
+            lens: lens,
+            currentUserId: currentUserId,
+          ),
+        )
+        .toList();
+  }
+
+  static List<PortfolioHolding> filterHoldingsForLens({
+    required List<PortfolioHolding> holdings,
+    required HouseholdLens lens,
+    String? currentUserId,
+  }) {
+    if (lens == HouseholdLens.household) return holdings;
+    return holdings
+        .where(
+          (h) => matchesOwnerLens(
+            ownerUserId: h.ownerUserId,
+            lens: lens,
+            currentUserId: currentUserId,
+          ),
+        )
+        .toList();
+  }
+
+  static List<CicilanPlan> filterCicilanForLens({
+    required List<CicilanPlan> plans,
+    required Set<String> visibleAccountIds,
+    required HouseholdLens lens,
+  }) {
+    if (lens == HouseholdLens.household) return plans;
+    return plans
+        .where((c) => visibleAccountIds.contains(c.ccAccountId))
+        .toList();
+  }
+
+  static List<LedgerTransaction> filterTransactionsForLens({
+    required List<LedgerTransaction> transactions,
+    required Set<String> visibleAccountIds,
+    required HouseholdLens lens,
+  }) {
+    if (lens == HouseholdLens.household) return transactions;
+    return transactions.where((t) {
+      if (visibleAccountIds.contains(t.accountId)) return true;
+      if (t.toAccountId != null && visibleAccountIds.contains(t.toAccountId)) {
+        return true;
+      }
+      if (t.splits.any((sp) => visibleAccountIds.contains(sp.accountId))) {
+        return true;
+      }
+      return false;
+    }).toList();
+  }
+
   static LedgerComputation compute({
     required NaivesLedgerSnapshot snapshot,
     required String periodYm,
+    HouseholdLens lens = HouseholdLens.household,
+    String? currentUserId,
   }) {
     final settings = snapshot.settings;
+    final resolvedUserId = currentUserId ?? settings.ownerUserId;
     final categoryById = {for (final c in snapshot.categories) c.id: c};
+    final visibleAccounts = filterAccountsForLens(
+      accounts: snapshot.accounts,
+      lens: lens,
+      currentUserId: resolvedUserId,
+    );
+    final visibleAccountIds = {for (final a in visibleAccounts) a.id};
+    final visibleHoldings = filterHoldingsForLens(
+      holdings: snapshot.holdings,
+      lens: lens,
+      currentUserId: resolvedUserId,
+    );
+    final visibleTransactions = filterTransactionsForLens(
+      transactions: snapshot.transactions,
+      visibleAccountIds: visibleAccountIds,
+      lens: lens,
+    );
     final positions = <String, AccountPosition>{};
 
     // 1. Account balances with strict opening_balance_date cutoff anchor.
+    // Compute positions across ALL snapshot accounts so individual account lookup
+    // never misses, while balance-sheet totals strictly sum `visibleAccounts`.
     for (final a in snapshot.accounts) {
       final cutoff = a.openingBalanceDate;
 
@@ -326,13 +440,14 @@ class NaivesLedgerEngine {
             } else if (t.txType == TxType.reconciliationAdj) {
               bal += t.reconciliationSignedDeltaIdr;
             } else {
-              // expense, transfer, cc_payment, investment_funding, rdn_withdrawal
+              // expense, transfer, spouse_transfer, cc_payment, investment_funding, rdn_withdrawal
               bal -= (t.amountIdr + t.feeIdr);
             }
           }
 
           if (t.toAccountId == a.id &&
               (t.txType == TxType.transfer ||
+                  t.txType == TxType.spouseTransfer ||
                   t.txType == TxType.investmentFunding ||
                   t.txType == TxType.rdnWithdrawal)) {
             bal += t.amountIdr;
@@ -358,7 +473,7 @@ class NaivesLedgerEngine {
     var flipBal = 0;
     var maxCcUtil = 0;
 
-    for (final a in snapshot.accounts) {
+    for (final a in visibleAccounts) {
       final p = positions[a.id]!;
       switch (a.accountType) {
         case AccountType.cc:
@@ -393,7 +508,7 @@ class NaivesLedgerEngine {
       alloc['RDN / RDL Cash'] = rdnCash;
     }
 
-    for (final h in snapshot.holdings) {
+    for (final h in visibleHoldings) {
       final curRate = h.currency == Currency.usd ? settings.usdIdr : 1;
       final trRate = h.currency == Currency.usd
           ? (h.tradeFxRate > 0 ? h.tradeFxRate : settings.usdIdr)
@@ -438,19 +553,72 @@ class NaivesLedgerEngine {
     final investableNetWorth =
         totalInvestableAssets - totalInvestableLiabilities;
 
-    // 4. Strict YYYY-MM period cashflow aggregation.
+    // 4. Strict YYYY-MM period cashflow aggregation with inter-spouse elimination.
     var income = 0;
     var coreExp = 0;
     var familyExp = 0;
     var invested = 0;
     var untracedAbs = 0;
+    var spouseOut = 0;
+    var spouseIn = 0;
+    var eliminatedSpouse = 0;
     final catSpend = <String, int>{};
 
     for (final t in snapshot.transactions) {
       if (!t.txDate.startsWith(periodYm)) continue;
 
+      if (t.txType == TxType.spouseTransfer) {
+        if (lens == HouseholdLens.household) {
+          // Consolidated Household view eliminates inter-spouse principal (Net = Rp 0).
+          eliminatedSpouse += t.amountIdr;
+          if (t.feeIdr > 0) {
+            coreExp += t.feeIdr;
+            catSpend['fees'] = (catSpend['fees'] ?? 0) + t.feeIdr;
+          }
+        } else {
+          final fromOwned = visibleAccountIds.contains(t.accountId);
+          final toOwned =
+              t.toAccountId != null && visibleAccountIds.contains(t.toAccountId);
+          if (fromOwned && !toOwned) {
+            spouseOut += t.amountIdr;
+            familyExp += t.amountIdr;
+            catSpend['spouse_transfer'] =
+                (catSpend['spouse_transfer'] ?? 0) + t.amountIdr;
+            if (t.feeIdr > 0) {
+              coreExp += t.feeIdr;
+              catSpend['fees'] = (catSpend['fees'] ?? 0) + t.feeIdr;
+            }
+          } else if (toOwned && !fromOwned) {
+            spouseIn += t.amountIdr;
+            income += t.amountIdr;
+          } else if (fromOwned && toOwned) {
+            eliminatedSpouse += t.amountIdr;
+            if (t.feeIdr > 0) {
+              coreExp += t.feeIdr;
+              catSpend['fees'] = (catSpend['fees'] ?? 0) + t.feeIdr;
+            }
+          }
+        }
+        continue;
+      }
+
+      // Lens scoping for all non-spouse-transfer transactions.
+      var effectiveAmount = t.amountIdr;
+      var includeFee = true;
+      if (lens != HouseholdLens.household) {
+        if (t.splits.isNotEmpty) {
+          effectiveAmount = t.splits
+              .where((sp) => visibleAccountIds.contains(sp.accountId))
+              .fold(0, (s, sp) => s + sp.amountIdr);
+          includeFee = visibleAccountIds.contains(t.accountId);
+          if (effectiveAmount == 0 && (!includeFee || t.feeIdr == 0)) continue;
+        } else if (!visibleAccountIds.contains(t.accountId)) {
+          continue;
+        }
+      }
+
       if (t.txType.isInflow) {
-        income += t.amountIdr;
+        income += effectiveAmount;
       } else if (t.txType == TxType.expense ||
           t.txType == TxType.installmentBill) {
         final cat = categoryById[t.categoryId];
@@ -458,14 +626,15 @@ class NaivesLedgerEngine {
             t.categoryId == 'family' ||
             (cat != null && !cat.isCoreLiving && cat.id == 'family');
         if (isFamily) {
-          familyExp += t.amountIdr;
+          familyExp += effectiveAmount;
         } else {
-          coreExp += t.amountIdr;
+          coreExp += effectiveAmount;
         }
-        catSpend[t.categoryId] = (catSpend[t.categoryId] ?? 0) + t.amountIdr;
+        catSpend[t.categoryId] =
+            (catSpend[t.categoryId] ?? 0) + effectiveAmount;
       } else if (t.txType == TxType.reconciliationAdj) {
         if (t.isUntraced) {
-          untracedAbs += t.amountIdr;
+          untracedAbs += effectiveAmount;
         }
         final signed = t.reconciliationSignedDeltaIdr;
         if (signed < 0) {
@@ -474,10 +643,10 @@ class NaivesLedgerEngine {
           catSpend['reconcile'] = (catSpend['reconcile'] ?? 0) + absDrift;
         }
       } else if (t.txType == TxType.investmentFunding) {
-        invested += t.amountIdr;
+        invested += effectiveAmount;
       }
 
-      if (t.feeIdr > 0) {
+      if (includeFee && t.feeIdr > 0) {
         coreExp += t.feeIdr;
         catSpend['fees'] = (catSpend['fees'] ?? 0) + t.feeIdr;
       }
@@ -535,7 +704,7 @@ class NaivesLedgerEngine {
 
     // 6. MoM Category Drift callouts (> +20% vs 3-month rolling average).
     final momDrifts = _computeMomCategoryDrift(
-      transactions: snapshot.transactions,
+      transactions: visibleTransactions,
       periodYm: periodYm,
       currentCatSpend: catSpend,
     );
@@ -547,6 +716,7 @@ class NaivesLedgerEngine {
 
     return LedgerComputation(
       periodYm: periodYm,
+      lens: lens,
       positions: positions,
       liquidCashIdr: liquidCash,
       rdnCashIdr: rdnCash,
@@ -575,6 +745,9 @@ class NaivesLedgerEngine {
       investedIdr: invested,
       surplusIdr: surplus,
       untracedAbsIdr: untracedAbs,
+      spouseTransferOutIdr: spouseOut,
+      spouseTransferInIdr: spouseIn,
+      eliminatedSpouseTransferIdr: eliminatedSpouse,
       savingsRateBps: savingsRateBps,
       tracingAccuracyBps: tracingAccuracyBps,
       runwayMonthsX10: runwayX10,

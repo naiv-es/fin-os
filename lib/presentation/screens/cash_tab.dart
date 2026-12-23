@@ -6,6 +6,7 @@ import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
+import '../widgets/household_lens_switcher.dart';
 import 'crud_sheets.dart';
 import 'quick_record_sheet.dart';
 import 'reconcile_sheet.dart';
@@ -34,7 +35,7 @@ class CashTab extends StatelessWidget {
     final comp = store.computed;
     final masked = store.settings.privacyMode;
     final activeAccounts =
-        store.snapshot.accounts.where((a) => !a.isArchived).toList();
+        store.visibleAccounts.where((a) => !a.isArchived).toList();
     final liquidAccs =
         activeAccounts.where((a) => a.accountType.isLiquid).toList();
     final ccAccs =
@@ -46,7 +47,7 @@ class CashTab extends StatelessWidget {
         .toList();
 
     return NaivesTabStage(
-      key: ValueKey('cash_${store.cashSubIndex}'),
+      key: ValueKey('cash_${store.cashSubIndex}_${store.activeLens.name}'),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(15, 13, 15, 100),
         children: [
@@ -91,6 +92,12 @@ class CashTab extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          HouseholdLensSwitcher(
+            activeLens: store.activeLens,
+            onChanged: store.setLens,
+            eliminatedSpouseTransferIdr: comp.eliminatedSpouseTransferIdr,
           ),
           const SizedBox(height: 8),
           NaivesSegmentBar(
@@ -512,7 +519,7 @@ class CashTab extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 10),
-            ...store.snapshot.cicilanPlans.map((ci) {
+            ...store.visibleCicilanPlans.map((ci) {
               final rem = ci.remainingPrincipalIdr;
               final pct = (ci.paidMonths / ci.totalMonths).clamp(0.0, 1.0);
               return Padding(
@@ -652,11 +659,17 @@ class _LedgerSubView extends StatelessWidget {
     final c = NaivesColors.of(context);
     final masked = store.settings.privacyMode;
     final q = store.ledgerSearch.trim().toLowerCase();
+    final visibleAccs = store.visibleAccounts;
+    final validAccIds = {for (final a in visibleAccs) a.id};
+    final activeFilterAcc =
+        store.ledgerFilterAcc == 'all' || validAccIds.contains(store.ledgerFilterAcc)
+            ? store.ledgerFilterAcc
+            : 'all';
 
-    final filtered = store.snapshot.transactions.where((t) {
-      if (store.ledgerFilterAcc != 'all' &&
-          t.accountId != store.ledgerFilterAcc &&
-          t.toAccountId != store.ledgerFilterAcc) {
+    final filtered = store.visibleTransactions.where((t) {
+      if (activeFilterAcc != 'all' &&
+          t.accountId != activeFilterAcc &&
+          t.toAccountId != activeFilterAcc) {
         return false;
       }
       if (store.ledgerFilterType == 'untraced') {
@@ -690,14 +703,14 @@ class _LedgerSubView extends StatelessWidget {
             Expanded(
               child: DropdownButtonFormField<String>(
                 isExpanded: true,
-                initialValue: store.ledgerFilterAcc,
+                initialValue: activeFilterAcc,
                 decoration: const InputDecoration(labelText: 'Account'),
                 items: [
                   const DropdownMenuItem(
                     value: 'all',
                     child: Text('All Accounts'),
                   ),
-                  ...store.snapshot.accounts.map((a) => DropdownMenuItem(
+                  ...visibleAccs.map((a) => DropdownMenuItem(
                         value: a.id,
                         child: Text(
                           a.name,
@@ -723,6 +736,10 @@ class _LedgerSubView extends StatelessWidget {
                   DropdownMenuItem(value: 'expense', child: Text('Expenses')),
                   DropdownMenuItem(value: 'income', child: Text('Income')),
                   DropdownMenuItem(value: 'transfer', child: Text('Transfers')),
+                  DropdownMenuItem(
+                    value: 'spouse_transfer',
+                    child: Text('Spouse Transfers'),
+                  ),
                   DropdownMenuItem(
                     value: 'cc_payment',
                     child: Text('CC Payments'),
@@ -771,8 +788,15 @@ class _LedgerSubView extends StatelessWidget {
           ...filtered.map((t) {
             final cat = store.categoryById(t.categoryId);
             final acc = store.accountById(t.accountId);
-            final isIn = t.txType.isInflow;
-            final isNeutral = t.txType.isBalanceSheetTransfer;
+            final isSpouse = t.txType == TxType.spouseTransfer;
+            final isIn = t.txType.isInflow ||
+                (isSpouse &&
+                    store.activeLens != HouseholdLens.household &&
+                    t.toAccountId != null &&
+                    validAccIds.contains(t.toAccountId) &&
+                    !validAccIds.contains(t.accountId));
+            final isNeutral = t.txType.isBalanceSheetTransfer ||
+                (isSpouse && store.activeLens == HouseholdLens.household);
             final strip = isIn
                 ? c.sage
                 : isNeutral
@@ -798,7 +822,7 @@ class _LedgerSubView extends StatelessWidget {
                 onTap: () => onEditTx(t),
                 child: Row(
                   children: [
-                    _EmoBadge(cat.emoticon),
+                    _EmoBadge(isSpouse ? '💞' : cat.emoticon),
                     const SizedBox(width: 9),
                     Expanded(
                       child: Column(
@@ -829,6 +853,15 @@ class _LedgerSubView extends StatelessWidget {
                                   color: c.ink2,
                                 ),
                               ),
+                              if (isSpouse)
+                                NaivesPill(
+                                  text: store.activeLens ==
+                                          HouseholdLens.household
+                                      ? 'Spouse • Net Rp 0'
+                                      : 'Spouse',
+                                  color: c.indigo,
+                                  background: c.indigoBg,
+                                ),
                               if (t.splits.isNotEmpty)
                                 NaivesPill(
                                   text: 'Split',

@@ -1,7 +1,7 @@
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Japanese Washi & Sumi palette tokens from `MASTER_SPEC_V3.md` Section 3.1.
@@ -248,7 +248,12 @@ class NaivesTheme {
           borderSide: BorderSide(color: c.sage, width: 1.4),
         ),
         labelStyle: TextStyle(color: c.ink2, fontSize: 12),
-        hintStyle: TextStyle(color: c.ink3, fontSize: 12),
+        hintStyle: TextStyle(
+          color: c.ink3,
+          fontSize: (kIsWeb && defaultTargetPlatform == TargetPlatform.iOS)
+              ? 16
+              : 12,
+        ),
       ),
       snackBarTheme: SnackBarThemeData(
         backgroundColor: c.elevated,
@@ -265,6 +270,8 @@ class NaivesTheme {
         ),
       ),
       textTheme: TextTheme(
+        // >= 16px default TextField / TextFormField font prevents iOS Safari auto-zoom.
+        bodyLarge: TextStyle(color: c.ink, fontSize: 16),
         bodyMedium: TextStyle(color: c.ink, fontSize: 13),
         bodySmall: TextStyle(color: c.ink2, fontSize: 11.5),
         titleMedium: TextStyle(
