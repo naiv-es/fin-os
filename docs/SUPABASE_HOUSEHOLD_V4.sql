@@ -672,6 +672,29 @@ as $$
   select jsonb_build_object('ok', true, 'ts', now());
 $$;
 
+grant usage on schema public to anon, authenticated;
+
+-- Table privileges (row access remains strictly enforced by RLS policies above;
+-- household_invites stays RPC-only with zero direct client table grants).
+grant select on table
+  public.households,
+  public.household_members
+to authenticated;
+
+grant select, insert, update on table
+  public.categories,
+  public.accounts,
+  public.cicilan_plans,
+  public.transactions,
+  public.transaction_splits,
+  public.recurring_rules,
+  public.portfolio_holdings,
+  public.portfolio_activities,
+  public.reconciliation_logs,
+  public.monthly_closings
+to authenticated;
+
+grant execute on function public.is_household_member(text) to authenticated;
 grant execute on function public.create_household(text, text) to authenticated;
 grant execute on function public.ensure_default_household(text, text) to authenticated;
 grant execute on function public.create_household_invite(text, text, integer) to authenticated;
