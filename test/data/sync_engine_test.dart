@@ -844,5 +844,154 @@ void main() {
 
       await repo.close();
     });
+
+    test('flushPendingOps handles 23505 duplicate source_hash, orphaned 42501 shared retry, and purged delete without wedging queue', () async {
+      final server = FakeSupabaseServer();
+      final repo = NaivesRepository.inMemory();
+      await repo.init();
+      final snap = await repo.loadOrSeed(includeDemoData: false);
+      final catId = snap.categories.first.id;
+
+      final baseGateway = FakeSupabaseGateway(server);
+      final retryLog = <({String table, String id, String? owner})>[];
+      var throwDupOnce = true;
+      var throwOrphan42501Once = true;
+
+      final gw = _InterceptingGateway(
+        baseGateway,
+        onUpsert: (table, row) async {
+          final id = row['id'] as String?;
+          final owner = row['owner_user_id'] as String?;
+          if (id == 'tx-dup' && throwDupOnce) {
+            throwDupOnce = false;
+            throw StateError('PostgrestException(code: 23505, message: duplicate key violates idx_pg_tx_source_hash_active)');
+          }
+          if (id == 'tx-orphan' && throwOrphan42501Once) {
+            throwOrphan42501Once = false;
+            retryLog.add((table: table, id: id!, owner: owner));
+            throw StateError('PostgrestException(code: 42501, message: new row violates row-level security policy for table "transactions")');
+          }
+          if (id == 'tx-orphan') {
+            retryLog.add((table: table, id: id!, owner: owner));
+          }
+          // Verify household_id is always forced to active household
+          expect(row['household_id'], 'naives-household-main');
+          await baseGateway.upsertRemoteRow(table: table, row: row);
+        },
+      );
+
+      final engine = SyncEngine(
+        repository: repo,
+        gateway: gw,
+        autoJoinDefaultHousehold: true,
+        defaultIdentity: HouseholdIdentity.shellaWeb,
+      );
+      final sess = await engine.signUp(
+        email: 'shella@example.com',
+        password: 'password123',
+      );
+
+      // Enqueue a tx with duplicate source_hash (simulates 23505)
+      await repo.upsertTransaction(
+        LedgerTransaction(
+          id: 'tx-dup',
+          txDate: '2026-12-23',
+          txType: TxType.expense,
+          accountId: 'bri',
+          amountIdr: 10000,
+          categoryId: catId,
+          merchant: 'Dup CSV',
+          sourceHash: 'dup-hash-1',
+          householdId: 'stale-hh-old',
+          createdAt: '2026-12-23T10:00:00+07:00',
+          updatedAt: '2026-12-23T10:00:00+07:00',
+        ),
+      );
+      // Enqueue a shared tx with orphaned owner_user_id (simulates 42501 retry)
+      await repo.upsertTransaction(
+        LedgerTransaction(
+          id: 'tx-orphan',
+          txDate: '2026-12-23',
+          txType: TxType.expense,
+          accountId: 'bri',
+          amountIdr: 20000,
+          categoryId: catId,
+          merchant: 'Orphan Shared',
+          householdId: 'stale-hh-old',
+          ownerUserId: '99999999-9999-4999-8999-999999999999',
+          visibility: RecordVisibility.shared,
+          createdAt: '2026-12-23T10:01:00+07:00',
+          updatedAt: '2026-12-23T10:01:00+07:00',
+        ),
+      );
+      // Enqueue a purged local delete op (no row in SQLite)
+      await repo.driftDb.insertIgnoreRow('pending_ops', {
+        'op_id': UuidV7.generate(),
+        'entity_table': 'transactions',
+        'entity_id': 'tx-purged-missing',
+        'op_type': 'delete',
+        'payload_json': '{"id":"tx-purged-missing"}',
+        'household_id': 'stale-hh-old',
+        'owner_user_id': sess.userId,
+        'updated_at_ms': 9999,
+        'created_at_ms': DateTime.now().toUtc().millisecondsSinceEpoch + 5000,
+        'retry_count': 0,
+        'status': 'pending',
+      });
+
+      final res = await engine.flushPendingOps();
+      expect(res.failed, 0, reason: 'Queue must drain cleanly: ${res.lastError}');
+      expect(retryLog.length, 2);
+      expect(retryLog.first.owner, '99999999-9999-4999-8999-999999999999');
+      expect(retryLog.last.owner, sess.userId);
+      expect(await repo.countUnflushedOps(), 0);
+
+      await engine.dispose();
+      await repo.close();
+      server.dispose();
+    });
   });
+}
+
+class _InterceptingGateway implements HouseholdSyncGateway {
+  _InterceptingGateway(this._inner, {required this.onUpsert});
+
+  final HouseholdSyncGateway _inner;
+  final Future<void> Function(String table, Map<String, dynamic> row) onUpsert;
+
+  @override
+  bool get isConfigured => _inner.isConfigured;
+  @override
+  HouseholdSession? get currentSession => _inner.currentSession;
+  @override
+  Future<HouseholdSession?> restoreSession() => _inner.restoreSession();
+  @override
+  Future<HouseholdSession> signInWithPassword({required String email, required String password}) =>
+      _inner.signInWithPassword(email: email, password: password);
+  @override
+  Future<HouseholdSession> signUpWithPassword({required String email, required String password, String displayName = ''}) =>
+      _inner.signUpWithPassword(email: email, password: password, displayName: displayName);
+  @override
+  Future<void> signOut() => _inner.signOut();
+  @override
+  Future<HouseholdSession> createHousehold({required String name, String displayName = ''}) =>
+      _inner.createHousehold(name: name, displayName: displayName);
+  @override
+  Future<HouseholdSession> ensureDefaultHousehold({String displayName = '', String preferredRole = 'owner'}) =>
+      _inner.ensureDefaultHousehold(displayName: displayName, preferredRole: preferredRole);
+  @override
+  Future<HouseholdInviteResult> generateInviteCode({required String householdId, int ttlMinutes = 15}) =>
+      _inner.generateInviteCode(householdId: householdId, ttlMinutes: ttlMinutes);
+  @override
+  Future<HouseholdSession> joinHouseholdByCode({required String code, String displayName = ''}) =>
+      _inner.joinHouseholdByCode(code: code, displayName: displayName);
+  @override
+  Future<void> upsertRemoteRow({required String table, required Map<String, dynamic> row}) =>
+      onUpsert(table, row);
+  @override
+  Future<List<Map<String, dynamic>>> fetchDeltaRows({required String table, required String householdId, required int sinceMs}) =>
+      _inner.fetchDeltaRows(table: table, householdId: householdId, sinceMs: sinceMs);
+  @override
+  Stream<RemoteChangeEvent> subscribeHouseholdChanges({required String householdId}) =>
+      _inner.subscribeHouseholdChanges(householdId: householdId);
 }

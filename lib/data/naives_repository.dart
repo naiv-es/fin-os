@@ -738,6 +738,7 @@ class NaivesRepository {
     final nowMs = _nowUtcMs();
     final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('accounts', accountId);
       await driftDb.executeUpdate(
         'UPDATE accounts SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ? WHERE id = ?',
         [nowMs, nowMs, nowTs, accountId],
@@ -748,6 +749,8 @@ class NaivesRepository {
         opType: PendingOpType.delete,
         payload: {'id': accountId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs},
         updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
     return true;
@@ -757,6 +760,7 @@ class NaivesRepository {
     final nowMs = _nowUtcMs();
     final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('accounts', accountId);
       await driftDb.executeUpdate(
         'UPDATE accounts SET is_archived = ?, updated_at = ?, updated_at_ms = ? WHERE id = ?',
         [archived ? 1 : 0, nowTs, nowMs, accountId],
@@ -772,6 +776,8 @@ class NaivesRepository {
           'updated_at_ms': nowMs,
         },
         updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
   }
@@ -807,6 +813,7 @@ class NaivesRepository {
     if (count > 0) return false;
     final nowMs = _nowUtcMs();
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('categories', categoryId);
       await driftDb.executeUpdate(
         'UPDATE categories SET deleted_at_ms = ?, updated_at_ms = ? WHERE id = ?',
         [nowMs, nowMs, categoryId],
@@ -817,6 +824,8 @@ class NaivesRepository {
         opType: PendingOpType.delete,
         payload: {'id': categoryId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs},
         updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
     return true;
@@ -1008,6 +1017,7 @@ class NaivesRepository {
     final nowMs = _nowUtcMs();
     final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('cicilan_plans', planId);
       await driftDb.executeUpdate(
         'UPDATE cicilan_plans SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ? WHERE id = ?',
         [nowMs, nowMs, nowTs, planId],
@@ -1018,6 +1028,8 @@ class NaivesRepository {
         opType: PendingOpType.delete,
         payload: {'id': planId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs},
         updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
   }
@@ -1275,6 +1287,7 @@ class NaivesRepository {
   Future<void> deleteRecurringRule(String ruleId) async {
     final nowMs = _nowUtcMs();
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('recurring_rules', ruleId);
       await driftDb.executeUpdate(
         'UPDATE recurring_rules SET deleted_at_ms = ?, updated_at_ms = ? WHERE id = ?',
         [nowMs, nowMs, ruleId],
@@ -1285,6 +1298,8 @@ class NaivesRepository {
         opType: PendingOpType.delete,
         payload: {'id': ruleId, 'deleted_at_ms': nowMs, 'updated_at_ms': nowMs},
         updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
   }
@@ -1387,6 +1402,7 @@ class NaivesRepository {
   Future<void> deleteHolding(String holdingId) async {
     final nowMs = _nowUtcMs();
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('portfolio_holdings', holdingId);
       await driftDb.executeUpdate(
         'UPDATE portfolio_holdings SET deleted_at_ms = ?, updated_at_ms = ? WHERE id = ?',
         [nowMs, nowMs, holdingId],
@@ -1401,6 +1417,8 @@ class NaivesRepository {
           'updated_at_ms': nowMs,
         },
         updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
   }
@@ -1435,6 +1453,7 @@ class NaivesRepository {
   Future<void> deletePortfolioActivity(String activityId) async {
     final nowMs = _nowUtcMs();
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('portfolio_activities', activityId);
       await driftDb.executeUpdate(
         'UPDATE portfolio_activities SET deleted_at_ms = ?, updated_at_ms = ? WHERE id = ?',
         [nowMs, nowMs, activityId],
@@ -1449,6 +1468,8 @@ class NaivesRepository {
           'updated_at_ms': nowMs,
         },
         updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
   }
@@ -1716,6 +1737,7 @@ class NaivesRepository {
   Future<void> setMonthlyClosingLock(String periodYm, bool locked) async {
     final nowMs = _nowUtcMs();
     await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('monthly_closings', periodYm);
       await driftDb.executeUpdate(
         'UPDATE monthly_closings SET is_locked = ?, updated_at_ms = ? WHERE period_ym = ?',
         [locked ? 1 : 0, nowMs, periodYm],
@@ -1734,6 +1756,8 @@ class NaivesRepository {
           'updated_at_ms': nowMs,
         },
         updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
   }
