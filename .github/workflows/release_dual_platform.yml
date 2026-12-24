@@ -16,6 +16,16 @@ on:
         required: false
         type: boolean
         default: true
+      enable_auto_capture:
+        description: 'Include bank NotificationListenerService (off by default to prevent Play Protect blocks)'
+        required: false
+        type: boolean
+        default: false
+      require_release_signing:
+        description: 'Fail the APK job if ANDROID_KEYSTORE_* secrets are missing (turn on once keystore is added)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -161,11 +171,13 @@ jobs:
           fi
 
       - name: Configure Android release signing (if secrets are provided)
+        id: signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REQUIRE_RELEASE_SIGNING: ${{ inputs.require_release_signing }}
         run: |
           set -euo pipefail
           if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
@@ -176,15 +188,22 @@ jobs:
           keyAlias=${ANDROID_KEY_ALIAS}
           storeFile=upload-keystore.jks
           EOF
+            echo "mode=release" >> "${GITHUB_OUTPUT}"
             echo "Release upload keystore configured."
+          elif [[ "${REQUIRE_RELEASE_SIGNING}" == "true" ]]; then
+            echo "::error::Missing one or more ANDROID_KEYSTORE_* secrets while require_release_signing=true. See docs/ANDROID_FREE_VERIFICATION.md."
+            exit 1
           else
-            echo "::notice::Android release signing secrets not fully configured; Gradle will fall back to debug signing per android/app/build.gradle.kts."
+            echo "mode=debug" >> "${GITHUB_OUTPUT}"
+            echo "::warning::DEBUG-SIGNED APK! Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD before registering with Google Limited Distribution (see docs/ANDROID_FREE_VERIFICATION.md)."
           fi
 
       - name: Build release arm64-v8a APK
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          ENABLE_AUTO_CAPTURE: ${{ inputs.enable_auto_capture || false }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
           set -euo pipefail
           flutter build apk --release \
@@ -208,18 +227,43 @@ jobs:
           APK_BYTES="$(stat -c%s "${APK_DEST}")"
           APK_MB="$(awk -v b="${APK_BYTES}" 'BEGIN { printf "%.2f", b / 1048576 }')"
           APK_SHA256="$(sha256sum "${APK_DEST}" | awk '{ print $1 }')"
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "${APKSIGNER}" ]]; then
+            CERT_SHA256="$("${APKSIGNER}" verify --print-certs "${APK_DEST}" 2>/dev/null | awk -F': ' '/SHA-256 digest:/ { print $2; exit }' || echo 'unavailable')"
+          else
+            CERT_SHA256="$(keytool -printcert -jarfile "${APK_DEST}" 2>/dev/null | awk -F': ' '/SHA256:/ { print $2; exit }' || echo 'unavailable')"
+          fi
+
+          APKANALYZER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name apkanalyzer 2>/dev/null | sort -V | tail -n 1 || true)"
+          APP_ID="unknown"
+          if [[ -n "${APKANALYZER}" ]]; then
+            APP_ID="$("${APKANALYZER}" manifest application-id "${APK_DEST}" 2>/dev/null || echo 'unknown')"
+            HAS_LISTENER="$("${APKANALYZER}" manifest print "${APK_DEST}" 2>/dev/null | grep -c 'BIND_NOTIFICATION_LISTENER_SERVICE' || true)"
+            if [[ "${ENABLE_AUTO_CAPTURE}" != "true" && "${HAS_LISTENER}" -gt 0 ]]; then
+              echo "::error::Clean APK unexpectedly contains BIND_NOTIFICATION_LISTENER_SERVICE!"
+              exit 1
+            fi
+          fi
 
           if (( APK_BYTES >= 29360128 )); then
             echo "::warning::arm64-v8a APK size (${APK_MB} MB) meets or exceeds the 28 MB Gate 6 budget."
           fi
 
-          echo "Built ${APK_DEST} (${APK_MB} MB, sha256=${APK_SHA256})"
+          echo "Built ${APK_DEST} (appId=${APP_ID}, ${APK_MB} MB, signing=${SIGNING_MODE}, autoCapture=${ENABLE_AUTO_CAPTURE}, certSha256=${CERT_SHA256})"
           {
             echo "### Android arm64-v8a APK"
             echo "- **APP_VERSION:** \`${APP_VERSION}\`"
+            echo "- **Application ID:** \`${APP_ID}\`"
             echo "- **File:** \`naives-accountant-v${SAFE_VERSION}-arm64-v8a.apk\`"
             echo "- **Size:** ${APK_MB} MB (${APK_BYTES} bytes)"
-            echo "- **SHA-256:** \`${APK_SHA256}\`"
+            echo "- **Signing:** \`${SIGNING_MODE}\`"
+            echo "- **Auto-Capture Listener:** \`${ENABLE_AUTO_CAPTURE}\`"
+            echo "- **Signing Cert SHA-256 (for Google Developer Console):** \`${CERT_SHA256}\`"
+            echo "- **APK File SHA-256:** \`${APK_SHA256}\`"
+            if [[ "${SIGNING_MODE}" != "release" ]]; then
+              echo ""
+              echo "> **Warning:** Debug-signed build — add the 4 \`ANDROID_KEYSTORE_*\` secrets so updates keep the same key and Google Play Protect stops re-flagging every build. See \`docs/ANDROID_FREE_VERIFICATION.md\`."
+            fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload Android arm64-v8a APK artifact
