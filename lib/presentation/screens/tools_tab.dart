@@ -329,88 +329,116 @@ class _ToolsTabState extends State<ToolsTab> {
         ),
         const SizedBox(height: 12),
 
-        // SPT Tahunan 31 Dec Export
-        NaivesSemanticCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+        // Historical 31 Dec Coretax SPT (PER-11/PJ/2025) Export
+        Builder(
+          builder: (ctx) {
+            final currentYear =
+                int.tryParse(st.selectedYm.length >= 4 ? st.selectedYm.substring(0, 4) : '') ??
+                    st.clock.nowWib().year;
+            final spt = st.buildCoretaxSptReport(taxYear: currentYear);
+            return NaivesSemanticCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'SPT 31 Dec Snapshot',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w800,
-                        color: c.ink,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Coretax SPT 31 Dec $currentYear',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: c.ink,
+                          ),
+                        ),
                       ),
+                      TextButton(
+                        onPressed: () {
+                          Clipboard.setData(
+                            ClipboardData(text: spt.csvContent),
+                          );
+                          widget.onToast(
+                            'Copied PER-11/PJ/2025 Coretax $currentYear CSV!',
+                          );
+                        },
+                        child: Text(
+                          'Copy CSV',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.sage,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          Clipboard.setData(
+                            ClipboardData(text: spt.markdownContent),
+                          );
+                          widget.onToast(
+                            'Copied Coretax $currentYear Markdown summary!',
+                          );
+                        },
+                        child: Text(
+                          'Copy MD',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.indigo,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    'PER-11/PJ/2025 Lampiran L-1 • Historical txDate <= $currentYear-12-31',
+                    style: TextStyle(fontSize: 10, color: c.ink2),
+                  ),
+                  const SizedBox(height: 6),
+                  _SptRow(
+                    'Harta: Harga Perolehan (Cost Basis)',
+                    IdrFormatters.formatRp(
+                      spt.totalHargaPerolehanIdr,
+                      masked: masked,
                     ),
                   ),
-                  TextButton(
-                    onPressed: () {
-                      final spt = st.buildSptExport();
-                      Clipboard.setData(ClipboardData(text: spt.csvContent));
-                      widget.onToast(
-                        'Copied SPT 31 Dec Harta & Kewajiban CSV to clipboard!',
-                      );
-                    },
-                    child: Text(
-                      'Copy CSV',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: c.sage,
-                      ),
+                  _SptRow(
+                    'Harta: Nilai Saat Ini (31 Des $currentYear)',
+                    IdrFormatters.formatRp(
+                      spt.totalNilaiSaatIniIdr,
+                      masked: masked,
                     ),
                   ),
-                  TextButton(
-                    onPressed: () {
-                      final spt = st.buildSptExport();
-                      Clipboard.setData(
-                        ClipboardData(text: spt.markdownContent),
-                      );
-                      widget.onToast(
-                        'Copied SPT 31 Dec Markdown summary to clipboard!',
-                      );
-                    },
-                    child: Text(
-                      'Copy MD',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: c.indigo,
+                  _SptRow(
+                    'Kewajiban: CC, Cicilan & Pinjaman',
+                    IdrFormatters.formatRp(
+                      spt.totalKewajibanIdr,
+                      masked: masked,
+                    ),
+                    color: c.vermilion,
+                  ),
+                  _SptRow(
+                    'Kekayaan Bersih 31 Des',
+                    IdrFormatters.formatRp(
+                      spt.netWorth31DesIdr,
+                      masked: masked,
+                    ),
+                    color: c.sage,
+                  ),
+                  if (spt.pooledOffsetAppliedIdr > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        'Pool offset netted: ${IdrFormatters.formatRp(spt.pooledOffsetAppliedIdr, masked: masked)} (0 negative bank rows)',
+                        style: TextStyle(fontSize: 10, color: c.indigo),
                       ),
                     ),
-                  ),
                 ],
               ),
-              _SptRow(
-                'Harta: Cash, Banks & RDN',
-                IdrFormatters.formatRp(
-                  comp.liquidCashIdr + comp.rdnCashIdr,
-                  masked: masked,
-                ),
-              ),
-              _SptRow(
-                'Harta: Investasi (IDX, US, RDPU, Crypto, P2P)',
-                IdrFormatters.formatRp(
-                  comp.holdingsMarketValueIdr,
-                  masked: masked,
-                ),
-              ),
-              _SptRow(
-                'Harta: Kendaraan (Excl. from FIRE)',
-                IdrFormatters.formatRp(comp.fixedAssetsIdr, masked: masked),
-              ),
-              _SptRow(
-                'Kewajiban: CC & Unbilled Cicilan',
-                IdrFormatters.formatRp(comp.shortTermDebtIdr, masked: masked),
-                color: c.vermilion,
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ],
     );

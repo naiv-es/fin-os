@@ -10,6 +10,7 @@ import '../../data/naives_security_service.dart';
 import '../../data/sync/supabase_household_gateway.dart';
 import '../../data/sync/sync_engine.dart';
 import '../../data/sync/sync_remote_gateway.dart';
+import '../../domain/coretax_spt_engine.dart';
 import '../../domain/csv_dedupe_engine.dart';
 import '../../domain/ledger_engine.dart';
 import '../../domain/models.dart';
@@ -75,8 +76,10 @@ class NaivesStore extends ChangeNotifier {
   int _failedOpsCount = 0;
   HouseholdInviteResult? _activeInvite;
 
-  int _tabIndex = 0; // 0=Overview, 1=Cash, 2=Portfolio, 3=Tools
-  int _cashSubIndex = 0; // 0=Wallets & CC, 1=Cicilan, 2=Ledger
+  int _tabIndex = 0; // 0=Overview, 1=Cash, 2=Wealth, 3=Tools
+  int _cashSubIndex = 0; // 0=Cash & Bills, 1=Cicilan, 2=Ledger
+  int _wealthSubIndex = 1; // 0=Balance Sheet, 1=Investments (default), 2=Fixed Assets
+  bool _showFullFamilyNetWorth = false;
   int _toolsSubIndex = 0; // 0=Close, 1=Import, 2=Vault, 3=Mascot
   HouseholdLens _activeLens = HouseholdLens.household;
   String _selectedYm = '';
@@ -521,8 +524,22 @@ class NaivesStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  int get wealthSubIndex => _wealthSubIndex;
+  bool get showFullFamilyNetWorth => _showFullFamilyNetWorth;
+
   void setCashSub(int idx) {
     _cashSubIndex = idx.clamp(0, 2);
+    notifyListeners();
+  }
+
+  void setWealthSub(int idx) {
+    _wealthSubIndex = idx.clamp(0, 2);
+    notifyListeners();
+  }
+
+  void setShowFullFamilyNetWorth(bool fullFamily) {
+    if (_showFullFamilyNetWorth == fullFamily) return;
+    _showFullFamilyNetWorth = fullFamily;
     notifyListeners();
   }
 
@@ -668,6 +685,10 @@ class NaivesStore extends ChangeNotifier {
 
   Future<void> setUsdIdr(int rate) => updateSettings(
         settings.copyWith(usdIdr: rate),
+      );
+
+  Future<void> setFireSwrBps(int bps) => updateSettings(
+        settings.copyWith(fireSwrBps: bps.clamp(300, 400)),
       );
 
   // --- TRANSACTIONS CRUD ---
@@ -1101,6 +1122,22 @@ class NaivesStore extends ChangeNotifier {
       snapshot: snapshot,
       computed: computed,
       asOfDate: '$year-12-31',
+    );
+  }
+
+  CoretaxSptReport buildCoretaxSptReport({
+    int? taxYear,
+    int? yearEndUsdIdr,
+  }) {
+    final resolvedYear = taxYear ??
+        (int.tryParse(_selectedYm.length >= 4 ? _selectedYm.substring(0, 4) : '') ??
+            clock.nowWib().year);
+    return CoretaxSptEngine.generateHistorical31Dec(
+      snapshot: snapshot,
+      taxYear: resolvedYear,
+      yearEndUsdIdr: yearEndUsdIdr ?? settings.usdIdr,
+      lens: _activeLens,
+      currentUserId: currentUserId,
     );
   }
 

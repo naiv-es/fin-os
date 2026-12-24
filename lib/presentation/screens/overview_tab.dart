@@ -250,7 +250,9 @@ class OverviewTab extends StatelessWidget {
                         children: [
                           Flexible(
                             child: Text(
-                              'INVESTABLE NET WORTH',
+                              store.showFullFamilyNetWorth
+                                  ? 'TOTAL FAMILY NET WORTH'
+                                  : 'INVESTABLE NET WORTH',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: NaivesTypography.uiText(
@@ -297,7 +299,9 @@ class OverviewTab extends StatelessWidget {
                   alignment: Alignment.centerLeft,
                   child: Text(
                     IdrFormatters.formatRp(
-                      comp.investableNetWorthIdr,
+                      store.showFullFamilyNetWorth
+                          ? comp.totalFamilyNetWorthIdr
+                          : comp.investableNetWorthIdr,
                       masked: masked,
                     ),
                     style: NaivesTypography.money(
@@ -308,6 +312,36 @@ class OverviewTab extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (comp.fixedAssetsIdr > 0 || comp.netFixedAssetEquityIdr != 0) ...[
+                  const SizedBox(height: 5),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      GestureDetector(
+                        onTap: () => store.setShowFullFamilyNetWorth(false),
+                        child: NaivesPill(
+                          text: '🔥 FIRE',
+                          color: !store.showFullFamilyNetWorth ? c.sage : c.ink2,
+                          background: !store.showFullFamilyNetWorth
+                              ? c.sageBg
+                              : c.elevated,
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: () => store.setShowFullFamilyNetWorth(true),
+                        child: NaivesPill(
+                          text:
+                              '🏡 Family (+${IdrFormatters.formatCompactRp(comp.netFixedAssetEquityIdr, masked: masked)})',
+                          color: store.showFullFamilyNetWorth ? c.indigo : c.ink2,
+                          background: store.showFullFamilyNetWorth
+                              ? c.indigoBg
+                              : c.elevated,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Divider(height: 1, thickness: 1, color: c.border),
                 const SizedBox(height: 11),
