@@ -14,6 +14,12 @@ if (hasReleaseKeystore) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
+val appIdOverride = providers.gradleProperty("appId").orNull?.trim().orEmpty()
+val enableAutoCapture =
+    providers.gradleProperty("enableAutoCapture").orNull?.toBooleanStrictOrNull()
+        ?: System.getenv("ENABLE_AUTO_CAPTURE")?.toBooleanStrictOrNull()
+        ?: false
+
 android {
     namespace = "com.finos.fin_os"
     compileSdk = 37
@@ -26,11 +32,24 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.finos.fin_os"
+        // Fresh package ID so Google's $0 Limited Distribution console accepts registration
+        // (com.finos.fin_os was already sideloaded). Keep `namespace` unchanged so Kotlin
+        // classes and ProGuard rules remain 100% intact. Override via `-PappId=...` if needed.
+        applicationId = if (appIdOverride.isNotEmpty()) appIdOverride else "id.vian.naivesaccountant"
         minSdk = maxOf(flutter.minSdkVersion, 24)
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    sourceSets {
+        if (enableAutoCapture) {
+            // Opt-in bank NotificationListenerService overlay (excluded by default to avoid
+            // Google Play Protect fraud blocks on sideloaded APKs in Indonesia).
+            getByName("release") {
+                manifest.srcFile("src/autocapture/AndroidManifest.xml")
+            }
+        }
     }
 
     signingConfigs {
