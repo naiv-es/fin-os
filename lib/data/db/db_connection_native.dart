@@ -78,12 +78,19 @@ Future<String?> _snapshotBeforeUpgradeIfNeeded({
   if (!await file.exists()) return null;
 
   var existingVersion = 0;
+  var hasV5FixedAssets = false;
   Database? probe;
   try {
     probe = sqlite3.open(dbPath, mode: OpenMode.readOnly);
     final rows = probe.select('PRAGMA user_version');
     if (rows.isNotEmpty) {
       existingVersion = (rows.first.columnAt(0) as num?)?.toInt() ?? 0;
+    }
+    if (existingVersion == 4) {
+      final tblRows = probe.select(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'fixed_assets'",
+      );
+      hasV5FixedAssets = tblRows.isNotEmpty;
     }
   } catch (_) {
     existingVersion = 0;
@@ -95,6 +102,12 @@ Future<String?> _snapshotBeforeUpgradeIfNeeded({
     final ts = DateTime.now().toUtc().millisecondsSinceEpoch;
     final tag = existingVersion < 3 ? 'pre_v3_backup' : 'pre_v4_backup';
     final backupPath = '$dbPath.${tag}_$ts.db';
+    await file.copy(backupPath);
+    return backupPath;
+  }
+  if (existingVersion == 4 && !hasV5FixedAssets) {
+    final ts = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final backupPath = '$dbPath.pre_v5_backup_$ts.db';
     await file.copy(backupPath);
     return backupPath;
   }

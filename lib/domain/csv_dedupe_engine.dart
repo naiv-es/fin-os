@@ -450,4 +450,53 @@ class CsvDedupeEngine {
           '${existing.rawBody} | Merged twin alert (#${extractLast6Ref(bestRef) ?? 'match'})',
     );
   }
+
+  /// Cross-pool duplicate guard (Trap T2): checks whether an incoming bank CSV or
+  /// notification transaction already exists on ANY account in [pooledAccountIds]
+  /// (e.g. manually entered on `Main Cash Pool` with `paymentSourceTag = 'BCA'`,
+  /// then imported later from a BCA CSV).
+  static LedgerTransaction? findPooledDuplicate({
+    required String txDate,
+    required int amountIdr,
+    required String merchant,
+    String? refNo,
+    String? sourceTag,
+    required Iterable<LedgerTransaction> existingTransactions,
+    required Set<String> pooledAccountIds,
+  }) {
+    final normIncomingMerch = normalizeMerchant(merchant);
+    final incomingRef6 = extractLast6Ref(refNo);
+    final normIncomingTag = normalizeMerchant(sourceTag ?? '');
+
+    for (final existing in existingTransactions) {
+      if (existing.isDeleted) continue;
+      if (!pooledAccountIds.contains(existing.accountId)) continue;
+      if (existing.txDate != txDate || existing.amountIdr != amountIdr) {
+        continue;
+      }
+
+      final existingRef6 = extractLast6Ref(existing.refNo);
+      if (incomingRef6 != null &&
+          existingRef6 != null &&
+          incomingRef6 == existingRef6) {
+        return existing;
+      }
+
+      final normExistingMerch = normalizeMerchant(existing.merchant);
+      final merchMatches = normIncomingMerch.isNotEmpty &&
+          normExistingMerch.isNotEmpty &&
+          (normExistingMerch == normIncomingMerch ||
+              normExistingMerch.contains(normIncomingMerch) ||
+              normIncomingMerch.contains(normExistingMerch));
+      if (merchMatches) return existing;
+
+      final normExistingTag = normalizeMerchant(existing.paymentSourceTag ?? '');
+      if (normIncomingTag.isNotEmpty &&
+          normExistingTag.isNotEmpty &&
+          normIncomingTag == normExistingTag) {
+        return existing;
+      }
+    }
+    return null;
+  }
 }

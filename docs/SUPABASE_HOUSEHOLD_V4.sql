@@ -241,6 +241,7 @@ create table if not exists public.categories (
   monthly_budget_idr bigint default null,
   regex_pattern text default null,
   is_core_living boolean not null default true,
+  is_essential boolean not null default true,
   sort_order integer not null default 0,
   is_archived boolean not null default false,
   updated_at_ms bigint not null,
@@ -274,7 +275,97 @@ create table if not exists public.accounts (
   last_reconciled_at text default null,
   last_reconciled_balance_idr bigint default null,
   is_archived boolean not null default false,
+  is_in_cash_pool boolean not null default false,
+  is_pool_master boolean not null default false,
   sort_order integer not null default 0,
+  created_at text not null,
+  updated_at text not null,
+  updated_at_ms bigint not null,
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
+);
+
+create table if not exists public.fixed_assets (
+  id text primary key,
+  household_id text not null references public.households(id) on delete cascade,
+  owner_user_id uuid not null references auth.users(id) on delete restrict,
+  visibility text not null default 'shared' check (visibility in ('shared', 'private')),
+  name text not null,
+  asset_category text not null check (
+    asset_category in ('vehicle', 'tech_gear', 'property', 'valuables', 'home')
+  ),
+  purchase_date text not null,
+  purchase_price_idr bigint not null default 0 check (purchase_price_idr >= 0),
+  current_value_idr bigint not null default 0 check (current_value_idr >= 0),
+  depreciation_rate_bps integer not null default 0 check (depreciation_rate_bps between 0 and 10000),
+  spt_code text default null,
+  note text not null default '',
+  is_archived boolean not null default false,
+  created_at text not null,
+  updated_at text not null,
+  updated_at_ms bigint not null,
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
+);
+
+create table if not exists public.loan_payables (
+  id text primary key,
+  household_id text not null references public.households(id) on delete cascade,
+  owner_user_id uuid not null references auth.users(id) on delete restrict,
+  visibility text not null default 'shared' check (visibility in ('shared', 'private')),
+  name text not null,
+  lender text not null default '',
+  loan_type text not null check (
+    loan_type in ('auto_loan', 'bike_loan', 'mortgage', 'personal_payable', 'other_payable')
+  ),
+  maturity_tier text not null default 'long_term' check (
+    maturity_tier in ('short_term', 'long_term')
+  ),
+  initial_principal_idr bigint not null check (initial_principal_idr > 0),
+  monthly_payment_idr bigint not null default 0 check (monthly_payment_idr >= 0),
+  interest_rate_bps integer not null default 0 check (interest_rate_bps >= 0),
+  total_months integer not null default 12 check (total_months > 0),
+  due_day integer default null check (due_day is null or (due_day between 1 and 31)),
+  start_date text not null,
+  linked_asset_id text default null references public.fixed_assets(id) on delete set null,
+  note text not null default '',
+  is_paid_off boolean not null default false,
+  created_at text not null,
+  updated_at text not null,
+  updated_at_ms bigint not null,
+  deleted_at_ms bigint default null,
+  server_updated_at_ms bigint not null default floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+  sync_seq bigint not null default nextval('public.household_sync_seq'),
+  created_by_user_id uuid default null references auth.users(id) on delete set null,
+  created_by_name text not null default '',
+  updated_by_user_id uuid default null references auth.users(id) on delete set null,
+  updated_by_name text not null default ''
+);
+
+create table if not exists public.savings_goals (
+  id text primary key,
+  household_id text not null references public.households(id) on delete cascade,
+  owner_user_id uuid not null references auth.users(id) on delete restrict,
+  visibility text not null default 'shared' check (visibility in ('shared', 'private')),
+  name text not null,
+  emoticon text not null default '🎯',
+  target_idr bigint not null check (target_idr > 0),
+  current_saved_idr bigint not null default 0 check (current_saved_idr >= 0),
+  monthly_auto_idr bigint not null default 0 check (monthly_auto_idr >= 0),
+  target_date text default null,
+  linked_account_id text default null references public.accounts(id) on delete set null,
+  note text not null default '',
+  is_archived boolean not null default false,
   created_at text not null,
   updated_at text not null,
   updated_at_ms bigint not null,
@@ -327,7 +418,7 @@ create table if not exists public.transactions (
       'expense', 'income', 'transfer', 'cc_payment',
       'investment_funding', 'rdn_withdrawal', 'dividend',
       'p2p_yield', 'installment_bill', 'reconciliation_adj',
-      'spouse_transfer'
+      'spouse_transfer', 'loan_payment', 'asset_purchase'
     )
   ),
   account_id text not null references public.accounts(id) on delete restrict,
@@ -344,6 +435,11 @@ create table if not exists public.transactions (
   source_hash text default null,
   linked_cicilan_id text default null references public.cicilan_plans(id) on delete set null,
   installment_no integer default null,
+  payment_source_tag text default null,
+  linked_loan_id text default null references public.loan_payables(id) on delete set null,
+  principal_idr bigint not null default 0 check (principal_idr >= 0),
+  interest_idr bigint not null default 0 check (interest_idr >= 0),
+  linked_asset_id text default null references public.fixed_assets(id) on delete set null,
   owner_scope text not null default 'personal' check (owner_scope in ('personal', 'household', 'family_support')),
   is_untraced boolean not null default false,
   is_reconciled boolean not null default false,
@@ -371,6 +467,7 @@ create table if not exists public.transaction_splits (
   visibility text not null default 'shared' check (visibility in ('shared', 'private')),
   transaction_id text not null references public.transactions(id) on delete cascade,
   account_id text not null references public.accounts(id) on delete restrict,
+  category_id text default null references public.categories(id) on delete restrict,
   amount_idr bigint not null check (amount_idr > 0),
   updated_at_ms bigint not null,
   deleted_at_ms bigint default null,
@@ -423,6 +520,8 @@ create table if not exists public.portfolio_holdings (
   avg_cost_native double precision not null check (avg_cost_native >= 0),
   current_price_native double precision not null check (current_price_native >= 0),
   trade_fx_rate bigint not null default 1,
+  rdn_account_id text default null references public.accounts(id) on delete set null,
+  last_price_updated_at text default null,
   updated_at text not null,
   updated_at_ms bigint not null,
   deleted_at_ms bigint default null,
@@ -441,11 +540,13 @@ create table if not exists public.portfolio_activities (
   visibility text not null default 'shared' check (visibility in ('shared', 'private')),
   holding_id text not null references public.portfolio_holdings(id) on delete cascade,
   activity_date text not null,
-  activity_type text not null check (activity_type in ('BUY', 'SELL', 'DIVIDEND', 'FEE', 'TAX')),
+  activity_type text not null check (activity_type in ('BUY', 'SELL', 'DIVIDEND', 'FEE', 'TAX', 'SPLIT')),
   quantity double precision not null default 0,
   unit_price_native double precision not null default 0,
   fee_native double precision not null default 0,
+  tax_native double precision not null default 0,
   fx_rate bigint not null default 1,
+  linked_tx_id text default null references public.transactions(id) on delete set null,
   note text not null default '',
   created_at text not null,
   updated_at_ms bigint not null,
@@ -520,6 +621,9 @@ declare
   sync_tables text[] := array[
     'categories',
     'accounts',
+    'fixed_assets',
+    'loan_payables',
+    'savings_goals',
     'cicilan_plans',
     'transactions',
     'transaction_splits',
@@ -575,6 +679,9 @@ end $$;
 -- Delta sync indexes on (household_id, server_updated_at_ms, sync_seq)
 create index if not exists idx_pg_cat_server_delta on public.categories(household_id, server_updated_at_ms, sync_seq);
 create index if not exists idx_pg_acc_server_delta on public.accounts(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_fixed_assets_server_delta on public.fixed_assets(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_loan_payables_server_delta on public.loan_payables(household_id, server_updated_at_ms, sync_seq);
+create index if not exists idx_pg_savings_goals_server_delta on public.savings_goals(household_id, server_updated_at_ms, sync_seq);
 create index if not exists idx_pg_ci_server_delta on public.cicilan_plans(household_id, server_updated_at_ms, sync_seq);
 create index if not exists idx_pg_tx_server_delta on public.transactions(household_id, server_updated_at_ms, sync_seq);
 create index if not exists idx_pg_splits_server_delta on public.transaction_splits(household_id, server_updated_at_ms, sync_seq);
@@ -587,6 +694,9 @@ create index if not exists idx_pg_close_server_delta on public.monthly_closings(
 -- Legacy client-timestamp indexes retained for backwards compatibility
 create index if not exists idx_pg_cat_delta on public.categories(household_id, updated_at_ms);
 create index if not exists idx_pg_acc_delta on public.accounts(household_id, updated_at_ms);
+create index if not exists idx_pg_fixed_assets_delta on public.fixed_assets(household_id, updated_at_ms);
+create index if not exists idx_pg_loan_payables_delta on public.loan_payables(household_id, updated_at_ms);
+create index if not exists idx_pg_savings_goals_delta on public.savings_goals(household_id, updated_at_ms);
 create index if not exists idx_pg_ci_delta on public.cicilan_plans(household_id, updated_at_ms);
 create index if not exists idx_pg_tx_delta on public.transactions(household_id, updated_at_ms);
 create index if not exists idx_pg_splits_delta on public.transaction_splits(household_id, updated_at_ms);
@@ -595,6 +705,10 @@ create index if not exists idx_pg_hold_delta on public.portfolio_holdings(househ
 create index if not exists idx_pg_act_delta on public.portfolio_activities(household_id, updated_at_ms);
 create index if not exists idx_pg_recon_delta on public.reconciliation_logs(household_id, updated_at_ms);
 create index if not exists idx_pg_close_delta on public.monthly_closings(household_id, updated_at_ms);
+
+create index if not exists idx_pg_tx_linked_loan on public.transactions(household_id, linked_loan_id) where linked_loan_id is not null;
+create index if not exists idx_pg_tx_linked_asset on public.transactions(household_id, linked_asset_id) where linked_asset_id is not null;
+create index if not exists idx_pg_loans_linked_asset on public.loan_payables(household_id, linked_asset_id) where linked_asset_id is not null;
 
 -- ----------------------------------------------------------------------------
 -- 3. Attach Triggers + Enable Strict RLS + Realtime Publication
@@ -622,6 +736,9 @@ declare
   sync_tables text[] := array[
     'categories',
     'accounts',
+    'fixed_assets',
+    'loan_payables',
+    'savings_goals',
     'cicilan_plans',
     'transactions',
     'transaction_splits',
@@ -979,6 +1096,9 @@ begin
   delete from public.recurring_rules where household_id = p_household_id;
   delete from public.transactions where household_id = p_household_id;
   delete from public.cicilan_plans where household_id = p_household_id;
+  delete from public.savings_goals where household_id = p_household_id;
+  delete from public.loan_payables where household_id = p_household_id;
+  delete from public.fixed_assets where household_id = p_household_id;
   delete from public.monthly_closings where household_id = p_household_id;
   update public.accounts set default_funding_account_id = null where household_id = p_household_id;
   delete from public.accounts where household_id = p_household_id;
@@ -1008,7 +1128,8 @@ as $$
   select jsonb_build_object(
     'ok', true,
     'ts', now(),
-    'server_now_ms', floor(extract(epoch from clock_timestamp()) * 1000)::bigint
+    'server_now_ms', floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+    'schema_version', 51
   );
 $$;
 
@@ -1025,6 +1146,9 @@ to authenticated;
 grant select, insert, update on table
   public.categories,
   public.accounts,
+  public.fixed_assets,
+  public.loan_payables,
+  public.savings_goals,
   public.cicilan_plans,
   public.transactions,
   public.transaction_splits,

@@ -18,8 +18,11 @@ class NaivesDriftDatabase extends GeneratedDatabase {
   static const int currentSchemaVersion = 4;
 
   static const List<String> syncableTables = [
-    'accounts',
     'categories',
+    'accounts',
+    'fixed_assets',
+    'loan_payables',
+    'savings_goals',
     'cicilan_plans',
     'transactions',
     'transaction_splits',
@@ -54,6 +57,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         beforeOpen: (details) async {
           await _ensureSpouseTransferCheckConstraint();
           await _ensureV4SyncAndAuditColumns();
+          await _ensureV51BalanceSheetAndPortfolioSchema();
           // Safe on both Native and Web Wasm. Native WAL is set inside
           // NativeDatabase.setup so Web OPFS/IndexedDB never executes WAL pragma.
           await customStatement('PRAGMA foreign_keys = ON');
@@ -326,6 +330,451 @@ class NaivesDriftDatabase extends GeneratedDatabase {
     }
   }
 
+  /// Additive, lossless v4.5 -> v5.1 schema upgrade:
+  /// - Creates `fixed_assets`, `loan_payables`, and `savings_goals` tables with
+  ///   full v4.5 server-cursor + author-audit columns (`CREATE TABLE IF NOT EXISTS`).
+  /// - Adds `accounts.is_in_cash_pool` (one-time backfill on bank/ewallet/cash so
+  ///   subsequent opens NEVER overwrite user opt-outs) and `is_pool_master`.
+  /// - Adds `categories.is_essential`, `transaction_splits.category_id`,
+  ///   `portfolio_holdings.{rdn_account_id, last_price_updated_at}`,
+  ///   `transactions.{payment_source_tag, linked_loan_id, principal_idr, interest_idr, linked_asset_id}`,
+  ///   and `portfolio_activities.{tax_native, linked_tx_id}`.
+  /// - Rebuilds `transactions` / `portfolio_activities` CHECK constraints safely
+  ///   only when `'loan_payment'`/`'asset_purchase'` or `'SPLIT'` are absent.
+  Future<void> _ensureV51BalanceSheetAndPortfolioSchema() async {
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS fixed_assets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        asset_category TEXT NOT NULL CHECK (
+          asset_category IN ('vehicle', 'tech_gear', 'property', 'valuables', 'home')
+        ),
+        purchase_date TEXT NOT NULL,
+        purchase_price_idr INTEGER NOT NULL DEFAULT 0 CHECK (purchase_price_idr >= 0),
+        current_value_idr INTEGER NOT NULL DEFAULT 0 CHECK (current_value_idr >= 0),
+        depreciation_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (depreciation_rate_bps BETWEEN 0 AND 10000),
+        spt_code TEXT DEFAULT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        household_id TEXT DEFAULT NULL,
+        owner_user_id TEXT DEFAULT NULL,
+        visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+        updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        deleted_at_ms INTEGER DEFAULT NULL,
+        server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        sync_seq INTEGER NOT NULL DEFAULT 0,
+        created_by_user_id TEXT DEFAULT NULL,
+        created_by_name TEXT NOT NULL DEFAULT '',
+        updated_by_user_id TEXT DEFAULT NULL,
+        updated_by_name TEXT NOT NULL DEFAULT ''
+      )
+    ''');
+
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS loan_payables (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        lender TEXT NOT NULL DEFAULT '',
+        loan_type TEXT NOT NULL CHECK (
+          loan_type IN ('auto_loan', 'bike_loan', 'mortgage', 'personal_payable', 'other_payable')
+        ),
+        maturity_tier TEXT NOT NULL DEFAULT 'long_term' CHECK (
+          maturity_tier IN ('short_term', 'long_term')
+        ),
+        initial_principal_idr INTEGER NOT NULL CHECK (initial_principal_idr > 0),
+        monthly_payment_idr INTEGER NOT NULL DEFAULT 0 CHECK (monthly_payment_idr >= 0),
+        interest_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (interest_rate_bps >= 0),
+        total_months INTEGER NOT NULL DEFAULT 12 CHECK (total_months > 0),
+        due_day INTEGER DEFAULT NULL CHECK (due_day IS NULL OR (due_day BETWEEN 1 AND 31)),
+        start_date TEXT NOT NULL,
+        linked_asset_id TEXT DEFAULT NULL REFERENCES fixed_assets(id) ON DELETE SET NULL,
+        note TEXT NOT NULL DEFAULT '',
+        is_paid_off INTEGER NOT NULL DEFAULT 0 CHECK (is_paid_off IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        household_id TEXT DEFAULT NULL,
+        owner_user_id TEXT DEFAULT NULL,
+        visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+        updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        deleted_at_ms INTEGER DEFAULT NULL,
+        server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        sync_seq INTEGER NOT NULL DEFAULT 0,
+        created_by_user_id TEXT DEFAULT NULL,
+        created_by_name TEXT NOT NULL DEFAULT '',
+        updated_by_user_id TEXT DEFAULT NULL,
+        updated_by_name TEXT NOT NULL DEFAULT ''
+      )
+    ''');
+
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS savings_goals (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        emoticon TEXT NOT NULL DEFAULT '🎯',
+        target_idr INTEGER NOT NULL CHECK (target_idr > 0),
+        current_saved_idr INTEGER NOT NULL DEFAULT 0 CHECK (current_saved_idr >= 0),
+        monthly_auto_idr INTEGER NOT NULL DEFAULT 0 CHECK (monthly_auto_idr >= 0),
+        target_date TEXT DEFAULT NULL,
+        linked_account_id TEXT DEFAULT NULL REFERENCES accounts(id) ON DELETE SET NULL,
+        note TEXT NOT NULL DEFAULT '',
+        is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        household_id TEXT DEFAULT NULL,
+        owner_user_id TEXT DEFAULT NULL,
+        visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+        updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        deleted_at_ms INTEGER DEFAULT NULL,
+        server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        sync_seq INTEGER NOT NULL DEFAULT 0,
+        created_by_user_id TEXT DEFAULT NULL,
+        created_by_name TEXT NOT NULL DEFAULT '',
+        updated_by_user_id TEXT DEFAULT NULL,
+        updated_by_name TEXT NOT NULL DEFAULT ''
+      )
+    ''');
+
+    // accounts: one-time backfill so subsequent DB opens preserve user opt-outs.
+    final accInfo = await queryMaps('PRAGMA table_info(accounts)');
+    if (accInfo.isNotEmpty) {
+      final accCols = accInfo.map((r) => r['name'] as String).toSet();
+      if (!accCols.contains('is_in_cash_pool')) {
+        await customStatement(
+          'ALTER TABLE accounts ADD COLUMN is_in_cash_pool INTEGER NOT NULL DEFAULT 0 CHECK (is_in_cash_pool IN (0, 1))',
+        );
+        await executeUpdate(
+          "UPDATE accounts SET is_in_cash_pool = 1 WHERE account_type IN ('bank', 'ewallet', 'cash')",
+        );
+      }
+      if (!accCols.contains('is_pool_master')) {
+        await customStatement(
+          'ALTER TABLE accounts ADD COLUMN is_pool_master INTEGER NOT NULL DEFAULT 0 CHECK (is_pool_master IN (0, 1))',
+        );
+      }
+    }
+
+    // categories
+    final catInfo = await queryMaps('PRAGMA table_info(categories)');
+    if (catInfo.isNotEmpty) {
+      final catCols = catInfo.map((r) => r['name'] as String).toSet();
+      if (!catCols.contains('is_essential')) {
+        await customStatement(
+          'ALTER TABLE categories ADD COLUMN is_essential INTEGER NOT NULL DEFAULT 1 CHECK (is_essential IN (0, 1))',
+        );
+      }
+    }
+
+    // transaction_splits
+    final spInfo = await queryMaps('PRAGMA table_info(transaction_splits)');
+    if (spInfo.isNotEmpty) {
+      final spCols = spInfo.map((r) => r['name'] as String).toSet();
+      if (!spCols.contains('category_id')) {
+        await customStatement(
+          'ALTER TABLE transaction_splits ADD COLUMN category_id TEXT DEFAULT NULL REFERENCES categories(id) ON DELETE RESTRICT',
+        );
+      }
+    }
+
+    // portfolio_holdings
+    final phInfo = await queryMaps('PRAGMA table_info(portfolio_holdings)');
+    if (phInfo.isNotEmpty) {
+      final phCols = phInfo.map((r) => r['name'] as String).toSet();
+      if (!phCols.contains('rdn_account_id')) {
+        await customStatement(
+          'ALTER TABLE portfolio_holdings ADD COLUMN rdn_account_id TEXT DEFAULT NULL REFERENCES accounts(id) ON DELETE SET NULL',
+        );
+      }
+      if (!phCols.contains('last_price_updated_at')) {
+        await customStatement(
+          'ALTER TABLE portfolio_holdings ADD COLUMN last_price_updated_at TEXT DEFAULT NULL',
+        );
+      }
+    }
+
+    // Check transactions & portfolio_activities CHECK constraints.
+    final txRows = await queryMaps(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'transactions'",
+    );
+    final txSql =
+        (txRows.isNotEmpty ? txRows.first['sql'] as String? : null) ?? '';
+    final needsTxRebuild = txSql.isNotEmpty &&
+        (!txSql.contains("'loan_payment'") ||
+            !txSql.contains("'asset_purchase'"));
+
+    final paRows = await queryMaps(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'portfolio_activities'",
+    );
+    final paSql =
+        (paRows.isNotEmpty ? paRows.first['sql'] as String? : null) ?? '';
+    final needsPaRebuild = paSql.isNotEmpty && !paSql.contains("'SPLIT'");
+
+    if (needsTxRebuild || needsPaRebuild) {
+      await customStatement('PRAGMA foreign_keys = OFF');
+      try {
+        await transaction(() async {
+          if (needsTxRebuild) {
+            await customStatement(
+              'ALTER TABLE transactions RENAME TO _transactions_old_v51',
+            );
+            final oldInfo =
+                await queryMaps('PRAGMA table_info(_transactions_old_v51)');
+            final oldCols = oldInfo.map((r) => r['name'] as String).toSet();
+            String sel(String col, String fallback) =>
+                oldCols.contains(col) ? col : fallback;
+
+            await customStatement('''
+              CREATE TABLE transactions (
+                id TEXT PRIMARY KEY,
+                tx_date TEXT NOT NULL,
+                tx_type TEXT NOT NULL CHECK (
+                  tx_type IN (
+                    'expense', 'income', 'transfer', 'cc_payment',
+                    'investment_funding', 'rdn_withdrawal', 'dividend',
+                    'p2p_yield', 'installment_bill', 'reconciliation_adj',
+                    'spouse_transfer', 'loan_payment', 'asset_purchase'
+                  )
+                ),
+                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+                to_account_id TEXT DEFAULT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+                amount_idr INTEGER NOT NULL CHECK (amount_idr > 0),
+                fee_idr INTEGER NOT NULL DEFAULT 0 CHECK (fee_idr >= 0),
+                category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+                merchant TEXT NOT NULL,
+                note TEXT DEFAULT '',
+                ref_no TEXT DEFAULT NULL,
+                source TEXT NOT NULL DEFAULT 'manual' CHECK (
+                  source IN ('manual', 'ocr', 'csv', 'notification', 'cicilan', 'recurring', 'reconciliation')
+                ),
+                source_hash TEXT DEFAULT NULL,
+                linked_cicilan_id TEXT DEFAULT NULL REFERENCES cicilan_plans(id) ON DELETE SET NULL,
+                installment_no INTEGER DEFAULT NULL,
+                payment_source_tag TEXT DEFAULT NULL,
+                linked_loan_id TEXT DEFAULT NULL REFERENCES loan_payables(id) ON DELETE SET NULL,
+                principal_idr INTEGER NOT NULL DEFAULT 0 CHECK (principal_idr >= 0),
+                interest_idr INTEGER NOT NULL DEFAULT 0 CHECK (interest_idr >= 0),
+                linked_asset_id TEXT DEFAULT NULL REFERENCES fixed_assets(id) ON DELETE SET NULL,
+                owner_scope TEXT NOT NULL DEFAULT 'personal' CHECK (owner_scope IN ('personal', 'household', 'family_support')),
+                is_untraced INTEGER NOT NULL DEFAULT 0 CHECK (is_untraced IN (0, 1)),
+                is_reconciled INTEGER NOT NULL DEFAULT 0 CHECK (is_reconciled IN (0, 1)),
+                is_locked INTEGER NOT NULL DEFAULT 0 CHECK (is_locked IN (0, 1)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                household_id TEXT DEFAULT NULL,
+                owner_user_id TEXT DEFAULT NULL,
+                visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+                updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                deleted_at_ms INTEGER DEFAULT NULL,
+                server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                sync_seq INTEGER NOT NULL DEFAULT 0,
+                created_by_user_id TEXT DEFAULT NULL,
+                created_by_name TEXT NOT NULL DEFAULT '',
+                updated_by_user_id TEXT DEFAULT NULL,
+                updated_by_name TEXT NOT NULL DEFAULT ''
+              )
+            ''');
+            await customStatement('''
+              INSERT INTO transactions (
+                id, tx_date, tx_type, account_id, to_account_id, amount_idr, fee_idr,
+                category_id, merchant, note, ref_no, source, source_hash,
+                linked_cicilan_id, installment_no, payment_source_tag, linked_loan_id,
+                principal_idr, interest_idr, linked_asset_id, owner_scope, is_untraced,
+                is_reconciled, is_locked, created_at, updated_at, household_id,
+                owner_user_id, visibility, updated_at_ms, deleted_at_ms,
+                server_updated_at_ms, sync_seq, created_by_user_id, created_by_name,
+                updated_by_user_id, updated_by_name
+              )
+              SELECT
+                id, tx_date, tx_type, account_id, to_account_id, amount_idr, fee_idr,
+                category_id, merchant, note, ref_no, source, source_hash,
+                linked_cicilan_id, installment_no,
+                ${sel('payment_source_tag', 'NULL')},
+                ${sel('linked_loan_id', 'NULL')},
+                ${sel('principal_idr', '0')},
+                ${sel('interest_idr', '0')},
+                ${sel('linked_asset_id', 'NULL')},
+                owner_scope, is_untraced,
+                is_reconciled, ${sel('is_locked', '0')}, created_at, updated_at, household_id,
+                owner_user_id, visibility, updated_at_ms, deleted_at_ms,
+                ${sel('server_updated_at_ms', '0')},
+                ${sel('sync_seq', '0')},
+                ${sel('created_by_user_id', 'NULL')},
+                ${sel('created_by_name', "''")},
+                ${sel('updated_by_user_id', 'NULL')},
+                ${sel('updated_by_name', "''")}
+              FROM _transactions_old_v51
+            ''');
+            await customStatement('DROP TABLE _transactions_old_v51');
+            await customStatement(
+              'CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(tx_date DESC)',
+            );
+            await customStatement(
+              'CREATE INDEX IF NOT EXISTS idx_tx_account ON transactions(account_id, tx_date)',
+            );
+            await customStatement(
+              'CREATE INDEX IF NOT EXISTS idx_tx_to_account ON transactions(to_account_id, tx_date)',
+            );
+            await customStatement(
+              'CREATE INDEX IF NOT EXISTS idx_tx_cicilan ON transactions(linked_cicilan_id, installment_no)',
+            );
+            await customStatement(
+              'CREATE INDEX IF NOT EXISTS idx_tx_ref ON transactions(ref_no)',
+            );
+            await customStatement(
+              'CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_source_hash_active ON transactions(source_hash) WHERE source_hash IS NOT NULL AND deleted_at_ms IS NULL',
+            );
+            await customStatement(
+              'CREATE INDEX IF NOT EXISTS idx_tx_sync ON transactions(household_id, updated_at_ms)',
+            );
+            await customStatement(
+              'CREATE INDEX IF NOT EXISTS idx_transactions_server_sync ON transactions(household_id, server_updated_at_ms, sync_seq)',
+            );
+          }
+
+          if (needsPaRebuild) {
+            await customStatement(
+              'ALTER TABLE portfolio_activities RENAME TO _portfolio_activities_old_v51',
+            );
+            final oldInfo = await queryMaps(
+              'PRAGMA table_info(_portfolio_activities_old_v51)',
+            );
+            final oldCols = oldInfo.map((r) => r['name'] as String).toSet();
+            String sel(String col, String fallback) =>
+                oldCols.contains(col) ? col : fallback;
+
+            await customStatement('''
+              CREATE TABLE portfolio_activities (
+                id TEXT PRIMARY KEY,
+                holding_id TEXT NOT NULL REFERENCES portfolio_holdings(id) ON DELETE CASCADE,
+                activity_date TEXT NOT NULL,
+                activity_type TEXT NOT NULL CHECK (activity_type IN ('BUY', 'SELL', 'DIVIDEND', 'FEE', 'TAX', 'SPLIT')),
+                quantity REAL NOT NULL DEFAULT 0,
+                unit_price_native REAL NOT NULL DEFAULT 0,
+                fee_native REAL NOT NULL DEFAULT 0,
+                tax_native REAL NOT NULL DEFAULT 0,
+                fx_rate INTEGER NOT NULL DEFAULT 1,
+                linked_tx_id TEXT DEFAULT NULL REFERENCES transactions(id) ON DELETE SET NULL,
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                household_id TEXT DEFAULT NULL,
+                owner_user_id TEXT DEFAULT NULL,
+                visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+                updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                deleted_at_ms INTEGER DEFAULT NULL,
+                server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                sync_seq INTEGER NOT NULL DEFAULT 0,
+                created_by_user_id TEXT DEFAULT NULL,
+                created_by_name TEXT NOT NULL DEFAULT '',
+                updated_by_user_id TEXT DEFAULT NULL,
+                updated_by_name TEXT NOT NULL DEFAULT ''
+              )
+            ''');
+            await customStatement('''
+              INSERT INTO portfolio_activities (
+                id, holding_id, activity_date, activity_type, quantity,
+                unit_price_native, fee_native, tax_native, fx_rate, linked_tx_id,
+                note, created_at, household_id, owner_user_id, visibility,
+                updated_at_ms, deleted_at_ms, server_updated_at_ms, sync_seq,
+                created_by_user_id, created_by_name, updated_by_user_id,
+                updated_by_name
+              )
+              SELECT
+                id, holding_id, activity_date, activity_type, quantity,
+                unit_price_native, fee_native,
+                ${sel('tax_native', '0')},
+                fx_rate,
+                ${sel('linked_tx_id', 'NULL')},
+                note, created_at, household_id, owner_user_id, visibility,
+                updated_at_ms, deleted_at_ms,
+                ${sel('server_updated_at_ms', '0')},
+                ${sel('sync_seq', '0')},
+                ${sel('created_by_user_id', 'NULL')},
+                ${sel('created_by_name', "''")},
+                ${sel('updated_by_user_id', 'NULL')},
+                ${sel('updated_by_name', "''")}
+              FROM _portfolio_activities_old_v51
+            ''');
+            await customStatement('DROP TABLE _portfolio_activities_old_v51');
+            await customStatement(
+              'CREATE INDEX IF NOT EXISTS idx_port_act_holding ON portfolio_activities(holding_id, activity_date DESC)',
+            );
+            await customStatement(
+              'CREATE INDEX IF NOT EXISTS idx_portfolio_activities_server_sync ON portfolio_activities(household_id, server_updated_at_ms, sync_seq)',
+            );
+          }
+        });
+      } finally {
+        await customStatement('PRAGMA foreign_keys = ON');
+      }
+    } else {
+      // Tables already carry v5.1 CHECKs; ensure any missing columns exist.
+      final txInfo = await queryMaps('PRAGMA table_info(transactions)');
+      if (txInfo.isNotEmpty) {
+        final txCols = txInfo.map((r) => r['name'] as String).toSet();
+        if (!txCols.contains('payment_source_tag')) {
+          await customStatement(
+            'ALTER TABLE transactions ADD COLUMN payment_source_tag TEXT DEFAULT NULL',
+          );
+        }
+        if (!txCols.contains('linked_loan_id')) {
+          await customStatement(
+            'ALTER TABLE transactions ADD COLUMN linked_loan_id TEXT DEFAULT NULL REFERENCES loan_payables(id) ON DELETE SET NULL',
+          );
+        }
+        if (!txCols.contains('principal_idr')) {
+          await customStatement(
+            'ALTER TABLE transactions ADD COLUMN principal_idr INTEGER NOT NULL DEFAULT 0 CHECK (principal_idr >= 0)',
+          );
+        }
+        if (!txCols.contains('interest_idr')) {
+          await customStatement(
+            'ALTER TABLE transactions ADD COLUMN interest_idr INTEGER NOT NULL DEFAULT 0 CHECK (interest_idr >= 0)',
+          );
+        }
+        if (!txCols.contains('linked_asset_id')) {
+          await customStatement(
+            'ALTER TABLE transactions ADD COLUMN linked_asset_id TEXT DEFAULT NULL REFERENCES fixed_assets(id) ON DELETE SET NULL',
+          );
+        }
+      }
+      final paInfo =
+          await queryMaps('PRAGMA table_info(portfolio_activities)');
+      if (paInfo.isNotEmpty) {
+        final paCols = paInfo.map((r) => r['name'] as String).toSet();
+        if (!paCols.contains('tax_native')) {
+          await customStatement(
+            'ALTER TABLE portfolio_activities ADD COLUMN tax_native REAL NOT NULL DEFAULT 0',
+          );
+        }
+        if (!paCols.contains('linked_tx_id')) {
+          await customStatement(
+            'ALTER TABLE portfolio_activities ADD COLUMN linked_tx_id TEXT DEFAULT NULL REFERENCES transactions(id) ON DELETE SET NULL',
+          );
+        }
+      }
+    }
+
+    // Ensure v5.1 sync & FK indexes exist on every DB.
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_tx_linked_loan ON transactions(linked_loan_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_tx_linked_asset ON transactions(linked_asset_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_loans_linked_asset ON loan_payables(linked_asset_id)',
+    );
+    for (final tbl in const ['fixed_assets', 'loan_payables', 'savings_goals']) {
+      await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_${tbl}_sync ON $tbl(household_id, updated_at_ms)',
+      );
+      await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_${tbl}_server_sync ON $tbl(household_id, server_updated_at_ms, sync_seq)',
+      );
+    }
+  }
+
   Variable<Object> _toVariable(Object? arg) {
     if (arg == null) return const Variable<Object>(null);
     if (arg is int) return Variable.withInt(arg);
@@ -443,6 +892,8 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         last_reconciled_at TEXT DEFAULT NULL,
         last_reconciled_balance_idr INTEGER DEFAULT NULL,
         is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+        is_in_cash_pool INTEGER NOT NULL DEFAULT 0 CHECK (is_in_cash_pool IN (0, 1)),
+        is_pool_master INTEGER NOT NULL DEFAULT 0 CHECK (is_pool_master IN (0, 1)),
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -463,6 +914,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         monthly_budget_idr INTEGER DEFAULT NULL,
         regex_pattern TEXT DEFAULT NULL,
         is_core_living INTEGER NOT NULL DEFAULT 1 CHECK (is_core_living IN (0, 1)),
+        is_essential INTEGER NOT NULL DEFAULT 1 CHECK (is_essential IN (0, 1)),
         sort_order INTEGER NOT NULL DEFAULT 0,
         is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
         household_id TEXT DEFAULT NULL,
@@ -470,6 +922,100 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
         updated_at_ms INTEGER NOT NULL DEFAULT 0,
         deleted_at_ms INTEGER DEFAULT NULL
+      )
+    ''');
+
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS fixed_assets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        asset_category TEXT NOT NULL CHECK (
+          asset_category IN ('vehicle', 'tech_gear', 'property', 'valuables', 'home')
+        ),
+        purchase_date TEXT NOT NULL,
+        purchase_price_idr INTEGER NOT NULL DEFAULT 0 CHECK (purchase_price_idr >= 0),
+        current_value_idr INTEGER NOT NULL DEFAULT 0 CHECK (current_value_idr >= 0),
+        depreciation_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (depreciation_rate_bps BETWEEN 0 AND 10000),
+        spt_code TEXT DEFAULT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        household_id TEXT DEFAULT NULL,
+        owner_user_id TEXT DEFAULT NULL,
+        visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+        updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        deleted_at_ms INTEGER DEFAULT NULL,
+        server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        sync_seq INTEGER NOT NULL DEFAULT 0,
+        created_by_user_id TEXT DEFAULT NULL,
+        created_by_name TEXT NOT NULL DEFAULT '',
+        updated_by_user_id TEXT DEFAULT NULL,
+        updated_by_name TEXT NOT NULL DEFAULT ''
+      )
+    ''');
+
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS loan_payables (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        lender TEXT NOT NULL DEFAULT '',
+        loan_type TEXT NOT NULL CHECK (
+          loan_type IN ('auto_loan', 'bike_loan', 'mortgage', 'personal_payable', 'other_payable')
+        ),
+        maturity_tier TEXT NOT NULL DEFAULT 'long_term' CHECK (
+          maturity_tier IN ('short_term', 'long_term')
+        ),
+        initial_principal_idr INTEGER NOT NULL CHECK (initial_principal_idr > 0),
+        monthly_payment_idr INTEGER NOT NULL DEFAULT 0 CHECK (monthly_payment_idr >= 0),
+        interest_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (interest_rate_bps >= 0),
+        total_months INTEGER NOT NULL DEFAULT 12 CHECK (total_months > 0),
+        due_day INTEGER DEFAULT NULL CHECK (due_day IS NULL OR (due_day BETWEEN 1 AND 31)),
+        start_date TEXT NOT NULL,
+        linked_asset_id TEXT DEFAULT NULL REFERENCES fixed_assets(id) ON DELETE SET NULL,
+        note TEXT NOT NULL DEFAULT '',
+        is_paid_off INTEGER NOT NULL DEFAULT 0 CHECK (is_paid_off IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        household_id TEXT DEFAULT NULL,
+        owner_user_id TEXT DEFAULT NULL,
+        visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+        updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        deleted_at_ms INTEGER DEFAULT NULL,
+        server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        sync_seq INTEGER NOT NULL DEFAULT 0,
+        created_by_user_id TEXT DEFAULT NULL,
+        created_by_name TEXT NOT NULL DEFAULT '',
+        updated_by_user_id TEXT DEFAULT NULL,
+        updated_by_name TEXT NOT NULL DEFAULT ''
+      )
+    ''');
+
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS savings_goals (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        emoticon TEXT NOT NULL DEFAULT '🎯',
+        target_idr INTEGER NOT NULL CHECK (target_idr > 0),
+        current_saved_idr INTEGER NOT NULL DEFAULT 0 CHECK (current_saved_idr >= 0),
+        monthly_auto_idr INTEGER NOT NULL DEFAULT 0 CHECK (monthly_auto_idr >= 0),
+        target_date TEXT DEFAULT NULL,
+        linked_account_id TEXT DEFAULT NULL REFERENCES accounts(id) ON DELETE SET NULL,
+        note TEXT NOT NULL DEFAULT '',
+        is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        household_id TEXT DEFAULT NULL,
+        owner_user_id TEXT DEFAULT NULL,
+        visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+        updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        deleted_at_ms INTEGER DEFAULT NULL,
+        server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        sync_seq INTEGER NOT NULL DEFAULT 0,
+        created_by_user_id TEXT DEFAULT NULL,
+        created_by_name TEXT NOT NULL DEFAULT '',
+        updated_by_user_id TEXT DEFAULT NULL,
+        updated_by_name TEXT NOT NULL DEFAULT ''
       )
     ''');
 
@@ -507,7 +1053,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
             'expense', 'income', 'transfer', 'cc_payment',
             'investment_funding', 'rdn_withdrawal', 'dividend',
             'p2p_yield', 'installment_bill', 'reconciliation_adj',
-            'spouse_transfer'
+            'spouse_transfer', 'loan_payment', 'asset_purchase'
           )
         ),
         account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
@@ -524,6 +1070,11 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         source_hash TEXT DEFAULT NULL,
         linked_cicilan_id TEXT DEFAULT NULL REFERENCES cicilan_plans(id) ON DELETE SET NULL,
         installment_no INTEGER DEFAULT NULL,
+        payment_source_tag TEXT DEFAULT NULL,
+        linked_loan_id TEXT DEFAULT NULL REFERENCES loan_payables(id) ON DELETE SET NULL,
+        principal_idr INTEGER NOT NULL DEFAULT 0 CHECK (principal_idr >= 0),
+        interest_idr INTEGER NOT NULL DEFAULT 0 CHECK (interest_idr >= 0),
+        linked_asset_id TEXT DEFAULT NULL REFERENCES fixed_assets(id) ON DELETE SET NULL,
         owner_scope TEXT NOT NULL DEFAULT 'personal' CHECK (owner_scope IN ('personal', 'household', 'family_support')),
         is_untraced INTEGER NOT NULL DEFAULT 0 CHECK (is_untraced IN (0, 1)),
         is_reconciled INTEGER NOT NULL DEFAULT 0 CHECK (is_reconciled IN (0, 1)),
@@ -544,6 +1095,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
         account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
         amount_idr INTEGER NOT NULL CHECK (amount_idr > 0),
+        category_id TEXT DEFAULT NULL REFERENCES categories(id) ON DELETE RESTRICT,
         household_id TEXT DEFAULT NULL,
         owner_user_id TEXT DEFAULT NULL,
         visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
@@ -588,6 +1140,8 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         current_price_native REAL NOT NULL CHECK (current_price_native >= 0),
         trade_fx_rate INTEGER NOT NULL DEFAULT 1,
         updated_at TEXT NOT NULL,
+        rdn_account_id TEXT DEFAULT NULL REFERENCES accounts(id) ON DELETE SET NULL,
+        last_price_updated_at TEXT DEFAULT NULL,
         household_id TEXT DEFAULT NULL,
         owner_user_id TEXT DEFAULT NULL,
         visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
@@ -601,11 +1155,13 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         id TEXT PRIMARY KEY,
         holding_id TEXT NOT NULL REFERENCES portfolio_holdings(id) ON DELETE CASCADE,
         activity_date TEXT NOT NULL,
-        activity_type TEXT NOT NULL CHECK (activity_type IN ('BUY', 'SELL', 'DIVIDEND', 'FEE', 'TAX')),
+        activity_type TEXT NOT NULL CHECK (activity_type IN ('BUY', 'SELL', 'DIVIDEND', 'FEE', 'TAX', 'SPLIT')),
         quantity REAL NOT NULL DEFAULT 0,
         unit_price_native REAL NOT NULL DEFAULT 0,
         fee_native REAL NOT NULL DEFAULT 0,
+        tax_native REAL NOT NULL DEFAULT 0,
         fx_rate INTEGER NOT NULL DEFAULT 1,
+        linked_tx_id TEXT DEFAULT NULL REFERENCES transactions(id) ON DELETE SET NULL,
         note TEXT DEFAULT '',
         created_at TEXT NOT NULL,
         household_id TEXT DEFAULT NULL,
@@ -682,6 +1238,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
 
     await _createPendingOpsAndIndexes();
     await _ensureV4SyncAndAuditColumns();
+    await _ensureV51BalanceSheetAndPortfolioSchema();
   }
 
   Future<void> _createPendingOpsAndIndexes() async {
@@ -751,6 +1308,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
 
     for (final table in syncableTables) {
       final info = await queryMaps('PRAGMA table_info($table)');
+      if (info.isEmpty) continue;
       final existingCols = info.map((r) => r['name'] as String).toSet();
 
       if (!existingCols.contains('household_id')) {
@@ -954,6 +1512,8 @@ class NaivesDriftDatabase extends GeneratedDatabase {
           'default_funding_account_id': null,
           'owner_scope': 'personal',
           'is_archived': 0,
+          'is_in_cash_pool': (v3Type == 'bank' || v3Type == 'ewallet' || v3Type == 'cash') ? 1 : 0,
+          'is_pool_master': 0,
           'sort_order': order++,
           'created_at': nowTs,
           'updated_at': nowTs,

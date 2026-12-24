@@ -346,7 +346,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       }
     }
 
-    final feeIdr = _mode == TxType.transfer
+    final feeIdr = _needsTo
         ? IdrFormatters.readFormattedInt(_feeCtrl.text)
         : 0;
 
@@ -1035,14 +1035,14 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 ),
               ],
 
-              if (_mode == TxType.transfer) ...[
+              if (_needsTo) ...[
                 const SizedBox(height: 8),
                 TextField(
                   controller: _feeCtrl,
                   keyboardType: TextInputType.number,
                   inputFormatters: [IdrThousandsInputFormatter()],
                   decoration: const InputDecoration(
-                    labelText: 'Bank Transfer Fee (Rp, optional)',
+                    labelText: 'Bank / Admin Fee (Rp, optional)',
                     hintText: '0 (e.g. 2.500 or 6.500)',
                   ),
                 ),

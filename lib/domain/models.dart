@@ -92,7 +92,9 @@ enum TxType {
   p2pYield('p2p_yield', 'P2P Yield'),
   installmentBill('installment_bill', 'Cicilan Bill'),
   reconciliationAdj('reconciliation_adj', 'Reconcile Drift'),
-  spouseTransfer('spouse_transfer', 'Spouse Transfer');
+  spouseTransfer('spouse_transfer', 'Spouse Transfer'),
+  loanPayment('loan_payment', 'Loan Payment'),
+  assetPurchase('asset_purchase', 'Asset Purchase');
 
   const TxType(this.dbValue, this.label);
   final String dbValue;
@@ -113,6 +115,68 @@ enum TxType {
         (e) => e.dbValue == v || e.name == v,
         orElse: () => TxType.expense,
       );
+}
+
+enum FixedAssetCategory {
+  vehicle('vehicle', 'Vehicles', '🚗', '043'),
+  techGear('tech_gear', 'Tech & Gear', '💻', '051'),
+  property('property', 'Property', '🏠', '061'),
+  valuables('valuables', 'Valuables', '💍', '052'),
+  home('home', 'Home & Other', '🛋️', '055');
+
+  const FixedAssetCategory(
+    this.dbValue,
+    this.label,
+    this.emoticon,
+    this.defaultSptCode,
+  );
+  final String dbValue;
+  final String label;
+  final String emoticon;
+  final String defaultSptCode;
+
+  static FixedAssetCategory fromDb(String? v) =>
+      FixedAssetCategory.values.firstWhere(
+        (e) => e.dbValue == v || e.name == v,
+        orElse: () => FixedAssetCategory.vehicle,
+      );
+}
+
+enum LoanType {
+  autoLoan('auto_loan', 'Auto Loan (KKB)'),
+  bikeLoan('bike_loan', 'Motorcycle Loan'),
+  mortgage('mortgage', 'Mortgage (KPR)'),
+  personalPayable('personal_payable', 'Personal Payable'),
+  otherPayable('other_payable', 'Other Payable');
+
+  const LoanType(this.dbValue, this.label);
+  final String dbValue;
+  final String label;
+
+  static LoanType fromDb(String? v) => LoanType.values.firstWhere(
+        (e) => e.dbValue == v || e.name == v,
+        orElse: () => LoanType.personalPayable,
+      );
+}
+
+enum MaturityTier {
+  shortTerm('short_term', 'Short-Term'),
+  longTerm('long_term', 'Long-Term');
+
+  const MaturityTier(this.dbValue, this.label);
+  final String dbValue;
+  final String label;
+
+  static MaturityTier fromDb(String? v) => MaturityTier.values.firstWhere(
+        (e) => e.dbValue == v || e.name == v,
+        orElse: () => MaturityTier.longTerm,
+      );
+}
+
+enum FixedAssetAcquisitionMode {
+  alreadyOwned,
+  boughtCashOrCc,
+  financedWithLoan,
 }
 
 enum TxSource {
@@ -156,7 +220,8 @@ enum PortfolioActivityType {
   sell('SELL'),
   dividend('DIVIDEND'),
   fee('FEE'),
-  tax('TAX');
+  tax('TAX'),
+  split('SPLIT');
 
   const PortfolioActivityType(this.dbValue);
   final String dbValue;
@@ -230,6 +295,15 @@ class NaivesSettings {
     this.usdIdr = 16200,
     this.fireAnnualExpenseIdr = 108000000,
     this.coreMonthlyBudgetIdr = 7650000,
+    this.fireSwrBps = 350,
+    this.netWorthBasis = 'fire', // fire | family
+    this.portfolioBenchmarkBps = 600,
+    this.sharedPotMode = 'none', // none | equal | proportional
+    this.sharedPotRatioPct = 50,
+    this.sharedPotMonthlyTargetIdr = 0,
+    this.lastSpendAccountId,
+    this.lastIncomeAccountId,
+    this.lastMoveFromAccountId,
     this.themeMode = 'sumi', // sumi | washi
     this.mascotMode = 'sticker', // sticker | svg
     this.privacyMode = false,
@@ -255,6 +329,15 @@ class NaivesSettings {
   final int usdIdr;
   final int fireAnnualExpenseIdr;
   final int coreMonthlyBudgetIdr;
+  final int fireSwrBps;
+  final String netWorthBasis;
+  final int portfolioBenchmarkBps;
+  final String sharedPotMode;
+  final int sharedPotRatioPct;
+  final int sharedPotMonthlyTargetIdr;
+  final String? lastSpendAccountId;
+  final String? lastIncomeAccountId;
+  final String? lastMoveFromAccountId;
   final String themeMode;
   final String mascotMode;
   final bool privacyMode;
@@ -283,6 +366,18 @@ class NaivesSettings {
     int? usdIdr,
     int? fireAnnualExpenseIdr,
     int? coreMonthlyBudgetIdr,
+    int? fireSwrBps,
+    String? netWorthBasis,
+    int? portfolioBenchmarkBps,
+    String? sharedPotMode,
+    int? sharedPotRatioPct,
+    int? sharedPotMonthlyTargetIdr,
+    String? lastSpendAccountId,
+    bool clearLastSpendAccountId = false,
+    String? lastIncomeAccountId,
+    bool clearLastIncomeAccountId = false,
+    String? lastMoveFromAccountId,
+    bool clearLastMoveFromAccountId = false,
     String? themeMode,
     String? mascotMode,
     bool? privacyMode,
@@ -310,6 +405,24 @@ class NaivesSettings {
       usdIdr: usdIdr ?? this.usdIdr,
       fireAnnualExpenseIdr: fireAnnualExpenseIdr ?? this.fireAnnualExpenseIdr,
       coreMonthlyBudgetIdr: coreMonthlyBudgetIdr ?? this.coreMonthlyBudgetIdr,
+      fireSwrBps: (fireSwrBps ?? this.fireSwrBps).clamp(300, 400),
+      netWorthBasis: netWorthBasis ?? this.netWorthBasis,
+      portfolioBenchmarkBps:
+          portfolioBenchmarkBps ?? this.portfolioBenchmarkBps,
+      sharedPotMode: sharedPotMode ?? this.sharedPotMode,
+      sharedPotRatioPct:
+          (sharedPotRatioPct ?? this.sharedPotRatioPct).clamp(0, 100),
+      sharedPotMonthlyTargetIdr:
+          sharedPotMonthlyTargetIdr ?? this.sharedPotMonthlyTargetIdr,
+      lastSpendAccountId: clearLastSpendAccountId
+          ? null
+          : (lastSpendAccountId ?? this.lastSpendAccountId),
+      lastIncomeAccountId: clearLastIncomeAccountId
+          ? null
+          : (lastIncomeAccountId ?? this.lastIncomeAccountId),
+      lastMoveFromAccountId: clearLastMoveFromAccountId
+          ? null
+          : (lastMoveFromAccountId ?? this.lastMoveFromAccountId),
       themeMode: themeMode ?? this.themeMode,
       mascotMode: mascotMode ?? this.mascotMode,
       privacyMode: privacyMode ?? this.privacyMode,
@@ -339,6 +452,18 @@ class NaivesSettings {
         'usd_idr': usdIdr.toString(),
         'fire_annual_expense_idr': fireAnnualExpenseIdr.toString(),
         'core_monthly_budget_idr': coreMonthlyBudgetIdr.toString(),
+        'fire_swr_bps': fireSwrBps.clamp(300, 400).toString(),
+        'net_worth_basis': netWorthBasis,
+        'portfolio_benchmark_bps': portfolioBenchmarkBps.toString(),
+        'shared_pot_mode': sharedPotMode,
+        'shared_pot_ratio_pct': sharedPotRatioPct.clamp(0, 100).toString(),
+        'shared_pot_monthly_target_idr': sharedPotMonthlyTargetIdr.toString(),
+        if (lastSpendAccountId != null && lastSpendAccountId!.isNotEmpty)
+          'last_spend_account_id': lastSpendAccountId!,
+        if (lastIncomeAccountId != null && lastIncomeAccountId!.isNotEmpty)
+          'last_income_account_id': lastIncomeAccountId!,
+        if (lastMoveFromAccountId != null && lastMoveFromAccountId!.isNotEmpty)
+          'last_move_from_account_id': lastMoveFromAccountId!,
         'theme_mode': themeMode,
         'mascot_mode': mascotMode,
         'privacy_mode': privacyMode ? '1' : '0',
@@ -369,12 +494,31 @@ class NaivesSettings {
         (modelRaw.isEmpty || modelRaw.contains('1.5')) ? 'gemini-2.5-flash' : modelRaw;
     final hh = kv['household_id'];
     final owner = kv['owner_user_id'];
+    final lastSpend = kv['last_spend_account_id'];
+    final lastInc = kv['last_income_account_id'];
+    final lastMove = kv['last_move_from_account_id'];
+    final rawSwr = int.tryParse(kv['fire_swr_bps'] ?? '') ?? 350;
+    final rawRatio = int.tryParse(kv['shared_pot_ratio_pct'] ?? '') ?? 50;
     return NaivesSettings(
       usdIdr: int.tryParse(kv['usd_idr'] ?? '') ?? 16200,
       fireAnnualExpenseIdr:
           int.tryParse(kv['fire_annual_expense_idr'] ?? '') ?? 108000000,
       coreMonthlyBudgetIdr:
           int.tryParse(kv['core_monthly_budget_idr'] ?? '') ?? 7650000,
+      fireSwrBps: rawSwr.clamp(300, 400),
+      netWorthBasis: kv['net_worth_basis'] == 'family' ? 'family' : 'fire',
+      portfolioBenchmarkBps:
+          int.tryParse(kv['portfolio_benchmark_bps'] ?? '') ?? 600,
+      sharedPotMode: kv['shared_pot_mode'] ?? 'none',
+      sharedPotRatioPct: rawRatio.clamp(0, 100),
+      sharedPotMonthlyTargetIdr:
+          int.tryParse(kv['shared_pot_monthly_target_idr'] ?? '') ?? 0,
+      lastSpendAccountId:
+          (lastSpend == null || lastSpend.isEmpty) ? null : lastSpend,
+      lastIncomeAccountId:
+          (lastInc == null || lastInc.isEmpty) ? null : lastInc,
+      lastMoveFromAccountId:
+          (lastMove == null || lastMove.isEmpty) ? null : lastMove,
       themeMode: kv['theme_mode'] ?? 'sumi',
       mascotMode: kv['mascot_mode'] ?? 'sticker',
       privacyMode: kv['privacy_mode'] == '1',
@@ -417,6 +561,8 @@ class Account {
     this.lastReconciledAt,
     this.lastReconciledBalanceIdr,
     this.isArchived = false,
+    this.isInCashPool = false,
+    this.isPoolMaster = false,
     this.sortOrder = 0,
     required this.createdAt,
     required this.updatedAt,
@@ -448,6 +594,8 @@ class Account {
   final String? lastReconciledAt;
   final int? lastReconciledBalanceIdr;
   final bool isArchived;
+  final bool isInCashPool;
+  final bool isPoolMaster;
   final int sortOrder;
   final String createdAt;
   final String updatedAt;
@@ -480,6 +628,8 @@ class Account {
     String? lastReconciledAt,
     int? lastReconciledBalanceIdr,
     bool? isArchived,
+    bool? isInCashPool,
+    bool? isPoolMaster,
     int? sortOrder,
     String? updatedAt,
     String? householdId,
@@ -513,6 +663,8 @@ class Account {
       lastReconciledBalanceIdr:
           lastReconciledBalanceIdr ?? this.lastReconciledBalanceIdr,
       isArchived: isArchived ?? this.isArchived,
+      isInCashPool: isInCashPool ?? this.isInCashPool,
+      isPoolMaster: isPoolMaster ?? this.isPoolMaster,
       sortOrder: sortOrder ?? this.sortOrder,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -546,6 +698,8 @@ class Account {
         'last_reconciled_at': lastReconciledAt,
         'last_reconciled_balance_idr': lastReconciledBalanceIdr,
         'is_archived': isArchived ? 1 : 0,
+        'is_in_cash_pool': isInCashPool ? 1 : 0,
+        'is_pool_master': isPoolMaster ? 1 : 0,
         'sort_order': sortOrder,
         'created_at': createdAt,
         'updated_at': updatedAt,
@@ -580,6 +734,8 @@ class Account {
         lastReconciledBalanceIdr:
             (m['last_reconciled_balance_idr'] as num?)?.toInt(),
         isArchived: (m['is_archived'] as num?)?.toInt() == 1,
+        isInCashPool: (m['is_in_cash_pool'] as num?)?.toInt() == 1,
+        isPoolMaster: (m['is_pool_master'] as num?)?.toInt() == 1,
         sortOrder: (m['sort_order'] as num?)?.toInt() ?? 0,
         createdAt: m['created_at'] as String? ?? '2026-12-01T00:00:00+07:00',
         updatedAt: m['updated_at'] as String? ?? '2026-12-01T00:00:00+07:00',
@@ -606,6 +762,7 @@ class CategoryItem {
     this.monthlyBudgetIdr,
     this.regexPattern,
     this.isCoreLiving = true,
+    this.isEssential = true,
     this.sortOrder = 0,
     this.isArchived = false,
     this.householdId,
@@ -628,6 +785,7 @@ class CategoryItem {
   final int? monthlyBudgetIdr;
   final String? regexPattern;
   final bool isCoreLiving;
+  final bool isEssential;
   final int sortOrder;
   final bool isArchived;
   final String? householdId;
@@ -651,6 +809,7 @@ class CategoryItem {
     int? monthlyBudgetIdr,
     String? regexPattern,
     bool? isCoreLiving,
+    bool? isEssential,
     int? sortOrder,
     bool? isArchived,
     String? householdId,
@@ -674,6 +833,7 @@ class CategoryItem {
       monthlyBudgetIdr: monthlyBudgetIdr ?? this.monthlyBudgetIdr,
       regexPattern: regexPattern ?? this.regexPattern,
       isCoreLiving: isCoreLiving ?? this.isCoreLiving,
+      isEssential: isEssential ?? this.isEssential,
       sortOrder: sortOrder ?? this.sortOrder,
       isArchived: isArchived ?? this.isArchived,
       householdId: householdId ?? this.householdId,
@@ -698,6 +858,7 @@ class CategoryItem {
         'monthly_budget_idr': monthlyBudgetIdr,
         'regex_pattern': regexPattern,
         'is_core_living': isCoreLiving ? 1 : 0,
+        'is_essential': isEssential ? 1 : 0,
         'sort_order': sortOrder,
         'is_archived': isArchived ? 1 : 0,
         'household_id': householdId,
@@ -721,6 +882,7 @@ class CategoryItem {
         monthlyBudgetIdr: (m['monthly_budget_idr'] as num?)?.toInt(),
         regexPattern: m['regex_pattern'] as String?,
         isCoreLiving: (m['is_core_living'] as num?)?.toInt() != 0,
+        isEssential: (m['is_essential'] as num?)?.toInt() != 0,
         sortOrder: (m['sort_order'] as num?)?.toInt() ?? 0,
         isArchived: (m['is_archived'] as num?)?.toInt() == 1,
         householdId: m['household_id'] as String?,
@@ -935,6 +1097,7 @@ class TransactionSplit {
     required this.transactionId,
     required this.accountId,
     required this.amountIdr,
+    this.categoryId,
     this.householdId,
     this.ownerUserId,
     this.visibility = RecordVisibility.shared,
@@ -952,6 +1115,7 @@ class TransactionSplit {
   final String transactionId;
   final String accountId;
   final int amountIdr;
+  final String? categoryId;
   final String? householdId;
   final String? ownerUserId;
   final RecordVisibility visibility;
@@ -970,6 +1134,8 @@ class TransactionSplit {
     String? transactionId,
     String? accountId,
     int? amountIdr,
+    String? categoryId,
+    bool clearCategoryId = false,
     String? householdId,
     String? ownerUserId,
     RecordVisibility? visibility,
@@ -988,6 +1154,7 @@ class TransactionSplit {
         transactionId: transactionId ?? this.transactionId,
         accountId: accountId ?? this.accountId,
         amountIdr: amountIdr ?? this.amountIdr,
+        categoryId: clearCategoryId ? null : (categoryId ?? this.categoryId),
         householdId: householdId ?? this.householdId,
         ownerUserId: ownerUserId ?? this.ownerUserId,
         visibility: visibility ?? this.visibility,
@@ -1006,6 +1173,7 @@ class TransactionSplit {
         'transaction_id': transactionId,
         'account_id': accountId,
         'amount_idr': amountIdr,
+        'category_id': categoryId,
         'household_id': householdId,
         'owner_user_id': ownerUserId,
         'visibility': visibility.dbValue,
@@ -1024,6 +1192,7 @@ class TransactionSplit {
         transactionId: m['transaction_id'] as String,
         accountId: m['account_id'] as String,
         amountIdr: (m['amount_idr'] as num).toInt(),
+        categoryId: m['category_id'] as String?,
         householdId: m['household_id'] as String?,
         ownerUserId: m['owner_user_id'] as String?,
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
@@ -1055,6 +1224,11 @@ class LedgerTransaction {
     this.sourceHash,
     this.linkedCicilanId,
     this.installmentNo,
+    this.paymentSourceTag,
+    this.linkedLoanId,
+    this.principalIdr = 0,
+    this.interestIdr = 0,
+    this.linkedAssetId,
     this.ownerScope = OwnerScope.personal,
     this.isUntraced = false,
     this.isReconciled = false,
@@ -1090,6 +1264,11 @@ class LedgerTransaction {
   final String? sourceHash;
   final String? linkedCicilanId;
   final int? installmentNo;
+  final String? paymentSourceTag;
+  final String? linkedLoanId;
+  final int principalIdr;
+  final int interestIdr;
+  final String? linkedAssetId;
   final OwnerScope ownerScope;
   final bool isUntraced;
   final bool isReconciled;
@@ -1137,6 +1316,14 @@ class LedgerTransaction {
     bool clearSourceHash = false,
     String? linkedCicilanId,
     int? installmentNo,
+    String? paymentSourceTag,
+    bool clearPaymentSourceTag = false,
+    String? linkedLoanId,
+    bool clearLinkedLoanId = false,
+    int? principalIdr,
+    int? interestIdr,
+    String? linkedAssetId,
+    bool clearLinkedAssetId = false,
     OwnerScope? ownerScope,
     bool? isUntraced,
     bool? isReconciled,
@@ -1172,6 +1359,15 @@ class LedgerTransaction {
       sourceHash: clearSourceHash ? null : (sourceHash ?? this.sourceHash),
       linkedCicilanId: linkedCicilanId ?? this.linkedCicilanId,
       installmentNo: installmentNo ?? this.installmentNo,
+      paymentSourceTag: clearPaymentSourceTag
+          ? null
+          : (paymentSourceTag ?? this.paymentSourceTag),
+      linkedLoanId:
+          clearLinkedLoanId ? null : (linkedLoanId ?? this.linkedLoanId),
+      principalIdr: principalIdr ?? this.principalIdr,
+      interestIdr: interestIdr ?? this.interestIdr,
+      linkedAssetId:
+          clearLinkedAssetId ? null : (linkedAssetId ?? this.linkedAssetId),
       ownerScope: ownerScope ?? this.ownerScope,
       isUntraced: isUntraced ?? this.isUntraced,
       isReconciled: isReconciled ?? this.isReconciled,
@@ -1209,6 +1405,11 @@ class LedgerTransaction {
         'source_hash': sourceHash,
         'linked_cicilan_id': linkedCicilanId,
         'installment_no': installmentNo,
+        'payment_source_tag': paymentSourceTag,
+        'linked_loan_id': linkedLoanId,
+        'principal_idr': principalIdr,
+        'interest_idr': interestIdr,
+        'linked_asset_id': linkedAssetId,
         'owner_scope': ownerScope.dbValue,
         'is_untraced': isUntraced ? 1 : 0,
         'is_reconciled': isReconciled ? 1 : 0,
@@ -1259,6 +1460,11 @@ class LedgerTransaction {
       sourceHash: m['source_hash'] as String?,
       linkedCicilanId: m['linked_cicilan_id'] as String?,
       installmentNo: (m['installment_no'] as num?)?.toInt(),
+      paymentSourceTag: m['payment_source_tag'] as String?,
+      linkedLoanId: m['linked_loan_id'] as String?,
+      principalIdr: (m['principal_idr'] as num?)?.toInt() ?? 0,
+      interestIdr: (m['interest_idr'] as num?)?.toInt() ?? 0,
+      linkedAssetId: m['linked_asset_id'] as String?,
       ownerScope: OwnerScope.fromDb(m['owner_scope'] as String?),
       isUntraced: (m['is_untraced'] as num?)?.toInt() == 1,
       isReconciled: (m['is_reconciled'] as num?)?.toInt() == 1,
@@ -1446,6 +1652,8 @@ class PortfolioHolding {
     required this.currentPriceNative,
     required this.tradeFxRate,
     required this.updatedAt,
+    this.rdnAccountId,
+    this.lastPriceUpdatedAt,
     this.householdId,
     this.ownerUserId,
     this.visibility = RecordVisibility.shared,
@@ -1470,6 +1678,8 @@ class PortfolioHolding {
   final double currentPriceNative;
   final int tradeFxRate; // 1 for IDR; frozen IDR/USD purchase rate for USD
   final String updatedAt;
+  final String? rdnAccountId;
+  final String? lastPriceUpdatedAt;
   final String? householdId;
   final String? ownerUserId;
   final RecordVisibility visibility;
@@ -1495,6 +1705,10 @@ class PortfolioHolding {
     double? currentPriceNative,
     int? tradeFxRate,
     String? updatedAt,
+    String? rdnAccountId,
+    bool clearRdnAccountId = false,
+    String? lastPriceUpdatedAt,
+    bool clearLastPriceUpdatedAt = false,
     String? householdId,
     String? ownerUserId,
     RecordVisibility? visibility,
@@ -1520,6 +1734,11 @@ class PortfolioHolding {
       currentPriceNative: currentPriceNative ?? this.currentPriceNative,
       tradeFxRate: tradeFxRate ?? this.tradeFxRate,
       updatedAt: updatedAt ?? this.updatedAt,
+      rdnAccountId:
+          clearRdnAccountId ? null : (rdnAccountId ?? this.rdnAccountId),
+      lastPriceUpdatedAt: clearLastPriceUpdatedAt
+          ? null
+          : (lastPriceUpdatedAt ?? this.lastPriceUpdatedAt),
       householdId: householdId ?? this.householdId,
       ownerUserId: ownerUserId ?? this.ownerUserId,
       visibility: visibility ?? this.visibility,
@@ -1546,6 +1765,8 @@ class PortfolioHolding {
         'current_price_native': currentPriceNative,
         'trade_fx_rate': tradeFxRate,
         'updated_at': updatedAt,
+        'rdn_account_id': rdnAccountId,
+        'last_price_updated_at': lastPriceUpdatedAt,
         'household_id': householdId,
         'owner_user_id': ownerUserId,
         'visibility': visibility.dbValue,
@@ -1571,6 +1792,8 @@ class PortfolioHolding {
         currentPriceNative: (m['current_price_native'] as num).toDouble(),
         tradeFxRate: (m['trade_fx_rate'] as num?)?.toInt() ?? 1,
         updatedAt: m['updated_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        rdnAccountId: m['rdn_account_id'] as String?,
+        lastPriceUpdatedAt: m['last_price_updated_at'] as String?,
         householdId: m['household_id'] as String?,
         ownerUserId: m['owner_user_id'] as String?,
         visibility: RecordVisibility.fromDb(m['visibility'] as String?),
@@ -1594,7 +1817,9 @@ class PortfolioActivity {
     this.quantity = 0,
     this.unitPriceNative = 0,
     this.feeNative = 0,
+    this.taxNative = 0,
     this.fxRate = 1,
+    this.linkedTxId,
     this.note = '',
     required this.createdAt,
     this.householdId,
@@ -1617,7 +1842,9 @@ class PortfolioActivity {
   final double quantity;
   final double unitPriceNative;
   final double feeNative;
+  final double taxNative;
   final int fxRate;
+  final String? linkedTxId;
   final String note;
   final String createdAt;
   final String? householdId;
@@ -1641,7 +1868,10 @@ class PortfolioActivity {
     double? quantity,
     double? unitPriceNative,
     double? feeNative,
+    double? taxNative,
     int? fxRate,
+    String? linkedTxId,
+    bool clearLinkedTxId = false,
     String? note,
     String? householdId,
     String? ownerUserId,
@@ -1664,7 +1894,9 @@ class PortfolioActivity {
         quantity: quantity ?? this.quantity,
         unitPriceNative: unitPriceNative ?? this.unitPriceNative,
         feeNative: feeNative ?? this.feeNative,
+        taxNative: taxNative ?? this.taxNative,
         fxRate: fxRate ?? this.fxRate,
+        linkedTxId: clearLinkedTxId ? null : (linkedTxId ?? this.linkedTxId),
         note: note ?? this.note,
         createdAt: createdAt,
         householdId: householdId ?? this.householdId,
@@ -1688,7 +1920,9 @@ class PortfolioActivity {
         'quantity': quantity,
         'unit_price_native': unitPriceNative,
         'fee_native': feeNative,
+        'tax_native': taxNative,
         'fx_rate': fxRate,
+        'linked_tx_id': linkedTxId,
         'note': note,
         'created_at': createdAt,
         'household_id': householdId,
@@ -1714,7 +1948,9 @@ class PortfolioActivity {
         quantity: (m['quantity'] as num?)?.toDouble() ?? 0,
         unitPriceNative: (m['unit_price_native'] as num?)?.toDouble() ?? 0,
         feeNative: (m['fee_native'] as num?)?.toDouble() ?? 0,
+        taxNative: (m['tax_native'] as num?)?.toDouble() ?? 0,
         fxRate: (m['fx_rate'] as num?)?.toInt() ?? 1,
+        linkedTxId: m['linked_tx_id'] as String?,
         note: m['note'] as String? ?? '',
         createdAt: m['created_at'] as String? ?? '2026-12-01T00:00:00+07:00',
         householdId: m['household_id'] as String?,
@@ -2217,6 +2453,506 @@ class PendingOp {
       );
 }
 
+class FixedAsset {
+  const FixedAsset({
+    required this.id,
+    required this.name,
+    required this.assetCategory,
+    required this.purchaseDate,
+    this.purchasePriceIdr = 0,
+    this.currentValueIdr = 0,
+    this.depreciationRateBps = 0,
+    this.sptCode,
+    this.note = '',
+    this.isArchived = false,
+    required this.createdAt,
+    required this.updatedAt,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
+  });
+
+  final String id;
+  final String name;
+  final FixedAssetCategory assetCategory;
+  final String purchaseDate;
+  final int purchasePriceIdr;
+  final int currentValueIdr;
+  final int depreciationRateBps;
+  final String? sptCode;
+  final String note;
+  final bool isArchived;
+  final String createdAt;
+  final String updatedAt;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
+
+  bool get isDeleted => deletedAtMs != null;
+
+  FixedAsset copyWith({
+    String? name,
+    FixedAssetCategory? assetCategory,
+    String? purchaseDate,
+    int? purchasePriceIdr,
+    int? currentValueIdr,
+    int? depreciationRateBps,
+    String? sptCode,
+    bool clearSptCode = false,
+    String? note,
+    bool? isArchived,
+    String? updatedAt,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
+  }) =>
+      FixedAsset(
+        id: id,
+        name: name ?? this.name,
+        assetCategory: assetCategory ?? this.assetCategory,
+        purchaseDate: purchaseDate ?? this.purchaseDate,
+        purchasePriceIdr: purchasePriceIdr ?? this.purchasePriceIdr,
+        currentValueIdr: currentValueIdr ?? this.currentValueIdr,
+        depreciationRateBps: depreciationRateBps ?? this.depreciationRateBps,
+        sptCode: clearSptCode ? null : (sptCode ?? this.sptCode),
+        note: note ?? this.note,
+        isArchived: isArchived ?? this.isArchived,
+        createdAt: createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+        householdId: householdId ?? this.householdId,
+        ownerUserId: ownerUserId ?? this.ownerUserId,
+        visibility: visibility ?? this.visibility,
+        updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+        deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+        serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+        syncSeq: syncSeq ?? this.syncSeq,
+        createdByUserId: createdByUserId ?? this.createdByUserId,
+        createdByName: createdByName ?? this.createdByName,
+        updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+        updatedByName: updatedByName ?? this.updatedByName,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'asset_category': assetCategory.dbValue,
+        'purchase_date': purchaseDate,
+        'purchase_price_idr': purchasePriceIdr,
+        'current_value_idr': currentValueIdr,
+        'depreciation_rate_bps': depreciationRateBps,
+        'spt_code': sptCode,
+        'note': note,
+        'is_archived': isArchived ? 1 : 0,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
+      };
+
+  factory FixedAsset.fromMap(Map<String, dynamic> m) => FixedAsset(
+        id: m['id'] as String,
+        name: m['name'] as String,
+        assetCategory: FixedAssetCategory.fromDb(m['asset_category'] as String?),
+        purchaseDate: m['purchase_date'] as String? ?? '2026-12-01',
+        purchasePriceIdr: (m['purchase_price_idr'] as num?)?.toInt() ?? 0,
+        currentValueIdr: (m['current_value_idr'] as num?)?.toInt() ?? 0,
+        depreciationRateBps: (m['depreciation_rate_bps'] as num?)?.toInt() ?? 0,
+        sptCode: m['spt_code'] as String?,
+        note: m['note'] as String? ?? '',
+        isArchived: (m['is_archived'] as num?)?.toInt() == 1,
+        createdAt: m['created_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        updatedAt: m['updated_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
+      );
+}
+
+class LoanPayable {
+  const LoanPayable({
+    required this.id,
+    required this.name,
+    this.lender = '',
+    required this.loanType,
+    this.maturityTier = MaturityTier.longTerm,
+    required this.initialPrincipalIdr,
+    this.monthlyPaymentIdr = 0,
+    this.interestRateBps = 0,
+    this.totalMonths = 12,
+    this.dueDay,
+    required this.startDate,
+    this.linkedAssetId,
+    this.note = '',
+    this.isPaidOff = false,
+    required this.createdAt,
+    required this.updatedAt,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
+  });
+
+  final String id;
+  final String name;
+  final String lender;
+  final LoanType loanType;
+  final MaturityTier maturityTier;
+  final int initialPrincipalIdr;
+  final int monthlyPaymentIdr;
+  final int interestRateBps;
+  final int totalMonths;
+  final int? dueDay;
+  final String startDate;
+  final String? linkedAssetId;
+  final String note;
+  final bool isPaidOff;
+  final String createdAt;
+  final String updatedAt;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
+
+  bool get isDeleted => deletedAtMs != null;
+
+  LoanPayable copyWith({
+    String? name,
+    String? lender,
+    LoanType? loanType,
+    MaturityTier? maturityTier,
+    int? initialPrincipalIdr,
+    int? monthlyPaymentIdr,
+    int? interestRateBps,
+    int? totalMonths,
+    int? dueDay,
+    bool clearDueDay = false,
+    String? startDate,
+    String? linkedAssetId,
+    bool clearLinkedAssetId = false,
+    String? note,
+    bool? isPaidOff,
+    String? updatedAt,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
+  }) =>
+      LoanPayable(
+        id: id,
+        name: name ?? this.name,
+        lender: lender ?? this.lender,
+        loanType: loanType ?? this.loanType,
+        maturityTier: maturityTier ?? this.maturityTier,
+        initialPrincipalIdr: initialPrincipalIdr ?? this.initialPrincipalIdr,
+        monthlyPaymentIdr: monthlyPaymentIdr ?? this.monthlyPaymentIdr,
+        interestRateBps: interestRateBps ?? this.interestRateBps,
+        totalMonths: totalMonths ?? this.totalMonths,
+        dueDay: clearDueDay ? null : (dueDay ?? this.dueDay),
+        startDate: startDate ?? this.startDate,
+        linkedAssetId:
+            clearLinkedAssetId ? null : (linkedAssetId ?? this.linkedAssetId),
+        note: note ?? this.note,
+        isPaidOff: isPaidOff ?? this.isPaidOff,
+        createdAt: createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+        householdId: householdId ?? this.householdId,
+        ownerUserId: ownerUserId ?? this.ownerUserId,
+        visibility: visibility ?? this.visibility,
+        updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+        deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+        serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+        syncSeq: syncSeq ?? this.syncSeq,
+        createdByUserId: createdByUserId ?? this.createdByUserId,
+        createdByName: createdByName ?? this.createdByName,
+        updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+        updatedByName: updatedByName ?? this.updatedByName,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'lender': lender,
+        'loan_type': loanType.dbValue,
+        'maturity_tier': maturityTier.dbValue,
+        'initial_principal_idr': initialPrincipalIdr,
+        'monthly_payment_idr': monthlyPaymentIdr,
+        'interest_rate_bps': interestRateBps,
+        'total_months': totalMonths,
+        'due_day': dueDay,
+        'start_date': startDate,
+        'linked_asset_id': linkedAssetId,
+        'note': note,
+        'is_paid_off': isPaidOff ? 1 : 0,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
+      };
+
+  factory LoanPayable.fromMap(Map<String, dynamic> m) => LoanPayable(
+        id: m['id'] as String,
+        name: m['name'] as String,
+        lender: m['lender'] as String? ?? '',
+        loanType: LoanType.fromDb(m['loan_type'] as String?),
+        maturityTier: MaturityTier.fromDb(m['maturity_tier'] as String?),
+        initialPrincipalIdr: (m['initial_principal_idr'] as num).toInt(),
+        monthlyPaymentIdr: (m['monthly_payment_idr'] as num?)?.toInt() ?? 0,
+        interestRateBps: (m['interest_rate_bps'] as num?)?.toInt() ?? 0,
+        totalMonths: (m['total_months'] as num?)?.toInt() ?? 12,
+        dueDay: (m['due_day'] as num?)?.toInt(),
+        startDate: m['start_date'] as String? ?? '2026-12-01',
+        linkedAssetId: m['linked_asset_id'] as String?,
+        note: m['note'] as String? ?? '',
+        isPaidOff: (m['is_paid_off'] as num?)?.toInt() == 1,
+        createdAt: m['created_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        updatedAt: m['updated_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
+      );
+}
+
+class SavingsGoal {
+  const SavingsGoal({
+    required this.id,
+    required this.name,
+    this.emoticon = '🎯',
+    required this.targetIdr,
+    this.currentSavedIdr = 0,
+    this.monthlyAutoIdr = 0,
+    this.targetDate,
+    this.linkedAccountId,
+    this.note = '',
+    this.isArchived = false,
+    required this.createdAt,
+    required this.updatedAt,
+    this.householdId,
+    this.ownerUserId,
+    this.visibility = RecordVisibility.shared,
+    this.updatedAtMs = 0,
+    this.deletedAtMs,
+    this.serverUpdatedAtMs = 0,
+    this.syncSeq = 0,
+    this.createdByUserId,
+    this.createdByName = '',
+    this.updatedByUserId,
+    this.updatedByName = '',
+  });
+
+  final String id;
+  final String name;
+  final String emoticon;
+  final int targetIdr;
+  final int currentSavedIdr;
+  final int monthlyAutoIdr;
+  final String? targetDate;
+  final String? linkedAccountId;
+  final String note;
+  final bool isArchived;
+  final String createdAt;
+  final String updatedAt;
+  final String? householdId;
+  final String? ownerUserId;
+  final RecordVisibility visibility;
+  final int updatedAtMs;
+  final int? deletedAtMs;
+  final int serverUpdatedAtMs;
+  final int syncSeq;
+  final String? createdByUserId;
+  final String createdByName;
+  final String? updatedByUserId;
+  final String updatedByName;
+
+  bool get isDeleted => deletedAtMs != null;
+
+  SavingsGoal copyWith({
+    String? name,
+    String? emoticon,
+    int? targetIdr,
+    int? currentSavedIdr,
+    int? monthlyAutoIdr,
+    String? targetDate,
+    bool clearTargetDate = false,
+    String? linkedAccountId,
+    bool clearLinkedAccountId = false,
+    String? note,
+    bool? isArchived,
+    String? updatedAt,
+    String? householdId,
+    String? ownerUserId,
+    RecordVisibility? visibility,
+    int? updatedAtMs,
+    int? deletedAtMs,
+    bool clearDeletedAtMs = false,
+    int? serverUpdatedAtMs,
+    int? syncSeq,
+    String? createdByUserId,
+    String? createdByName,
+    String? updatedByUserId,
+    String? updatedByName,
+  }) =>
+      SavingsGoal(
+        id: id,
+        name: name ?? this.name,
+        emoticon: emoticon ?? this.emoticon,
+        targetIdr: targetIdr ?? this.targetIdr,
+        currentSavedIdr: currentSavedIdr ?? this.currentSavedIdr,
+        monthlyAutoIdr: monthlyAutoIdr ?? this.monthlyAutoIdr,
+        targetDate: clearTargetDate ? null : (targetDate ?? this.targetDate),
+        linkedAccountId: clearLinkedAccountId
+            ? null
+            : (linkedAccountId ?? this.linkedAccountId),
+        note: note ?? this.note,
+        isArchived: isArchived ?? this.isArchived,
+        createdAt: createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+        householdId: householdId ?? this.householdId,
+        ownerUserId: ownerUserId ?? this.ownerUserId,
+        visibility: visibility ?? this.visibility,
+        updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+        deletedAtMs: clearDeletedAtMs ? null : (deletedAtMs ?? this.deletedAtMs),
+        serverUpdatedAtMs: serverUpdatedAtMs ?? this.serverUpdatedAtMs,
+        syncSeq: syncSeq ?? this.syncSeq,
+        createdByUserId: createdByUserId ?? this.createdByUserId,
+        createdByName: createdByName ?? this.createdByName,
+        updatedByUserId: updatedByUserId ?? this.updatedByUserId,
+        updatedByName: updatedByName ?? this.updatedByName,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'emoticon': emoticon,
+        'target_idr': targetIdr,
+        'current_saved_idr': currentSavedIdr,
+        'monthly_auto_idr': monthlyAutoIdr,
+        'target_date': targetDate,
+        'linked_account_id': linkedAccountId,
+        'note': note,
+        'is_archived': isArchived ? 1 : 0,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+        'household_id': householdId,
+        'owner_user_id': ownerUserId,
+        'visibility': visibility.dbValue,
+        'updated_at_ms': updatedAtMs,
+        'deleted_at_ms': deletedAtMs,
+        'server_updated_at_ms': serverUpdatedAtMs,
+        'sync_seq': syncSeq,
+        'created_by_user_id': createdByUserId,
+        'created_by_name': createdByName,
+        'updated_by_user_id': updatedByUserId,
+        'updated_by_name': updatedByName,
+      };
+
+  factory SavingsGoal.fromMap(Map<String, dynamic> m) => SavingsGoal(
+        id: m['id'] as String,
+        name: m['name'] as String,
+        emoticon: m['emoticon'] as String? ?? '🎯',
+        targetIdr: (m['target_idr'] as num).toInt(),
+        currentSavedIdr: (m['current_saved_idr'] as num?)?.toInt() ?? 0,
+        monthlyAutoIdr: (m['monthly_auto_idr'] as num?)?.toInt() ?? 0,
+        targetDate: m['target_date'] as String?,
+        linkedAccountId: m['linked_account_id'] as String?,
+        note: m['note'] as String? ?? '',
+        isArchived: (m['is_archived'] as num?)?.toInt() == 1,
+        createdAt: m['created_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        updatedAt: m['updated_at'] as String? ?? '2026-12-01T00:00:00+07:00',
+        householdId: m['household_id'] as String?,
+        ownerUserId: m['owner_user_id'] as String?,
+        visibility: RecordVisibility.fromDb(m['visibility'] as String?),
+        updatedAtMs: (m['updated_at_ms'] as num?)?.toInt() ?? 0,
+        deletedAtMs: (m['deleted_at_ms'] as num?)?.toInt(),
+        serverUpdatedAtMs: (m['server_updated_at_ms'] as num?)?.toInt() ?? 0,
+        syncSeq: (m['sync_seq'] as num?)?.toInt() ?? 0,
+        createdByUserId: m['created_by_user_id'] as String?,
+        createdByName: m['created_by_name'] as String? ?? '',
+        updatedByUserId: m['updated_by_user_id'] as String?,
+        updatedByName: m['updated_by_name'] as String? ?? '',
+      );
+}
+
 class NaivesLedgerSnapshot {
   const NaivesLedgerSnapshot({
     required this.settings,
@@ -2230,6 +2966,9 @@ class NaivesLedgerSnapshot {
     required this.pendingCaptures,
     required this.reconciliationLogs,
     required this.monthlyClosings,
+    this.fixedAssets = const [],
+    this.loanPayables = const [],
+    this.savingsGoals = const [],
   });
 
   final NaivesSettings settings;
@@ -2243,6 +2982,9 @@ class NaivesLedgerSnapshot {
   final List<PendingCapture> pendingCaptures;
   final List<ReconciliationLog> reconciliationLogs;
   final List<MonthlyClosing> monthlyClosings;
+  final List<FixedAsset> fixedAssets;
+  final List<LoanPayable> loanPayables;
+  final List<SavingsGoal> savingsGoals;
 
   NaivesLedgerSnapshot copyWith({
     NaivesSettings? settings,
@@ -2256,6 +2998,9 @@ class NaivesLedgerSnapshot {
     List<PendingCapture>? pendingCaptures,
     List<ReconciliationLog>? reconciliationLogs,
     List<MonthlyClosing>? monthlyClosings,
+    List<FixedAsset>? fixedAssets,
+    List<LoanPayable>? loanPayables,
+    List<SavingsGoal>? savingsGoals,
   }) {
     return NaivesLedgerSnapshot(
       settings: settings ?? this.settings,
@@ -2269,11 +3014,14 @@ class NaivesLedgerSnapshot {
       pendingCaptures: pendingCaptures ?? this.pendingCaptures,
       reconciliationLogs: reconciliationLogs ?? this.reconciliationLogs,
       monthlyClosings: monthlyClosings ?? this.monthlyClosings,
+      fixedAssets: fixedAssets ?? this.fixedAssets,
+      loanPayables: loanPayables ?? this.loanPayables,
+      savingsGoals: savingsGoals ?? this.savingsGoals,
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'schema_version': 3,
+        'schema_version': 5,
         'settings': settings.toKeyValues(),
         'accounts': accounts.map((e) => e.toMap()).toList(),
         'categories': categories.map((e) => e.toMap()).toList(),
@@ -2286,6 +3034,9 @@ class NaivesLedgerSnapshot {
         'reconciliation_logs':
             reconciliationLogs.map((e) => e.toMap()).toList(),
         'monthly_closings': monthlyClosings.map((e) => e.toMap()).toList(),
+        'fixed_assets': fixedAssets.map((e) => e.toMap()).toList(),
+        'loan_payables': loanPayables.map((e) => e.toMap()).toList(),
+        'savings_goals': savingsGoals.map((e) => e.toMap()).toList(),
       };
 
   factory NaivesLedgerSnapshot.fromJson(Map<String, dynamic> m) {
@@ -2323,6 +3074,15 @@ class NaivesLedgerSnapshot {
               .toList(),
       monthlyClosings: (m['monthly_closings'] as List<dynamic>? ?? const [])
           .map((e) => MonthlyClosing.fromMap(e as Map<String, dynamic>))
+          .toList(),
+      fixedAssets: (m['fixed_assets'] as List<dynamic>? ?? const [])
+          .map((e) => FixedAsset.fromMap(e as Map<String, dynamic>))
+          .toList(),
+      loanPayables: (m['loan_payables'] as List<dynamic>? ?? const [])
+          .map((e) => LoanPayable.fromMap(e as Map<String, dynamic>))
+          .toList(),
+      savingsGoals: (m['savings_goals'] as List<dynamic>? ?? const [])
+          .map((e) => SavingsGoal.fromMap(e as Map<String, dynamic>))
           .toList(),
     );
   }
