@@ -257,9 +257,9 @@ jobs:
           APK_SHA256="$(awk '{ print $1 }' "${APK_DEST}.sha256")"
           APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [[ -n "${APKSIGNER}" ]]; then
-            CERT_SHA256="$("${APKSIGNER}" verify --print-certs "${APK_DEST}" 2>/dev/null | awk -F': ' '/SHA-256 digest:/ { print $2; exit }' || echo 'unavailable')"
+            CERT_SHA256="$("${APKSIGNER}" verify --print-certs "${APK_DEST}" 2>/dev/null | awk '/SHA-256 digest:/ { print $NF; exit }' || echo 'unavailable')"
           else
-            CERT_SHA256="$(keytool -printcert -jarfile "${APK_DEST}" 2>/dev/null | awk -F': ' '/SHA256:/ { print $2; exit }' || echo 'unavailable')"
+            CERT_SHA256="$(keytool -printcert -jarfile "${APK_DEST}" 2>/dev/null | awk '/SHA256:/ { print $NF; exit }' || echo 'unavailable')"
           fi
 
           APKANALYZER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name apkanalyzer 2>/dev/null | sort -V | tail -n 1 || true)"
