@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../domain/daily_mastery_engine.dart';
 import '../../domain/idr_formatters.dart';
 import '../../domain/models.dart';
 import '../../domain/wib_clock.dart';
@@ -13,6 +14,7 @@ import '../widgets/ios_pwa_install_hint.dart';
 import '../widgets/kakeibo_pickers.dart';
 import '../widgets/naives_charts.dart';
 import '../widgets/naives_wordmark.dart';
+import 'mastery_sheets.dart';
 import 'quick_record_sheet.dart';
 
 /// Tab 1: Overview — Tokyo Kakeibo Craft (v5.0):
@@ -469,6 +471,202 @@ class OverviewTab extends StatelessWidget {
                 },
               ),
             ],
+          ),
+
+          const SizedBox(height: 11),
+
+          // 3b. v5.4 Safe to Spend Today + 50/30/20 + Upcoming Bills Strip
+          Builder(
+            builder: (ctx) {
+              final safe = DailyMasteryEngine.computeSafeToSpend(
+                computed: comp,
+                rules: store.snapshot.recurringRules,
+                loans: store.visibleLoanPayables,
+                goals: store.visibleSavingsGoals,
+                transactions: store.visibleTransactions,
+                periodYm: store.selectedYm,
+                todayIso: store.clock.todayIso(),
+              );
+              final b50 = DailyMasteryEngine.compute503020(
+                computed: comp,
+                categories: store.snapshot.categories,
+                goals: store.visibleSavingsGoals,
+              );
+              final upcoming = DailyMasteryEngine.buildUpcomingBills(
+                rules: store.snapshot.recurringRules,
+                loans: store.visibleLoanPayables,
+                transactions: store.visibleTransactions,
+                periodYm: store.selectedYm,
+              ).where((b) => !b.isPosted).take(3).toList();
+              final nFlex = b50.needsPct.round().clamp(0, 100);
+              final wFlex = b50.wantsPct.round().clamp(0, 100);
+              final fFlex = b50.futurePct.round().clamp(0, 100);
+              final hasBar = (nFlex + wFlex + fFlex) > 0;
+
+              return NaivesSemanticCard(
+                stripColor:
+                    safe.safeToSpendTodayIdr >= 0 ? c.sage : c.vermilion,
+                padding: const EdgeInsets.all(13),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'SAFE TO SPEND TODAY (${safe.daysRemainingInMonth}D LEFT)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: NaivesTypography.uiText(
+                                  ctx,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: c.ink2,
+                                  letterSpacing: 0.75,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  '${IdrFormatters.formatRp(safe.safeToSpendTodayIdr, masked: masked)} / day',
+                                  style: NaivesTypography.money(
+                                    ctx,
+                                    fontSize: 19,
+                                    fontWeight: FontWeight.w800,
+                                    color: safe.safeToSpendTodayIdr >= 0
+                                        ? c.sage
+                                        : c.vermilion,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Wrap(
+                          spacing: 5,
+                          children: [
+                            GestureDetector(
+                              onTap: () => showRecurringManagerSheet(
+                                ctx,
+                                store: store,
+                                onToast: onToast,
+                              ),
+                              child: NaivesPill(
+                                text: 'Bills',
+                                color: c.ochre,
+                                background: c.ochreBg,
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => showSavingsGoalsSheet(
+                                ctx,
+                                store: store,
+                                onToast: onToast,
+                              ),
+                              child: NaivesPill(
+                                text: 'Goals',
+                                color: c.indigo,
+                                background: c.indigoBg,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'After ${IdrFormatters.formatCompactRp(safe.upcomingUnpaidBillsIdr, masked: masked)} unpaid bills & ${IdrFormatters.formatCompactRp(safe.monthlyGoalReservesIdr, masked: masked)} goal reserves',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10, color: c.ink2),
+                    ),
+                    if (hasBar) ...[
+                      const SizedBox(height: 9),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(99),
+                        child: SizedBox(
+                          height: 6,
+                          child: Row(
+                            children: [
+                              if (nFlex > 0)
+                                Expanded(
+                                  flex: nFlex,
+                                  child: Container(color: c.indigo),
+                                ),
+                              if (wFlex > 0)
+                                Expanded(
+                                  flex: wFlex,
+                                  child: Container(color: c.ochre),
+                                ),
+                              if (fFlex > 0)
+                                Expanded(
+                                  flex: fFlex,
+                                  child: Container(color: c.sage),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 2,
+                        children: [
+                          Text(
+                            'Needs ${b50.needsPct.toStringAsFixed(0)}%',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: c.indigo,
+                            ),
+                          ),
+                          Text(
+                            'Wants ${b50.wantsPct.toStringAsFixed(0)}%',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: c.ochre,
+                            ),
+                          ),
+                          Text(
+                            'Future ${b50.futurePct.toStringAsFixed(0)}%',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: c.sage,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (upcoming.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Divider(height: 1, color: c.border),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final b in upcoming)
+                            NaivesPill(
+                              text:
+                                  'D${b.dueDay} ${b.title} • ${IdrFormatters.formatCompactRp(b.amountIdr, masked: masked)}',
+                              color: c.ink2,
+                              background: c.elevated,
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            },
           ),
 
           const SizedBox(height: 12),
