@@ -377,13 +377,17 @@ jobs:
             fi
           done
 
-          # iPhone 16 Safari PWA compliance checks.
-          for marker in "apple-mobile-web-app-capable" "apple-mobile-web-app-status-bar-style" "viewport-fit=cover" "apple-touch-icon.png" "font-size: 16px"; do
+          # iPhone 16 Safari PWA compliance checks (iOS 26/27 fullscreen without black-translucent chin gap).
+          for marker in "apple-mobile-web-app-capable" "viewport-fit=cover" "apple-touch-icon.png" "font-size: 16px" "__naivesSetWebTheme" "ios-status-bar-tint"; do
             if ! grep -q "${marker}" build/web/index.html; then
               echo "::error::iPhone 16 Safari PWA marker missing in build/web/index.html: ${marker}"
               exit 1
             fi
           done
+          if grep -q 'name="apple-mobile-web-app-status-bar-style"' build/web/index.html; then
+            echo "::error::Deprecated apple-mobile-web-app-status-bar-style meta tag causes iOS 26/27 bottom chin gap"
+            exit 1
+          fi
           jq -e '.display == "standalone"' build/web/manifest.json >/dev/null
 
           # Confirm version.json matches BUILD_NAME & BUILD_NUMBER.
