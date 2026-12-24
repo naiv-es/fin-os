@@ -1298,9 +1298,14 @@ class _ToolsTabState extends State<ToolsTab> {
               ),
               const SizedBox(height: 6),
               Text(
-                st.activeMascotPersona == MascotPersona.marshella
-                    ? 'Marshella • Partner Persona (Web PWA)'
-                    : 'Comma Hair • Right-Cheek Mole • One Rolled Sleeve',
+                switch (st.activeMascotPersona) {
+                  MascotPersona.household =>
+                    'Vian & Marshella • Household Duo (Consolidated)',
+                  MascotPersona.marshella =>
+                    'Marshella • Partner Persona (Web PWA)',
+                  MascotPersona.vian =>
+                    'Comma Hair • Right-Cheek Mole • One Rolled Sleeve',
+                },
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 11.5,

@@ -268,11 +268,9 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                                   ),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
-                                child: NaivesMascot(
-                                  mood: MascotMood.appIcon,
+                                child: NaivesLensAvatar(
                                   persona: st.activeMascotPersona,
                                   size: 34,
-                                  preferLineSticker: false,
                                 ),
                               ),
                             ),

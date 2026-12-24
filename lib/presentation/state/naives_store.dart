@@ -120,17 +120,18 @@ class NaivesStore extends ChangeNotifier {
     return identity.selfName;
   }
 
-  /// Resolves the active dual-persona mascot (`Vian` vs `Marshella`) from the
-  /// active household lens (`Me | Partner | Household`) and authenticated user.
+  /// Resolves the active tri-persona mascot (`Vian`, `Marshella`, or combined `Household` duo)
+  /// from the active household lens (`Me | Partner | Household`) and authenticated user.
   MascotPersona get activeMascotPersona {
     switch (_activeLens) {
+      case HouseholdLens.household:
+        return MascotPersona.household;
       case HouseholdLens.partner:
         final partnerKey = identity.partnerName.trim();
         return MascotPersona.fromUserKey(
           partnerKey.isNotEmpty ? partnerKey : 'partner',
         );
       case HouseholdLens.me:
-      case HouseholdLens.household:
         final userKey = [
           syncEngine.session?.displayName ?? '',
           syncEngine.session?.email ?? '',
