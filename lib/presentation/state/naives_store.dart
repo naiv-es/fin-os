@@ -386,6 +386,7 @@ class NaivesStore extends ChangeNotifier {
       periodYm: _selectedYm,
       lens: _activeLens,
       currentUserId: currentUserId,
+      asOfDateIso: clock.todayIso(),
     );
   }
 
@@ -773,12 +774,42 @@ class NaivesStore extends ChangeNotifier {
     await reload();
   }
 
-  Future<void> addPortfolioActivity(PortfolioActivity activity) async {
-    await repository.recordPortfolioActivityAndUpdateHolding(
+  List<Account> get visibleRdnAccounts => visibleAccounts
+      .where((a) => !a.isArchived && a.accountType == AccountType.rdn)
+      .toList();
+
+  Future<PortfolioActivity> addPortfolioActivity(
+    PortfolioActivity activity, {
+    bool syncRdnCash = false,
+    String? rdnAccountId,
+  }) async {
+    final saved = await repository.recordPortfolioActivityAndUpdateHolding(
       activity: activity,
+      liveUsdIdr: settings.usdIdr,
+      syncRdnCash: syncRdnCash,
+      rdnAccountId: rdnAccountId,
+    );
+    await reload();
+    return saved;
+  }
+
+  Future<void> deletePortfolioActivityAndReplay(String activityId) async {
+    await repository.deletePortfolioActivityAndReplay(
+      activityId: activityId,
       liveUsdIdr: settings.usdIdr,
     );
     await reload();
+  }
+
+  Future<int> batchUpdateHoldingPrices(
+    Map<String, double> pricesByHoldingId,
+  ) async {
+    final count = await repository.batchUpdateHoldingPrices(
+      pricesByHoldingId: pricesByHoldingId,
+      asOfDateIso: clock.todayIso(),
+    );
+    await reload();
+    return count;
   }
 
   // --- v5.1 POOLED CASH, FIXED ASSETS, LOAN PAYABLES & SAVINGS GOALS ---

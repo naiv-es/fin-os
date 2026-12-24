@@ -974,6 +974,8 @@ Future<void> showHoldingCrudSheet(
                               currentPriceNative: px,
                               tradeFxRate: tfx,
                               updatedAt: store.clock.nowIsoTimestamp(),
+                              rdnAccountId: editing?.rdnAccountId,
+                              lastPriceUpdatedAt: editing?.lastPriceUpdatedAt,
                               householdId: editing?.householdId,
                               ownerUserId: editing?.ownerUserId,
                               visibility: editing?.visibility ??
