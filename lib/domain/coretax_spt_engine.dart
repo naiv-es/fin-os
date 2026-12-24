@@ -133,6 +133,13 @@ class CoretaxSptEngine {
     final resolvedUserId = currentUserId ?? snapshot.settings.ownerUserId;
 
     // 1. Time-slice snapshot strictly to <= YYYY-12-31.
+    final histAccounts = snapshot.accounts
+        .where((a) =>
+            !a.isDeleted &&
+            !a.isArchived &&
+            (a.openingBalanceDate.isEmpty ||
+                a.openingBalanceDate.compareTo(asOfDate) <= 0))
+        .toList();
     final histTxs = snapshot.transactions
         .where((t) => !t.isDeleted && t.txDate.compareTo(asOfDate) <= 0)
         .toList();
@@ -148,8 +155,30 @@ class CoretaxSptEngine {
     final histLoans = snapshot.loanPayables
         .where((l) => !l.isDeleted && l.startDate.compareTo(asOfDate) <= 0)
         .toList();
+    final histCicilanPlans = snapshot.cicilanPlans
+        .where((c) => !c.isDeleted && c.startDate.compareTo(asOfDate) <= 0)
+        .map((c) {
+      final allLinkedBills = snapshot.transactions
+          .where((t) =>
+              !t.isDeleted &&
+              t.linkedCicilanId == c.id &&
+              t.txType == TxType.installmentBill)
+          .length;
+      final histLinkedBills = histTxs
+          .where((t) =>
+              t.linkedCicilanId == c.id && t.txType == TxType.installmentBill)
+          .length;
+      final preAppPaid = math.max(0, c.paidMonths - allLinkedBills);
+      final paidAsOf = (preAppPaid + histLinkedBills).clamp(0, c.totalMonths);
+      return c.copyWith(
+        paidMonths: paidAsOf,
+        isPaidOff: paidAsOf >= c.totalMonths,
+      );
+    }).toList();
 
     final histSnap = snapshot.copyWith(
+      accounts: histAccounts,
+      cicilanPlans: histCicilanPlans,
       transactions: histTxs,
       activities: histActs,
       fixedAssets: histAssets,
@@ -158,7 +187,7 @@ class CoretaxSptEngine {
     );
 
     final visibleAccounts = NaivesLedgerEngine.filterAccountsForLens(
-      accounts: snapshot.accounts.where((a) => !a.isDeleted && !a.isArchived).toList(),
+      accounts: histAccounts,
       lens: lens,
       currentUserId: resolvedUserId,
     );
@@ -211,6 +240,7 @@ class CoretaxSptEngine {
       }
     }
     final remainingOffsetStart = negativePoolOffset;
+    final deductedByAcc = <String, int>{};
     if (negativePoolOffset > 0) {
       // Absorb negative pool offset against largest positive pooled bank/wallet balances first.
       final positives = cashAccounts
@@ -223,8 +253,21 @@ class CoretaxSptEngine {
         final cur = adjustedCashBal[a.id] ?? 0;
         final deduct = math.min(cur, negativePoolOffset);
         adjustedCashBal[a.id] = cur - deduct;
+        deductedByAcc[a.id] = deduct;
         negativePoolOffset -= deduct;
       }
+    }
+    if (negativePoolOffset > 0) {
+      // Emit any unabsorbed net negative pooled cash as Overdraft Kewajiban so Harta - Kewajiban ties out.
+      kewajibanRows.add(CoretaxKewajibanRow(
+        kodeUtang: '101',
+        kategori: 'Overdraft_Pool',
+        namaUtang: 'Main Cash Pool Overdraft',
+        tahunPeminjaman: taxYear.toString(),
+        pemberiPinjaman: 'Cash Pool',
+        saldoAkhir31DesIdr: negativePoolOffset,
+        keterangan: 'Net negative pooled cash per $asOfDate',
+      ));
     }
 
     for (final a in cashAccounts) {
@@ -243,8 +286,9 @@ class CoretaxSptEngine {
         ));
         continue;
       }
-      final note = a.isPoolMaster && remainingOffsetStart > 0
-          ? 'Main Cash Pool (netted offset ${IdrFormatters.formatRp(remainingOffsetStart)})'
+      final deducted = deductedByAcc[a.id] ?? 0;
+      final note = deducted > 0
+          ? 'Pool offset deducted ${IdrFormatters.formatRp(deducted)}'
           : (a.accountType == AccountType.rdn ? 'RDN / RDL Cash' : '');
       hartaRows.add(CoretaxHartaRow(
         kodeHarta: _kodeHartaForAccount(a),
@@ -280,13 +324,13 @@ class CoretaxSptEngine {
 
     // 3. Portfolio holdings replayed strictly to <= YYYY-12-31.
     for (final h in visibleHoldings) {
+      final hasAnyActs =
+          snapshot.activities.any((a) => !a.isDeleted && a.holdingId == h.id);
       final hasHistActs = histActs.any((a) => a.holdingId == h.id);
-      if (!hasHistActs) {
-        final createdDate =
-            h.updatedAt.length >= 10 ? h.updatedAt.substring(0, 10) : '';
-        if (createdDate.isNotEmpty && createdDate.compareTo(asOfDate) > 0) {
-          continue; // Acquired after 31 Dec of this taxYear.
-        }
+      // Only skip if recorded trades exist AND all of them occurred strictly after 31 Dec.
+      // Never drop legacy zero-activity holdings whose `updatedAt` moved during Jan–Mar price updates!
+      if (hasAnyActs && !hasHistActs) {
+        continue;
       }
       final replay = PortfolioReplayEngine.replayHolding(
         holding: h,
@@ -408,6 +452,10 @@ class CoretaxSptEngine {
       ..writeln()
       ..writeln('Kurs 31 Des: **1 USD = ${IdrFormatters.formatRp(fxRate)}**')
       ..writeln()
+      ..writeln(
+        '> **Note:** Confirm 31 Dec closing market prices, fixed-asset fair values, and Kurs Tengah BI (`${IdrFormatters.formatRp(fxRate)}`) before Lampiran L-1 filing.',
+      )
+      ..writeln()
       ..writeln('## Ringkasan Harta & Kewajiban')
       ..writeln(
         '- **Total Harga Perolehan (Cost Basis):** ${IdrFormatters.formatRp(totalCost)}',
@@ -424,6 +472,11 @@ class CoretaxSptEngine {
     if (remainingOffsetStart > 0) {
       md.writeln(
         '- *Pool Offset Netted:* ${IdrFormatters.formatRp(remainingOffsetStart)} absorbed across pooled banks (0 negative bank rows).',
+      );
+    }
+    if (negativePoolOffset > 0) {
+      md.writeln(
+        '- *Net Pool Overdraft:* ${IdrFormatters.formatRp(negativePoolOffset)} reclassified to Kewajiban (101 Overdraft_Pool).',
       );
     }
 

@@ -1,4 +1,4 @@
-name: FinOS CI
+name: Naives Accountant CI
 
 on:
   push:
@@ -11,12 +11,43 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Architectural gates (Gate 1, Gate 5 & mascot checksums)
+        run: |
+          set -euo pipefail
+          if grep -rnE "package:(flutter|material_ui|supabase)" lib/domain/; then
+            echo "::error::Gate 1 violation: forbidden UI/SDK import inside lib/domain/"
+            exit 1
+          fi
+          if grep -rnE "Axis\.horizontal" lib/presentation/; then
+            echo "::error::Gate 5 violation: Axis.horizontal found inside lib/presentation/"
+            exit 1
+          fi
+          sha256sum -c assets/mascot/household/SHA256SUMS.txt
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+
+  build_web_pwa:
+    needs: analyze_and_test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build web --release
+      - name: Verify required Web PWA outputs
+        run: |
+          set -euo pipefail
+          for asset in index.html manifest.json version.json sqlite3.wasm drift_worker.js; do
+            test -f "build/web/${asset}" || { echo "::error::Missing build/web/${asset}"; exit 1; }
+          done
 
   build_android:
     needs: analyze_and_test
@@ -30,12 +61,13 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
       - run: flutter pub get
-      - run: flutter build apk --release
+      - run: flutter build apk --release --target-platform android-arm64 --split-per-abi
       - uses: actions/upload-artifact@v4
         with:
           name: finos-android-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 
   build_ios_unsigned:
     needs: analyze_and_test
@@ -45,5 +77,6 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
       - run: flutter pub get
       - run: flutter build ios --release --no-codesign

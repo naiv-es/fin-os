@@ -12,6 +12,7 @@ import '../../data/sync/sync_engine.dart';
 import '../../data/sync/sync_remote_gateway.dart';
 import '../../domain/coretax_spt_engine.dart';
 import '../../domain/csv_dedupe_engine.dart';
+import '../../domain/ips_rebalance_engine.dart';
 import '../../domain/ledger_engine.dart';
 import '../../domain/models.dart';
 import '../../domain/seed_data.dart';
@@ -207,6 +208,7 @@ class NaivesStore extends ChangeNotifier {
       );
 
   bool get needsV51SqlUpgrade => syncEngine.needsV51SqlUpgrade;
+  int get cloudSchemaVersion => syncEngine.cloudSchemaVersion;
 
   List<FixedAsset> get visibleFixedAssets =>
       NaivesLedgerEngine.filterFixedAssetsForLens(
@@ -692,21 +694,37 @@ class NaivesStore extends ChangeNotifier {
         settings.copyWith(fireSwrBps: bps.clamp(300, 400)),
       );
 
+  Future<void> setIpsConfig({
+    Map<String, double>? targetsPct,
+    int? inflowPlanIdr,
+  }) =>
+      updateSettings(
+        settings.copyWith(
+          ipsTargetsJson: targetsPct != null
+              ? IpsRebalanceEngine.encodeTargetsJson(targetsPct)
+              : null,
+          ipsInflowPlanIdr: inflowPlanIdr,
+        ),
+      );
+
+  void _assertPeriodUnlocked(String dateOrYm) {
+    final ym = dateOrYm.length >= 7 ? dateOrYm.substring(0, 7) : _selectedYm;
+    if (isPeriodLocked(ym)) {
+      throw StateError(
+        'Month $ym is closed & locked. Unlock it in Tools -> Close before modifying.',
+      );
+    }
+  }
+
   // --- TRANSACTIONS CRUD ---
   Future<void> saveTransaction(LedgerTransaction tx) async {
-    final ym = tx.txDate.length >= 7 ? tx.txDate.substring(0, 7) : _selectedYm;
-    if (isPeriodLocked(ym)) {
-      throw StateError('Period $ym is closed & locked. Unlock in Tools -> Close.');
-    }
+    _assertPeriodUnlocked(tx.txDate);
     await repository.upsertTransaction(tx);
     await reload(checkAnomalies: true);
   }
 
   Future<void> deleteTransaction(LedgerTransaction tx) async {
-    final ym = tx.txDate.length >= 7 ? tx.txDate.substring(0, 7) : _selectedYm;
-    if (isPeriodLocked(ym)) {
-      throw StateError('Period $ym is closed & locked. Unlock in Tools -> Close.');
-    }
+    _assertPeriodUnlocked(tx.txDate);
     await repository.deleteTransaction(tx.id);
     await reload();
   }
@@ -751,6 +769,7 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<List<LedgerTransaction>> postAllDueRecurring() async {
+    _assertPeriodUnlocked(_selectedYm);
     final posted = await repository.postDueRecurringRules(_selectedYm);
     await reload(checkAnomalies: true);
     return posted;
@@ -805,6 +824,9 @@ class NaivesStore extends ChangeNotifier {
     bool syncRdnCash = false,
     String? rdnAccountId,
   }) async {
+    if (syncRdnCash) {
+      _assertPeriodUnlocked(activity.activityDate);
+    }
     final saved = await repository.recordPortfolioActivityAndUpdateHolding(
       activity: activity,
       liveUsdIdr: settings.usdIdr,
@@ -863,6 +885,9 @@ class NaivesStore extends ChangeNotifier {
     LoanPayable? loan,
     int downPaymentIdr = 0,
   }) async {
+    if (mode != FixedAssetAcquisitionMode.alreadyOwned) {
+      _assertPeriodUnlocked(asset.purchaseDate);
+    }
     final result = await repository.createFixedAssetWithAcquisition(
       asset: asset,
       mode: mode,
@@ -898,6 +923,7 @@ class NaivesStore extends ChangeNotifier {
     String? paymentSourceTag,
     RecordVisibility? visibility,
   }) async {
+    _assertPeriodUnlocked(txDate);
     final tx = await repository.recordLoanPayment(
       loanId: loanId,
       fromAccountId: fromAccountId,
@@ -977,6 +1003,7 @@ class NaivesStore extends ChangeNotifier {
     Map<String, int> actualBalancesByAccountId = const {},
     String note = '',
   }) async {
+    _assertPeriodUnlocked(clock.todayIso());
     final adj = await repository.recordPoolCheckpoint(
       poolMaster: poolMaster,
       bookTotalPoolIdr: computed.pooledCashIdr,
@@ -1000,12 +1027,40 @@ class NaivesStore extends ChangeNotifier {
       existingTransactions: snapshot.transactions,
       clock: clock,
     );
-    final inserted = await repository.insertTransactionsDeduped(parsed.toInsert);
-    final dbSkipped = parsed.toInsert.length - inserted;
+    final acc = accountById(accountId);
+    final pooledIds = snapshot.accounts
+        .where((a) => !a.isDeleted && a.isInCashPool)
+        .map((a) => a.id)
+        .toSet();
+    final filteredToInsert = <LedgerTransaction>[];
+    var pooledSkipped = 0;
+    if (acc != null && acc.isInCashPool && pooledIds.isNotEmpty) {
+      for (final tx in parsed.toInsert) {
+        final dup = CsvDedupeEngine.findPooledDuplicate(
+          txDate: tx.txDate,
+          amountIdr: tx.amountIdr,
+          merchant: tx.merchant,
+          refNo: tx.refNo,
+          sourceTag: acc.institution,
+          existingTransactions: snapshot.transactions,
+          pooledAccountIds: pooledIds,
+        );
+        if (dup != null) {
+          pooledSkipped++;
+        } else {
+          filteredToInsert.add(tx);
+        }
+      }
+    } else {
+      filteredToInsert.addAll(parsed.toInsert);
+    }
+    final inserted =
+        await repository.insertTransactionsDeduped(filteredToInsert);
+    final dbSkipped = filteredToInsert.length - inserted;
     await reload(checkAnomalies: true);
     return (
       added: inserted,
-      skipped: parsed.skippedDuplicates + dbSkipped,
+      skipped: parsed.skippedDuplicates + pooledSkipped + dbSkipped,
     );
   }
 

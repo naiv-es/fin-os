@@ -7,13 +7,13 @@ import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
 import '../theme/naives_typography.dart';
 import '../widgets/idr_input_formatter.dart';
+import '../motion/naives_motion.dart';
 import 'quick_record_sheet.dart';
 
 /// 30-second Main Cash Pool checkpoint sheet.
-/// Lets users enter real balances from their pooled banks/wallets, previews
-/// book vs actual drift, and posts at most ONE audited `reconciliation_adj`
-/// row on the pool master account. Header KPIs and action buttons stay pinned
-/// above and below the scrollable account list for effortless one-hand use.
+/// Defaults to **Combined Total** (ONE signed balance field for all real pooled
+/// banks/wallets combined) and also offers **Per-Bank Sum** (lists ONLY real
+/// bank/e-wallet/cash accounts — NEVER the virtual `isPoolMaster` delta account).
 Future<void> showPoolCheckpointSheet(
   BuildContext context, {
   required NaivesStore store,
@@ -46,25 +46,38 @@ class _PoolCheckpointSheetBody extends StatefulWidget {
 
 class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
   final Map<String, TextEditingController> _accCtrls = {};
+  late final TextEditingController _combinedCtrl;
   final _noteCtrl = TextEditingController();
-  late final List<Account> _pooledAccounts;
+  late final List<Account> _realPooledAccounts;
+  int _modeIndex = 0; // 0 = Combined Total, 1 = Per-Bank Sum
   bool _saving = false;
 
   @override
   void initState() {
     super.initState();
-    _pooledAccounts = widget.store.visiblePooledAccounts;
+    final bookTotal = widget.store.computed.pooledCashIdr;
+    _combinedCtrl = TextEditingController(
+      text: IdrFormatters.formatSignedInt(bookTotal),
+    );
+    // Exclude virtual `isPoolMaster` delta account so users only enter real bank/wallet totals.
+    _realPooledAccounts = widget.store.visiblePooledAccounts
+        .where((a) => !a.isPoolMaster)
+        .toList();
     final positions = widget.store.computed.positions;
-    for (final a in _pooledAccounts) {
+    for (final a in _realPooledAccounts) {
       final bal = positions[a.id]?.balanceIdr ?? 0;
       _accCtrls[a.id] = TextEditingController(
-        text: bal == 0 ? '0' : IdrFormatters.formatInt(bal),
+        text: IdrFormatters.formatSignedInt(bal),
       );
+    }
+    if (_realPooledAccounts.isEmpty) {
+      _modeIndex = 0;
     }
   }
 
   @override
   void dispose() {
+    _combinedCtrl.dispose();
     for (final ctrl in _accCtrls.values) {
       ctrl.dispose();
     }
@@ -74,15 +87,18 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
 
   int _readSignedInt(String raw) {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty) return 0;
+    if (trimmed.isEmpty || trimmed == '-') return 0;
     final isNeg = trimmed.startsWith('-');
     final mag = IdrFormatters.readFormattedInt(trimmed);
     return isNeg ? -mag : mag;
   }
 
   int get _actualTotalPoolIdr {
+    if (_modeIndex == 0 || _realPooledAccounts.isEmpty) {
+      return _readSignedInt(_combinedCtrl.text);
+    }
     var total = 0;
-    for (final a in _pooledAccounts) {
+    for (final a in _realPooledAccounts) {
       total += _readSignedInt(_accCtrls[a.id]?.text ?? '');
     }
     return total;
@@ -150,7 +166,7 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Enter real balances across your pooled cash accounts. Any net gap posts one audited drift entry.',
+                        'Enter your real combined pooled cash (or per-bank balances). Any net gap posts one audited drift entry.',
                         style: NaivesTypography.uiText(
                           context,
                           fontSize: 11,
@@ -171,7 +187,15 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
+            if (_realPooledAccounts.isNotEmpty) ...[
+              NaivesSegmentBar(
+                labels: const ['Combined Total', 'Per-Bank Sum'],
+                selectedIndex: _modeIndex,
+                onChanged: (i) => setState(() => _modeIndex = i),
+              ),
+              const SizedBox(height: 10),
+            ],
             Row(
               children: [
                 Expanded(
@@ -208,25 +232,89 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (_pooledAccounts.isEmpty)
+                    if (_modeIndex == 0 || _realPooledAccounts.isEmpty) ...[
                       Container(
-                        padding: const EdgeInsets.all(14),
+                        padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: c.elevated,
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(13),
                           border: Border.all(color: c.border),
                         ),
-                        child: Text(
-                          'No pooled liquid accounts yet. Tap + Pool Setup or enable "Include in Main Cash Pool" on a bank/wallet.',
-                          style: NaivesTypography.uiText(
-                            context,
-                            fontSize: 12,
-                            color: c.ink2,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Actual Total Across All Pooled Banks & Wallets',
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Sum your m-banking/e-wallet apps right now (supports leading - if overdrawn). Virtual Main Cash Pool delta is netted automatically.',
+                              style: TextStyle(fontSize: 10.5, color: c.ink2),
+                            ),
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: _combinedCtrl,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                signed: true,
+                              ),
+                              inputFormatters: [
+                                SignedIdrThousandsInputFormatter(),
+                              ],
+                              textAlign: TextAlign.right,
+                              style: NaivesTypography.money(
+                                context,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                              ),
+                              decoration: const InputDecoration(
+                                labelText: 'Combined Actual Pool (Rp)',
+                                prefixText: 'Rp ',
+                              ),
+                              onChanged: (_) => setState(() {}),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ] else ...[
+                      if ((widget.store.activePoolMaster != null
+                              ? (widget.store.computed
+                                      .positions[
+                                          widget.store.activePoolMaster!.id]
+                                      ?.balanceIdr ??
+                                  0)
+                              : 0) !=
+                          0) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: c.ochreBg,
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: c.ochre.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Text(
+                            'Main Cash Pool unallocated delta: ${IdrFormatters.formatRp(widget.store.computed.positions[widget.store.activePoolMaster!.id]?.balanceIdr ?? 0)}. Enter each bank\'s real current balance below to compare their sum against Book Pool.',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: c.ochre,
+                              fontWeight: FontWeight.w600,
+                              height: 1.3,
+                            ),
                           ),
                         ),
-                      )
-                    else
-                      for (final a in _pooledAccounts)
+                      ],
+                      for (final a in _realPooledAccounts)
                         Builder(
                           builder: (context) {
                             final book = widget
@@ -247,14 +335,11 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                                 child: Row(
                                   children: [
                                     Text(
-                                      a.isPoolMaster
-                                          ? '💧'
-                                          : a.accountType == AccountType.ewallet
-                                              ? '📱'
-                                              : a.accountType ==
-                                                      AccountType.cash
-                                                  ? '💵'
-                                                  : '🏦',
+                                      a.accountType == AccountType.ewallet
+                                          ? '📱'
+                                          : a.accountType == AccountType.cash
+                                              ? '💵'
+                                              : '🏦',
                                       style: const TextStyle(fontSize: 16),
                                     ),
                                     const SizedBox(width: 8),
@@ -274,7 +359,7 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                                             ),
                                           ),
                                           Text(
-                                            'Book ${IdrFormatters.formatRp(book)}',
+                                            'Ledger ${IdrFormatters.formatRp(book)}',
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: NaivesTypography.money(
@@ -289,7 +374,7 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                                     ),
                                     const SizedBox(width: 8),
                                     SizedBox(
-                                      width: 132,
+                                      width: 136,
                                       child: TextField(
                                         controller: _accCtrls[a.id],
                                         keyboardType: const TextInputType
@@ -297,7 +382,7 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                                           signed: true,
                                         ),
                                         inputFormatters: [
-                                          IdrThousandsInputFormatter(),
+                                          SignedIdrThousandsInputFormatter(),
                                         ],
                                         textAlign: TextAlign.right,
                                         style: NaivesTypography.money(
@@ -322,7 +407,12 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                             );
                           },
                         ),
-                    const SizedBox(height: 4),
+                      Text(
+                        'Note: Virtual Main Cash Pool spending offset is already included in Book Pool.',
+                        style: TextStyle(fontSize: 10, color: c.ink3),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
                     TextField(
                       controller: _noteCtrl,
                       decoration: const InputDecoration(
@@ -357,19 +447,18 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                                   widget.store.activePoolMaster ??
                                       await widget.store
                                           .ensureMainCashPoolAccount();
-                              final actualByAcc = <String, int>{
-                                for (final a in _pooledAccounts)
-                                  a.id: _readSignedInt(
-                                    _accCtrls[a.id]?.text ?? '',
-                                  ),
-                              };
-                              final total = _pooledAccounts.isEmpty
-                                  ? bookTotal
-                                  : actualTotal;
+                              final actualByAcc = _modeIndex == 1
+                                  ? <String, int>{
+                                      for (final a in _realPooledAccounts)
+                                        a.id: _readSignedInt(
+                                          _accCtrls[a.id]?.text ?? '',
+                                        ),
+                                    }
+                                  : const <String, int>{};
                               final adj =
                                   await widget.store.commitPoolCheckpoint(
                                 poolMaster: poolMaster,
-                                actualTotalPoolIdr: total,
+                                actualTotalPoolIdr: actualTotal,
                                 actualBalancesByAccountId: actualByAcc,
                                 note: _noteCtrl.text.trim(),
                               );

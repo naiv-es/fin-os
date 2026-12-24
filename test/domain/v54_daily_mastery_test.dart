@@ -146,10 +146,11 @@ void main() {
       );
       expect(b50.needsIdr, 5000000);
       expect(b50.wantsIdr, 2000000);
-      expect(b50.futureIdr, 1500000);
+      // Actual retained cash savings (income 10M - needs 5M - wants 2M = 3M), not planned goal target (1.5M).
+      expect(b50.futureIdr, 3000000);
       expect(b50.needsPct, closeTo(50.0, 0.1));
       expect(b50.wantsPct, closeTo(20.0, 0.1));
-      expect(b50.futurePct, closeTo(15.0, 0.1));
+      expect(b50.futurePct, closeTo(30.0, 0.1));
     });
   });
 }

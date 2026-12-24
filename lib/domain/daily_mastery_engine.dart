@@ -12,6 +12,7 @@ class UpcomingBillItem {
     required this.dueDay,
     required this.isLoan,
     required this.isPosted,
+    this.isShortTermLoan = false,
   });
 
   final String id;
@@ -20,10 +21,11 @@ class UpcomingBillItem {
   final int dueDay;
   final bool isLoan;
   final bool isPosted;
+  final bool isShortTermLoan;
 }
 
 /// Calm daily spending allowance:
-/// `(Net Free Liquid Cash − Upcoming Unpaid Bills − Monthly Goal Reserves) ÷ Days Left`.
+/// `(Net Free Spend Pool − Upcoming Unpaid Bills − Monthly Goal Reserves) ÷ Days Left`.
 class SafeToSpendResult {
   const SafeToSpendResult({
     required this.netFreeLiquidCashIdr,
@@ -117,6 +119,7 @@ class DailyMasteryEngine {
           dueDay: (l.dueDay ?? 15).clamp(1, 31),
           isLoan: true,
           isPosted: paidLoanIds.contains(l.id),
+          isShortTermLoan: l.maturityTier == MaturityTier.shortTerm,
         ),
       );
     }
@@ -143,19 +146,22 @@ class DailyMasteryEngine {
       transactions: transactions,
       periodYm: periodYm,
     );
+    // Short-term loans are already 100% deducted inside computed.shortTermDebtIdr;
+    // skip them here to avoid double-counting monthly payments against Spend Pool.
     final unpaidBills = bills
-        .where((b) => !b.isPosted)
+        .where((b) => !b.isPosted && !b.isShortTermLoan)
         .fold<int>(0, (s, b) => s + math.max(0, b.amountIdr));
     final goalReserves = goals
         .where((g) => !g.isDeleted && !g.isArchived)
         .fold<int>(0, (s, g) => s + math.max(0, g.monthlyAutoIdr));
     final daysLeft = daysRemainingInMonth(todayIso);
+    // Strictly exclude protected Emergency Reserves (`reserveCashIdr`).
     final spendable =
-        computed.netFreeLiquidCashIdr - unpaidBills - goalReserves;
+        computed.netFreePoolCashIdr - unpaidBills - goalReserves;
     final perDay = (spendable / daysLeft).round();
 
     return SafeToSpendResult(
-      netFreeLiquidCashIdr: computed.netFreeLiquidCashIdr,
+      netFreeLiquidCashIdr: computed.netFreePoolCashIdr,
       upcomingUnpaidBillsIdr: unpaidBills,
       monthlyGoalReservesIdr: goalReserves,
       spendablePoolIdr: spendable,
@@ -184,12 +190,11 @@ class DailyMasteryEngine {
         wants += entry.value;
       }
     }
-    final goalSavedMonthly = goals
-        .where((g) => !g.isDeleted && !g.isArchived)
-        .fold<int>(0, (s, g) => s + math.max<int>(0, g.monthlyAutoIdr));
+    // Use actual retained cash savings (freeCashFlowIdr) rather than planned goal targets.
+    final retainedCashSavings = math.max<int>(0, computed.freeCashFlowIdr);
     final future = math.max<int>(0, computed.netInvestedIdr) +
         math.max<int>(0, computed.debtPrincipalPaidIdr) +
-        goalSavedMonthly;
+        retainedCashSavings;
     final total = needs + wants + future;
     final denom = math.max<int>(total, computed.earnedIncomeIdr);
     if (denom <= 0) {

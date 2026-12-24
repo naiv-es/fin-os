@@ -65,16 +65,22 @@ jobs:
 
           OK_FLAG="$(printf '%s' "${BODY}" | jq -r '.ok // false')"
           SERVER_TS="$(printf '%s' "${BODY}" | jq -r '.ts // "unknown"')"
+          SCHEMA_VERSION="$(printf '%s' "${BODY}" | jq -r '.schema_version // 0')"
 
           if [[ "${OK_FLAG}" != "true" ]]; then
             echo "::error::Unexpected health_ping payload (HTTP ${HTTP_CODE}): ${BODY}"
             exit 1
           fi
 
-          echo "Supabase keep-alive OK (HTTP ${HTTP_CODE}, server ts=${SERVER_TS})"
+          if (( SCHEMA_VERSION < 51 )); then
+            echo "::warning::Live Supabase health_ping reports schema_version=${SCHEMA_VERSION} (< 51). Run docs/SUPABASE_V5_UPGRADE.sql in Supabase SQL Editor."
+          fi
+
+          echo "Supabase keep-alive OK (HTTP ${HTTP_CODE}, server ts=${SERVER_TS}, schema_version=v${SCHEMA_VERSION})"
           {
             echo "### Supabase Keep-Alive"
             echo "- **Status:** Healthy (\`ok: true\`)"
             echo "- **HTTP:** \`${HTTP_CODE}\`"
             echo "- **Server timestamp:** \`${SERVER_TS}\`"
+            echo "- **Schema Version:** \`v${SCHEMA_VERSION}\`"
           } >> "${GITHUB_STEP_SUMMARY}"

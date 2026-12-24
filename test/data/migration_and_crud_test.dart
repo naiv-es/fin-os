@@ -1,8 +1,5 @@
 import 'dart:io';
 
-import 'package:fin_os/core/models/finance_models.dart' as v1;
-import 'package:fin_os/core/money/money_math.dart' as v1math;
-import 'package:fin_os/core/repository/finance_repository.dart' as v1repo;
 import 'package:fin_os/data/naives_backup_crypto.dart';
 import 'package:fin_os/data/naives_repository.dart';
 import 'package:fin_os/domain/csv_dedupe_engine.dart';
@@ -12,6 +9,282 @@ import 'package:fin_os/domain/wib_clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+Future<void> _createLegacyV1Fixture(String dbPath) async {
+  final db = await databaseFactoryFfi.openDatabase(
+    dbPath,
+    options: OpenDatabaseOptions(
+      version: 1,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys = ON');
+      },
+      onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE app_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            usd_idr_rate INTEGER NOT NULL,
+            biometric_lock INTEGER NOT NULL,
+            dark_mode INTEGER NOT NULL,
+            ocr_provider TEXT NOT NULL,
+            ocr_model TEXT NOT NULL,
+            ocr_base_url TEXT NOT NULL,
+            fire_annual_expense_idr INTEGER NOT NULL,
+            fire_swr_bps INTEGER NOT NULL,
+            fire_return_bps INTEGER NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE cash_accounts (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            institution TEXT NOT NULL,
+            type TEXT NOT NULL,
+            currency TEXT NOT NULL,
+            opening_balance_minor INTEGER NOT NULL,
+            credit_limit_minor INTEGER NOT NULL,
+            statement_day INTEGER NOT NULL,
+            due_day INTEGER NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE installment_plans (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            total_principal_minor INTEGER NOT NULL,
+            monthly_payment_minor INTEGER NOT NULL,
+            total_months INTEGER NOT NULL,
+            paid_months INTEGER NOT NULL,
+            start_date_iso TEXT NOT NULL,
+            category TEXT NOT NULL,
+            note TEXT NOT NULL,
+            FOREIGN KEY (account_id) REFERENCES cash_accounts(id) ON DELETE CASCADE
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE cash_transactions (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            to_account_id TEXT,
+            type TEXT NOT NULL,
+            amount_minor INTEGER NOT NULL,
+            currency TEXT NOT NULL,
+            category TEXT NOT NULL,
+            merchant TEXT NOT NULL,
+            date_iso TEXT NOT NULL,
+            note TEXT NOT NULL,
+            installment_plan_id TEXT,
+            source TEXT NOT NULL,
+            FOREIGN KEY (account_id) REFERENCES cash_accounts(id) ON DELETE CASCADE
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE category_budgets (
+            category TEXT PRIMARY KEY,
+            monthly_limit_minor INTEGER NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE investment_assets (
+            id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            name TEXT NOT NULL,
+            asset_class TEXT NOT NULL,
+            broker TEXT NOT NULL,
+            currency TEXT NOT NULL,
+            current_price_minor INTEGER NOT NULL,
+            last_price_updated_iso TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE investment_activities (
+            id TEXT PRIMARY KEY,
+            asset_id TEXT NOT NULL,
+            type TEXT NOT NULL,
+            quantity_micro INTEGER NOT NULL,
+            unit_price_minor INTEGER NOT NULL,
+            fee_minor INTEGER NOT NULL,
+            tax_minor INTEGER NOT NULL,
+            date_iso TEXT NOT NULL,
+            note TEXT NOT NULL,
+            FOREIGN KEY (asset_id) REFERENCES investment_assets(id) ON DELETE CASCADE
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE long_term_liabilities (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            type TEXT NOT NULL,
+            remaining_principal_minor INTEGER NOT NULL,
+            monthly_payment_minor INTEGER NOT NULL,
+            interest_rate_bps INTEGER NOT NULL,
+            currency TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE net_worth_snapshots (
+            id TEXT PRIMARY KEY,
+            date_iso TEXT NOT NULL,
+            liquid_cash_idr INTEGER NOT NULL,
+            short_term_debt_idr INTEGER NOT NULL,
+            portfolio_idr INTEGER NOT NULL,
+            long_term_debt_idr INTEGER NOT NULL,
+            net_worth_idr INTEGER NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE csv_presets (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            delimiter TEXT NOT NULL,
+            has_header INTEGER NOT NULL,
+            date_col INTEGER NOT NULL,
+            desc_col INTEGER NOT NULL,
+            amount_col INTEGER,
+            debit_col INTEGER,
+            credit_col INTEGER,
+            invert_sign INTEGER NOT NULL,
+            default_account_id TEXT NOT NULL
+          )
+        ''');
+      },
+    ),
+  );
+
+  await db.insert('app_config', {
+    'id': 1,
+    'usd_idr_rate': 16350,
+    'biometric_lock': 0,
+    'dark_mode': 1,
+    'ocr_provider': 'gemini',
+    'ocr_model': 'gemini-1.5-flash', // Should auto-upgrade to gemini-2.5-flash
+    'ocr_base_url': 'https://generativelanguage.googleapis.com',
+    'fire_annual_expense_idr': 120000000,
+    'fire_swr_bps': 400,
+    'fire_return_bps': 800,
+  });
+  await db.insert('cash_accounts', {
+    'id': 'bca',
+    'name': 'BCA Main',
+    'institution': 'BCA',
+    'type': 'bank',
+    'currency': 'idr',
+    'opening_balance_minor': 10000000,
+    'credit_limit_minor': 0,
+    'statement_day': 1,
+    'due_day': 1,
+  });
+  await db.insert('cash_accounts', {
+    'id': 'cc_bri',
+    'name': 'KK BRI',
+    'institution': 'BRI',
+    'type': 'creditCard',
+    'currency': 'idr',
+    'opening_balance_minor': 500000,
+    'credit_limit_minor': 15000000,
+    'statement_day': 18,
+    'due_day': 5,
+  });
+  await db.insert('cash_transactions', {
+    'id': 'v1_t1',
+    'account_id': 'bca',
+    'to_account_id': null,
+    'type': 'income',
+    'amount_minor': 5000000,
+    'currency': 'idr',
+    'category': 'Salary',
+    'merchant': 'Payroll',
+    'date_iso': DateTime(2026, 11, 1).toIso8601String(),
+    'note': '',
+    'installment_plan_id': null,
+    'source': 'manual',
+  });
+  await db.insert('cash_transactions', {
+    'id': 'v1_t2',
+    'account_id': 'bca',
+    'to_account_id': null,
+    'type': 'expense',
+    'amount_minor': 1200000,
+    'currency': 'idr',
+    'category': 'Food & Dining',
+    'merchant': 'Warung Makan',
+    'date_iso': DateTime(2026, 11, 5).toIso8601String(),
+    'note': '',
+    'installment_plan_id': null,
+    'source': 'manual',
+  });
+  await db.insert('cash_transactions', {
+    'id': 'v1_t3',
+    'account_id': 'cc_bri',
+    'to_account_id': null,
+    'type': 'expense',
+    'amount_minor': 250000,
+    'currency': 'idr',
+    'category': 'Coffee',
+    'merchant': 'Fore Coffee',
+    'date_iso': DateTime(2026, 12, 10).toIso8601String(),
+    'note': '',
+    'installment_plan_id': null,
+    'source': 'manual',
+  });
+  await db.insert('installment_plans', {
+    'id': 'v1_ci1',
+    'account_id': 'cc_bri',
+    'title': 'Laptop 0%',
+    'total_principal_minor': 6000000,
+    'monthly_payment_minor': 500000,
+    'total_months': 12,
+    'paid_months': 2,
+    'start_date_iso': DateTime(2026, 10, 1).toIso8601String(),
+    'category': 'Shopping',
+    'note': '',
+  });
+  await db.insert('category_budgets', {
+    'category': 'Food & Dining',
+    'monthly_limit_minor': 2000000,
+  });
+  await db.insert('investment_assets', {
+    'id': 'v1_bbca',
+    'symbol': 'BBCA.JK',
+    'name': 'Bank Central Asia',
+    'asset_class': 'idxStock',
+    'broker': 'Stockbit',
+    'currency': 'idr',
+    'current_price_minor': 10200,
+    'last_price_updated_iso': DateTime(2026, 12, 1).toIso8601String(),
+  });
+  await db.insert('investment_activities', {
+    'id': 'v1_act1',
+    'asset_id': 'v1_bbca',
+    'type': 'buy',
+    'quantity_micro': 1000000000, // 1000 shares
+    'unit_price_minor': 9500,
+    'fee_minor': 15000,
+    'tax_minor': 0,
+    'date_iso': DateTime(2026, 11, 15).toIso8601String(),
+    'note': '',
+  });
+  await db.insert('long_term_liabilities', {
+    'id': 'v1_kpr',
+    'name': 'KPR Rumah',
+    'type': 'kpr',
+    'remaining_principal_minor': 120000000,
+    'monthly_payment_minor': 3500000,
+    'interest_rate_bps': 750,
+    'currency': 'idr',
+  });
+  await db.insert('net_worth_snapshots', {
+    'id': 'v1_sn1',
+    'date_iso': DateTime(2026, 11, 30).toIso8601String(),
+    'liquid_cash_idr': 13800000,
+    'short_term_debt_idr': 5500000,
+    'portfolio_idr': 10200000,
+    'long_term_debt_idr': 120000000,
+    'net_worth_idr': -101500000,
+  });
+
+  await db.close();
+}
 
 void main() {
   sqfliteFfiInit();
@@ -30,136 +303,8 @@ void main() {
 
       final dbPath = p.join(tmpDir.path, 'fin_os_v1.db');
 
-      // 1. Create authentic v1 FinOS database using legacy v1 repository.
-      final legacyRepo = v1repo.SqliteFinanceRepository(
-        dbPathOverride: dbPath,
-        databaseFactoryOverride: databaseFactoryFfi,
-      );
-      await legacyRepo.init();
-      final v1Snap = v1.FinanceSnapshot(
-        config: v1.AppConfig.defaults().copyWith(
-          usdIdrRate: 16350,
-          ocrModel: 'gemini-1.5-flash', // Should auto-upgrade to gemini-2.5-flash
-        ),
-        accounts: const [
-          v1.CashAccount(
-            id: 'bca',
-            name: 'BCA Main',
-            institution: 'BCA',
-            type: v1.CashAccountType.bank,
-            currency: v1math.CurrencyCode.idr,
-            openingBalanceMinor: 10000000,
-          ),
-          v1.CashAccount(
-            id: 'cc_bri',
-            name: 'KK BRI',
-            institution: 'BRI',
-            type: v1.CashAccountType.creditCard,
-            currency: v1math.CurrencyCode.idr,
-            openingBalanceMinor: 500000,
-            creditLimitMinor: 15000000,
-            statementDay: 18,
-            dueDay: 5,
-          ),
-        ],
-        transactions: [
-          v1.CashTransaction(
-            id: 'v1_t1',
-            accountId: 'bca',
-            type: v1.CashTxType.income,
-            amountMinor: 5000000,
-            currency: v1math.CurrencyCode.idr,
-            category: 'Salary',
-            merchant: 'Payroll',
-            date: DateTime(2026, 11, 1),
-          ),
-          v1.CashTransaction(
-            id: 'v1_t2',
-            accountId: 'bca',
-            type: v1.CashTxType.expense,
-            amountMinor: 1200000,
-            currency: v1math.CurrencyCode.idr,
-            category: 'Food & Dining',
-            merchant: 'Warung Makan',
-            date: DateTime(2026, 11, 5),
-          ),
-          v1.CashTransaction(
-            id: 'v1_t3',
-            accountId: 'cc_bri',
-            type: v1.CashTxType.expense,
-            amountMinor: 250000,
-            currency: v1math.CurrencyCode.idr,
-            category: 'Coffee',
-            merchant: 'Fore Coffee',
-            date: DateTime(2026, 12, 10),
-          ),
-        ],
-        installments: [
-          v1.InstallmentPlan(
-            id: 'v1_ci1',
-            accountId: 'cc_bri',
-            title: 'Laptop 0%',
-            totalPrincipalMinor: 6000000,
-            monthlyPaymentMinor: 500000,
-            totalMonths: 12,
-            paidMonths: 2,
-            startDate: DateTime(2026, 10, 1),
-            category: 'Shopping',
-          ),
-        ],
-        budgets: const [
-          v1.CategoryBudget(category: 'Food & Dining', monthlyLimitMinor: 2000000),
-        ],
-        assets: [
-          v1.InvestmentAsset(
-            id: 'v1_bbca',
-            symbol: 'BBCA.JK',
-            name: 'Bank Central Asia',
-            assetClass: v1.AssetClass.idxStock,
-            broker: 'Stockbit',
-            currency: v1math.CurrencyCode.idr,
-            currentPriceMinor: 10200,
-            lastPriceUpdatedAt: DateTime(2026, 12, 1),
-          ),
-        ],
-        activities: [
-          v1.InvestmentActivity(
-            id: 'v1_act1',
-            assetId: 'v1_bbca',
-            type: v1.ActivityType.buy,
-            quantityMicro: 1000000000, // 1000 shares
-            unitPriceMinor: 9500,
-            feeMinor: 15000,
-            taxMinor: 0,
-            date: DateTime(2026, 11, 15),
-          ),
-        ],
-        liabilities: const [
-          v1.LongTermLiability(
-            id: 'v1_kpr',
-            name: 'KPR Rumah',
-            type: v1.LiabilityType.kpr,
-            remainingPrincipalMinor: 120000000,
-            monthlyPaymentMinor: 3500000,
-            interestRateBps: 750,
-            currency: v1math.CurrencyCode.idr,
-          ),
-        ],
-        snapshots: [
-          v1.NetWorthSnapshot(
-            id: 'v1_sn1',
-            date: DateTime(2026, 11, 30),
-            liquidCashIdr: 13800000,
-            shortTermDebtIdr: 5500000,
-            portfolioIdr: 10200000,
-            longTermDebtIdr: 120000000,
-            netWorthIdr: -101500000,
-          ),
-        ],
-        csvPresets: const [],
-      );
-      await legacyRepo.replaceAll(v1Snap);
-      await legacyRepo.close();
+      // 1. Create authentic v1 FinOS database using raw SQLite DDL and rows.
+      await _createLegacyV1Fixture(dbPath);
 
       // 2. Open with v4 Drift NaivesRepository -> must snapshot file AND migrate v1->v3->v4!
       final v3Repo = NaivesRepository(

@@ -1,5 +1,5 @@
 name: fin_os
-description: "Naives Accountant v3.0 — Local-First Personal Finance & Wealth App (Android + iOS)"
+description: "Naives Accountant v5.4.1 — Local-First Household Cashflow, Balance Sheet & Wealth App (Xiaomi 15T + iPhone 16 PWA)"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 3.0.0+3
+version: 5.4.1+541
 
 environment:
   sdk: ^3.14.0
@@ -78,14 +78,38 @@ flutter:
   uses-material-design: true
 
   assets:
-    - assets/mascot/
+    # Vian mascot pack (runtime-only; omit source PNGs/checksums)
+    - assets/mascot/naives_3d_floating.webp
+    - assets/mascot/mascot_app_icon.svg
+    - assets/mascot/mascot_cash_alert.svg
+    - assets/mascot/mascot_import_detective.svg
+    - assets/mascot/mascot_overview_calm.svg
+    - assets/mascot/mascot_portfolio_grow.svg
+    - assets/mascot/mascot_quick_log.svg
+    - assets/mascot/mascot_vault_zen.svg
     - assets/mascot/stickers/
-    - assets/mascot/marshella/
+    # Marshella mascot pack (runtime-only; omit source PNGs/checksums)
+    - assets/mascot/marshella/marshella_3d_floating.webp
+    - assets/mascot/marshella/mascot_app_icon.svg
+    - assets/mascot/marshella/mascot_cash_alert.svg
+    - assets/mascot/marshella/mascot_import_detective.svg
+    - assets/mascot/marshella/mascot_overview_calm.svg
+    - assets/mascot/marshella/mascot_portfolio_grow.svg
+    - assets/mascot/marshella/mascot_quick_log.svg
+    - assets/mascot/marshella/mascot_vault_zen.svg
     - assets/mascot/marshella/stickers/
-    - assets/mascot/marshella/icons/
-    - assets/mascot/household/
+    - assets/mascot/marshella/icons/icon-192.png
+    # Household mascot pack (runtime-only; omit source PNGs/checksums)
+    - assets/mascot/household/household_3d_floating.webp
+    - assets/mascot/household/mascot_app_icon.svg
+    - assets/mascot/household/mascot_cash_alert.svg
+    - assets/mascot/household/mascot_import_detective.svg
+    - assets/mascot/household/mascot_overview_calm.svg
+    - assets/mascot/household/mascot_portfolio_grow.svg
+    - assets/mascot/household/mascot_quick_log.svg
+    - assets/mascot/household/mascot_vault_zen.svg
     - assets/mascot/household/stickers/
-    - assets/mascot/household/icons/
+    - assets/mascot/household/icons/household_avatar_128.png
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

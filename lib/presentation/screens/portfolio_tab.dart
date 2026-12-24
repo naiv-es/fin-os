@@ -33,11 +33,6 @@ class PortfolioTab extends StatefulWidget {
 }
 
 class _PortfolioTabState extends State<PortfolioTab> {
-  final Map<String, double> _ipsTargets = Map<String, double>.from(
-    IpsRebalanceEngine.defaultTargetsPct,
-  );
-  int _inflowPlanIdr = 10000000;
-
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
@@ -136,10 +131,13 @@ class _PortfolioTabState extends State<PortfolioTab> {
     final activeNw =
         isFamily ? comp.totalFamilyNetWorthIdr : comp.investableNetWorthIdr;
     final swrPct = store.settings.fireSwrBps / 100.0;
+    final ipsTargets =
+        IpsRebalanceEngine.parseTargetsJson(store.settings.ipsTargetsJson);
+    final inflowPlanIdr = store.settings.ipsInflowPlanIdr;
     final ipsPlan = IpsRebalanceEngine.computeInflowPlan(
       allocationByClassIdr: comp.allocationByClass,
-      targetsPct: _ipsTargets,
-      newCashInflowIdr: _inflowPlanIdr,
+      targetsPct: ipsTargets,
+      newCashInflowIdr: inflowPlanIdr,
     );
 
     return Column(
@@ -357,9 +355,41 @@ class _PortfolioTabState extends State<PortfolioTab> {
                       ),
                     ),
                   ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: Size.zero,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => _showIpsTargetEditorSheet(
+                      context,
+                      store: store,
+                      currentTargets: ipsTargets,
+                      onToast: widget.onToast,
+                    ),
+                    child: Text(
+                      'Edit Targets',
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: c.indigo,
+                      ),
+                    ),
+                  ),
                   DropdownButtonHideUnderline(
                     child: DropdownButton<int>(
-                      value: _inflowPlanIdr,
+                      value: const [
+                        5000000,
+                        10000000,
+                        25000000,
+                        50000000,
+                      ].contains(inflowPlanIdr)
+                          ? inflowPlanIdr
+                          : 10000000,
                       isDense: true,
                       style: NaivesTypography.money(
                         context,
@@ -374,7 +404,9 @@ class _PortfolioTabState extends State<PortfolioTab> {
                         DropdownMenuItem(value: 50000000, child: Text('Rp 50 Jt')),
                       ],
                       onChanged: (v) {
-                        if (v != null) setState(() => _inflowPlanIdr = v);
+                        if (v != null) {
+                          store.setIpsConfig(inflowPlanIdr: v);
+                        }
                       },
                     ),
                   ),
@@ -421,6 +453,24 @@ class _PortfolioTabState extends State<PortfolioTab> {
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _showIpsTargetEditorSheet(
+    BuildContext context, {
+    required NaivesStore store,
+    required Map<String, double> currentTargets,
+    required ToastCallback onToast,
+  }) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _IpsTargetEditorBody(
+        store: store,
+        initialTargets: currentTargets,
+        onToast: onToast,
+      ),
     );
   }
 
@@ -1375,3 +1425,255 @@ class _MiniStat extends StatelessWidget {
     );
   }
 }
+
+class _IpsTargetEditorBody extends StatefulWidget {
+  const _IpsTargetEditorBody({
+    required this.store,
+    required this.initialTargets,
+    required this.onToast,
+  });
+
+  final NaivesStore store;
+  final Map<String, double> initialTargets;
+  final ToastCallback onToast;
+
+  @override
+  State<_IpsTargetEditorBody> createState() => _IpsTargetEditorBodyState();
+}
+
+class _IpsTargetEditorBodyState extends State<_IpsTargetEditorBody> {
+  late final Map<String, TextEditingController> _controllers;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controllers = {
+      for (final key in IpsRebalanceEngine.defaultTargetsPct.keys)
+        key: TextEditingController(
+          text: (widget.initialTargets[key] ??
+                  IpsRebalanceEngine.defaultTargetsPct[key] ??
+                  0.0)
+              .toStringAsFixed(1),
+        ),
+    };
+  }
+
+  @override
+  void dispose() {
+    for (final ctrl in _controllers.values) {
+      ctrl.dispose();
+    }
+    super.dispose();
+  }
+
+  double _parse(String raw) {
+    final normalized = raw.trim().replaceAll(',', '.');
+    final parsed = double.tryParse(normalized);
+    if (parsed == null || !parsed.isFinite || parsed < 0) return 0.0;
+    return parsed.clamp(0.0, 100.0);
+  }
+
+  double get _totalPct => _controllers.values
+      .fold<double>(0.0, (sum, ctrl) => sum + _parse(ctrl.text));
+
+  void _resetDefaults() {
+    setState(() {
+      for (final entry in IpsRebalanceEngine.defaultTargetsPct.entries) {
+        _controllers[entry.key]?.text = entry.value.toStringAsFixed(1);
+      }
+    });
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final updated = <String, double>{
+      for (final entry in _controllers.entries)
+        entry.key: _parse(entry.value.text),
+    };
+    final sum = updated.values.fold<double>(0.0, (s, v) => s + v);
+    if (sum <= 0) {
+      widget.onToast('Target percentages must total greater than 0%.');
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await widget.store.setIpsConfig(targetsPct: updated);
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      widget.onToast(
+        (sum - 100.0).abs() > 0.05
+            ? 'Saved IPS targets (${sum.toStringAsFixed(1)}% — auto-normalized to 100%).'
+            : 'Saved IPS targets (100.0%).',
+      );
+    } catch (e) {
+      if (mounted) widget.onToast('Failed to save IPS targets: $e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final bottom = MediaQuery.of(context).viewInsets.bottom;
+    final sum = _totalPct;
+    final balanced = (sum - 100.0).abs() <= 0.05;
+
+    return Container(
+      padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + bottom),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+        border: Border(top: BorderSide(color: c.borderStrong)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: c.borderStrong,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'IPS Target Allocation',
+                      style: NaivesTypography.display(context, fontSize: 18),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _saving ? null : _resetDefaults,
+                    child: Text(
+                      'Reset Defaults',
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: c.indigo,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: balanced ? c.sageBg : c.ochreBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: balanced ? c.sage : c.ochre,
+                    width: 0.9,
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      balanced
+                          ? 'Target sum balanced'
+                          : 'Will auto-normalize to 100%',
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: balanced ? c.sage : c.ochre,
+                      ),
+                    ),
+                    Text(
+                      '${sum.toStringAsFixed(1)}%',
+                      style: NaivesTypography.money(
+                        context,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: balanced ? c.sage : c.ochre,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              for (final key in IpsRebalanceEngine.defaultTargetsPct.keys) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          key,
+                          style: NaivesTypography.uiText(
+                            context,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: c.ink,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      SizedBox(
+                        width: 96,
+                        child: TextField(
+                          controller: _controllers[key],
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          textAlign: TextAlign.end,
+                          style: NaivesTypography.money(
+                            context,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                          decoration: const InputDecoration(
+                            suffixText: '%',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 10,
+                            ),
+                          ),
+                          onChanged: (_) => setState(() {}),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 46,
+                child: ElevatedButton(
+                  onPressed: _saving ? null : _save,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: c.indigo,
+                    foregroundColor: c.onPrimary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: Text(
+                    _saving ? 'Saving...' : 'Save IPS Targets',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+

@@ -146,7 +146,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Cashflow & Cards'), findsOneWidget);
-      expect(find.text('NET FREE LIQUID CASH'), findsOneWidget);
+      expect(find.text('NET FREE SPEND POOL'), findsOneWidget);
       expect(find.text('30s Pool Checkpoint'), findsOneWidget);
       expect(find.text('+ Pool Setup'), findsOneWidget);
       expect(find.textContaining('Source Breakdown'), findsOneWidget);

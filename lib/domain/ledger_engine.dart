@@ -297,6 +297,7 @@ class LedgerComputation {
 
   int get netLiquidIdr => liquidCashIdr - shortTermDebtIdr;
   int get netFreeLiquidCashIdr => liquidCashIdr - shortTermDebtIdr;
+  int get netFreePoolCashIdr => pooledCashIdr - shortTermDebtIdr;
   double get savingsRatePct => savingsRateBps / 100.0;
   double get cashSavingsRatePct => cashSavingsRateBps / 100.0;
   double get coreFireSavingsRatePct => coreFireSavingsRateBps / 100.0;
@@ -492,6 +493,7 @@ class NaivesLedgerEngine {
     final settings = snapshot.settings;
     final resolvedUserId = currentUserId ?? settings.ownerUserId;
     final categoryById = {for (final c in snapshot.categories) c.id: c};
+    final accountById = {for (final a in snapshot.accounts) a.id: a};
     final activeTransactions =
         snapshot.transactions.where((t) => !t.isDeleted).toList();
     final activeAccounts =
@@ -962,18 +964,50 @@ class NaivesLedgerEngine {
         }
       }
 
+      final isRdnPortfolioLeg =
+          accountById[t.accountId]?.accountType == AccountType.rdn &&
+              (t.txType == TxType.assetPurchase ||
+                  (t.refNo?.startsWith('RDN_PORTFOLIO_') ?? false));
+      if (isRdnPortfolioLeg) {
+        // Brokerage fees/taxes are already capitalized in PortfolioReplayEngine.
+        includeFee = false;
+      }
+
       if (t.txType.isInflow) {
         income += effectiveAmount;
       } else if (t.txType == TxType.expense ||
           t.txType == TxType.installmentBill) {
-        final isCore = _isCoreExpenseTx(t, categoryById);
-        if (isCore) {
-          coreExp += effectiveAmount;
+        final hasSplitCategories = t.splits
+            .any((sp) => !sp.isDeleted && (sp.categoryId?.isNotEmpty ?? false));
+        if (hasSplitCategories) {
+          for (final sp in t.splits) {
+            if (sp.isDeleted) continue;
+            if (lens != HouseholdLens.household &&
+                !visibleAccountIds.contains(sp.accountId)) {
+              continue;
+            }
+            final spCatId = (sp.categoryId != null && sp.categoryId!.isNotEmpty)
+                ? sp.categoryId!
+                : t.categoryId;
+            final isCore = t.ownerScope != OwnerScope.familySupport &&
+                (categoryById[spCatId]?.isCoreLiving ?? true);
+            if (isCore) {
+              coreExp += sp.amountIdr;
+            } else {
+              familyExp += sp.amountIdr;
+            }
+            catSpend[spCatId] = (catSpend[spCatId] ?? 0) + sp.amountIdr;
+          }
         } else {
-          familyExp += effectiveAmount;
+          final isCore = _isCoreExpenseTx(t, categoryById);
+          if (isCore) {
+            coreExp += effectiveAmount;
+          } else {
+            familyExp += effectiveAmount;
+          }
+          catSpend[t.categoryId] =
+              (catSpend[t.categoryId] ?? 0) + effectiveAmount;
         }
-        catSpend[t.categoryId] =
-            (catSpend[t.categoryId] ?? 0) + effectiveAmount;
       } else if (t.txType == TxType.loanPayment) {
         // Principal repayment reduces debt (Net Worth neutral);
         // interest is true economic cost and hits core living expenses.
@@ -997,8 +1031,11 @@ class NaivesLedgerEngine {
           catSpend['loan_interest'] = (catSpend['loan_interest'] ?? 0) + iAmt;
         }
       } else if (t.txType == TxType.assetPurchase) {
-        // CapEx stays out of living expenses so buying a laptop/car doesn't break burn.
-        capExAssetPurchase += effectiveAmount;
+        // Physical CapEx stays out of living expenses; RDN portfolio legs also
+        // stay out of CapEx to avoid double-deducting Free Cash Flow after RDN funding.
+        if (!isRdnPortfolioLeg) {
+          capExAssetPurchase += effectiveAmount;
+        }
       } else if (t.txType == TxType.reconciliationAdj) {
         if (t.isUntraced) {
           untracedAbs += effectiveAmount;

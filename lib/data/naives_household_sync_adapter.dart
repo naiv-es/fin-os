@@ -53,6 +53,16 @@ class NaivesHouseholdSyncAdapter {
         .where((r) => scopes.contains(r.ownerScope))
         .toList();
 
+    final sharedFixedAssets = full.fixedAssets
+        .where((a) => !a.isDeleted && a.visibility == RecordVisibility.shared)
+        .toList();
+    final sharedLoans = full.loanPayables
+        .where((l) => !l.isDeleted && l.visibility == RecordVisibility.shared)
+        .toList();
+    final sharedGoals = full.savingsGoals
+        .where((g) => !g.isDeleted && g.visibility == RecordVisibility.shared)
+        .toList();
+
     return NaivesLedgerSnapshot(
       settings: full.settings,
       accounts: sharedAccounts,
@@ -65,6 +75,9 @@ class NaivesHouseholdSyncAdapter {
       pendingCaptures: const [],
       reconciliationLogs: const [],
       monthlyClosings: const [],
+      fixedAssets: sharedFixedAssets,
+      loanPayables: sharedLoans,
+      savingsGoals: sharedGoals,
     );
   }
 

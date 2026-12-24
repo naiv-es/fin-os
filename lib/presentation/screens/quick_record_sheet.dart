@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -88,6 +90,8 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   late bool _useSplit;
   late String _split2AccId;
   bool _ocrBusy = false;
+  bool _principalTouched = false;
+  bool _interestTouched = false;
 
   late final TextEditingController _merchCtrl;
   late final TextEditingController _noteCtrl;
@@ -193,16 +197,21 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     } else if (_mode == TxType.loanPayment && _loanId != null) {
       final loanPos = cNow.loanPositions[_loanId!];
       final loan = loanPos?.loan;
+      final rem = loanPos?.remainingPrincipalIdr ?? 0;
       final suggested = loan != null
           ? (loan.monthlyPaymentIdr > 0
-              ? (loan.monthlyPaymentIdr < loanPos!.remainingPrincipalIdr
-                  ? loan.monthlyPaymentIdr
-                  : loanPos.remainingPrincipalIdr)
-              : loanPos!.remainingPrincipalIdr)
+              ? (loan.monthlyPaymentIdr < rem ? loan.monthlyPaymentIdr : rem)
+              : rem)
           : 0;
       _expr = suggested > 0 ? suggested.toString() : '';
-      initPrincipal = suggested;
-      initInterest = 0;
+      if (loan != null && suggested > 0) {
+        final split = _autoSplitLoan(loan, rem, suggested);
+        initPrincipal = split.principal;
+        initInterest = split.interest;
+      } else {
+        initPrincipal = suggested;
+        initInterest = 0;
+      }
     } else {
       _expr = '';
     }
@@ -327,16 +336,77 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     return active.where((a) => a.id != _fromAccId).toList();
   }
 
+  ({int principal, int interest}) _autoSplitLoan(
+    LoanPayable loan,
+    int remPrincipal,
+    int totalAmt,
+  ) {
+    if (totalAmt <= 0) return (principal: 0, interest: 0);
+    if (loan.interestRateBps > 0 && remPrincipal > 0) {
+      final estInterest =
+          ((remPrincipal * loan.interestRateBps) / 120000.0).round();
+      final clampedInterest = estInterest.clamp(0, totalAmt);
+      return (
+        principal: math.max(0, totalAmt - clampedInterest),
+        interest: clampedInterest,
+      );
+    }
+    return (principal: totalAmt, interest: 0);
+  }
+
+  void _syncLoanSplitForAmount() {
+    if (_mode != TxType.loanPayment) return;
+    final amt = IdrFormatters.evalCalculatorExpression(_expr);
+    if (amt <= 0) {
+      if (!_principalTouched) _principalCtrl.text = '';
+      if (!_interestTouched) _interestCtrl.text = '';
+      return;
+    }
+    final loanPos =
+        _loanId != null ? widget.store.computed.loanPositions[_loanId!] : null;
+    if (!_principalTouched && !_interestTouched) {
+      if (loanPos != null) {
+        final split = _autoSplitLoan(
+          loanPos.loan,
+          loanPos.remainingPrincipalIdr,
+          amt,
+        );
+        _principalCtrl.text = split.principal > 0
+            ? IdrFormatters.formatInt(split.principal)
+            : '';
+        _interestCtrl.text =
+            split.interest > 0 ? IdrFormatters.formatInt(split.interest) : '';
+      } else {
+        _principalCtrl.text = IdrFormatters.formatInt(amt);
+        _interestCtrl.text = '';
+      }
+    } else if (!_principalTouched) {
+      final curInterest = IdrFormatters.readFormattedInt(_interestCtrl.text);
+      final p = math.max(0, amt - curInterest);
+      _principalCtrl.text = p > 0 ? IdrFormatters.formatInt(p) : '';
+    } else if (!_interestTouched) {
+      final curPrincipal = IdrFormatters.readFormattedInt(_principalCtrl.text);
+      final i = math.max(0, amt - curPrincipal);
+      _interestCtrl.text = i > 0 ? IdrFormatters.formatInt(i) : '';
+    }
+  }
+
   void _onNumpadKey(String key) {
     HapticFeedback.selectionClick();
     if (key == '⌫') {
       if (_expr.isNotEmpty) {
-        setState(() => _expr = _expr.substring(0, _expr.length - 1));
+        setState(() {
+          _expr = _expr.substring(0, _expr.length - 1);
+          _syncLoanSplitForAmount();
+        });
       }
       return;
     }
     if (key == 'C') {
-      setState(() => _expr = '');
+      setState(() {
+        _expr = '';
+        _syncLoanSplitForAmount();
+      });
       return;
     }
     if (key == '✓') {
@@ -344,7 +414,10 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       return;
     }
     if (_expr.length < 18) {
-      setState(() => _expr += key);
+      setState(() {
+        _expr += key;
+        _syncLoanSplitForAmount();
+      });
     }
   }
 
@@ -445,52 +518,67 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         ? IdrFormatters.readFormattedInt(_feeCtrl.text)
         : 0;
 
-    // Loan Payment: delegate to atomic repository method with Principal + Interest split.
-    if (_mode == TxType.loanPayment && widget.editing == null) {
-      final activeLoans = widget.store.visibleLoanPayables
-          .where((l) => !l.isPaidOff)
-          .toList();
-      final targetId = (_loanId != null &&
-              activeLoans.any((l) => l.id == _loanId))
-          ? _loanId
-          : (activeLoans.isNotEmpty ? activeLoans.first.id : null);
-      if (targetId == null) {
-        widget.onToast('Add a Loan / Payable first in Cash & Payables.');
-        return;
-      }
-      final interest = IdrFormatters.readFormattedInt(_interestCtrl.text);
+    // Loan Payment: validate P + I == amt for both create & edit, then delegate create to atomic repo method.
+    if (_mode == TxType.loanPayment) {
+      final rawInterest = IdrFormatters.readFormattedInt(_interestCtrl.text);
       final rawPrincipal = IdrFormatters.readFormattedInt(_principalCtrl.text);
-      final principal = rawPrincipal > 0 ? rawPrincipal : (amt - interest);
+      final interest = rawInterest;
+      final principal = (rawPrincipal == 0 &&
+              rawInterest == 0 &&
+              !_principalTouched &&
+              !_interestTouched)
+          ? amt
+          : rawPrincipal;
       if (principal < 0 || interest < 0 || principal + interest != amt) {
         widget.onToast(
           'Principal (${IdrFormatters.formatRp(principal)}) + Interest (${IdrFormatters.formatRp(interest)}) must equal ${IdrFormatters.formatRp(amt)}.',
         );
         return;
       }
-      final loan = activeLoans.firstWhere((l) => l.id == targetId);
-      final tx = await widget.store.recordLoanPayment(
-        loanId: targetId,
-        fromAccountId: _fromAccId,
-        amountIdr: amt,
-        principalIdr: principal,
-        interestIdr: interest,
-        feeIdr: feeIdr,
-        txDate: _dateIso,
-        merchant: _merchCtrl.text.trim().isNotEmpty
-            ? _merchCtrl.text.trim()
-            : 'Pay ${loan.name}',
-        note: _noteCtrl.text.trim(),
-        paymentSourceTag: _sourceTag,
-        visibility: _visibility,
-      );
-      widget.store.rememberAccountForMode(_mode, _fromAccId);
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      widget.onToast(
-        'Paid ${loan.name} (${IdrFormatters.formatRp(amt)})',
-        onUndo: () => widget.store.deleteTransaction(tx),
-      );
-      return;
+
+      if (widget.editing == null) {
+        final activeLoans = widget.store.visibleLoanPayables
+            .where((l) => !l.isPaidOff)
+            .toList();
+        final targetId =
+            (_loanId != null && activeLoans.any((l) => l.id == _loanId))
+                ? _loanId
+                : (activeLoans.isNotEmpty ? activeLoans.first.id : null);
+        if (targetId == null) {
+          widget.onToast('Add a Loan / Payable first in Cash & Payables.');
+          return;
+        }
+        final loan = activeLoans.firstWhere((l) => l.id == targetId);
+        try {
+          final tx = await widget.store.recordLoanPayment(
+            loanId: targetId,
+            fromAccountId: _fromAccId,
+            amountIdr: amt,
+            principalIdr: principal,
+            interestIdr: interest,
+            feeIdr: feeIdr,
+            txDate: _dateIso,
+            merchant: _merchCtrl.text.trim().isNotEmpty
+                ? _merchCtrl.text.trim()
+                : 'Pay ${loan.name}',
+            note: _noteCtrl.text.trim(),
+            paymentSourceTag: _sourceTag,
+            visibility: _visibility,
+          );
+          widget.store.rememberAccountForMode(_mode, _fromAccId);
+          if (!mounted) return;
+          Navigator.of(context).pop();
+          widget.onToast(
+            'Paid ${loan.name} (${IdrFormatters.formatRp(amt)})',
+            onUndo: () => widget.store.deleteTransaction(tx),
+          );
+        } on StateError catch (e) {
+          if (mounted) widget.onToast(e.message);
+        } catch (e) {
+          if (mounted) widget.onToast('Could not log loan payment: $e');
+        }
+        return;
+      }
     }
 
     final nowTs = widget.store.clock.nowIsoTimestamp();
@@ -547,12 +635,20 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         ? compactId.substring(compactId.length - 10).toUpperCase()
         : compactId.toUpperCase();
     final actorName = widget.store.effectiveActorName;
-    final loanPrincipal = _mode == TxType.loanPayment
-        ? IdrFormatters.readFormattedInt(_principalCtrl.text)
-        : (widget.editing?.principalIdr ?? 0);
-    final loanInterest = _mode == TxType.loanPayment
+    final editInterest = _mode == TxType.loanPayment
         ? IdrFormatters.readFormattedInt(_interestCtrl.text)
         : (widget.editing?.interestIdr ?? 0);
+    final editRawPrincipal = _mode == TxType.loanPayment
+        ? IdrFormatters.readFormattedInt(_principalCtrl.text)
+        : (widget.editing?.principalIdr ?? 0);
+    final loanPrincipal = _mode == TxType.loanPayment &&
+            editRawPrincipal == 0 &&
+            editInterest == 0 &&
+            !_principalTouched &&
+            !_interestTouched
+        ? amt
+        : editRawPrincipal;
+    final loanInterest = editInterest;
     final entry = LedgerTransaction(
       id: txId,
       txDate: _dateIso,
@@ -591,7 +687,15 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     );
 
     final prevBackup = widget.editing;
-    await widget.store.saveTransaction(entry);
+    try {
+      await widget.store.saveTransaction(entry);
+    } on StateError catch (e) {
+      if (mounted) widget.onToast(e.message);
+      return;
+    } catch (e) {
+      if (mounted) widget.onToast('Could not save entry: $e');
+      return;
+    }
     widget.store.rememberAccountForMode(_mode, _fromAccId);
     if (!mounted) return;
     Navigator.of(context).pop();
@@ -611,7 +715,15 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   Future<void> _deleteEditing() async {
     final ed = widget.editing;
     if (ed == null) return;
-    await widget.store.deleteTransaction(ed);
+    try {
+      await widget.store.deleteTransaction(ed);
+    } on StateError catch (e) {
+      if (mounted) widget.onToast(e.message);
+      return;
+    } catch (e) {
+      if (mounted) widget.onToast('Could not delete entry: $e');
+      return;
+    }
     if (!mounted) return;
     Navigator.of(context).pop();
     widget.onToast(
@@ -657,6 +769,8 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
           _fromAccId = fundId;
         }
       } else if (_mode == TxType.loanPayment) {
+        _principalTouched = false;
+        _interestTouched = false;
         final activeLoans = widget.store.visibleLoanPayables
             .where((l) => !l.isPaidOff)
             .toList();
@@ -670,17 +784,25 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
           final pos = widget.store.computed.loanPositions[_loanId!];
           final loan = pos?.loan;
           if (loan != null && _expr.isEmpty) {
+            final rem = pos!.remainingPrincipalIdr;
             final suggested = loan.monthlyPaymentIdr > 0
-                ? (loan.monthlyPaymentIdr < pos!.remainingPrincipalIdr
-                    ? loan.monthlyPaymentIdr
-                    : pos.remainingPrincipalIdr)
-                : pos!.remainingPrincipalIdr;
+                ? (loan.monthlyPaymentIdr < rem ? loan.monthlyPaymentIdr : rem)
+                : rem;
             if (suggested > 0) {
               _expr = suggested.toString();
-              _principalCtrl.text = IdrFormatters.formatInt(suggested);
-              _interestCtrl.text = '';
+              final split = _autoSplitLoan(loan, rem, suggested);
+              _principalCtrl.text = split.principal > 0
+                  ? IdrFormatters.formatInt(split.principal)
+                  : '';
+              _interestCtrl.text = split.interest > 0
+                  ? IdrFormatters.formatInt(split.interest)
+                  : '';
             }
+          } else if (_expr.isNotEmpty) {
+            _syncLoanSplitForAmount();
           }
+        } else if (_expr.isNotEmpty) {
+          _syncLoanSplitForAmount();
         }
       } else if (_mode == TxType.investmentFunding) {
         _fromAccId = validRemembered ??
@@ -985,8 +1107,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 ),
               ],
 
-              if (modeSlot == 3 &&
-                  (activeLoans.isNotEmpty || _mode == TxType.loanPayment)) ...[
+              if (modeSlot == 3) ...[
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 6,
@@ -1184,22 +1305,32 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                               if (id == null) return;
                               setState(() {
                                 _loanId = id;
+                                _principalTouched = false;
+                                _interestTouched = false;
                                 final pos =
                                     widget.store.computed.loanPositions[id];
                                 final loan = pos?.loan;
                                 if (loan != null) {
-                                  final suggested =
-                                      loan.monthlyPaymentIdr > 0
-                                          ? (loan.monthlyPaymentIdr <
-                                                  pos!.remainingPrincipalIdr
-                                              ? loan.monthlyPaymentIdr
-                                              : pos.remainingPrincipalIdr)
-                                          : pos!.remainingPrincipalIdr;
+                                  final rem = pos!.remainingPrincipalIdr;
+                                  final suggested = loan.monthlyPaymentIdr > 0
+                                      ? (loan.monthlyPaymentIdr < rem
+                                          ? loan.monthlyPaymentIdr
+                                          : rem)
+                                      : rem;
                                   if (suggested > 0) {
                                     _expr = suggested.toString();
-                                    _principalCtrl.text =
-                                        IdrFormatters.formatInt(suggested);
-                                    _interestCtrl.text = '';
+                                    final split =
+                                        _autoSplitLoan(loan, rem, suggested);
+                                    _principalCtrl.text = split.principal > 0
+                                        ? IdrFormatters.formatInt(
+                                            split.principal,
+                                          )
+                                        : '';
+                                    _interestCtrl.text = split.interest > 0
+                                        ? IdrFormatters.formatInt(
+                                            split.interest,
+                                          )
+                                        : '';
                                   }
                                   if (_merchCtrl.text.trim().isEmpty ||
                                       _merchCtrl.text.startsWith('Pay ')) {
@@ -1214,6 +1345,29 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                     ),
                   ],
                 ),
+                if (activeLoans.isEmpty) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.ochreBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: c.ochre, width: 0.8),
+                    ),
+                    child: Text(
+                      'No active loans yet — add one in Cash → Active Loans.',
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: c.ochre,
+                      ),
+                    ),
+                  ),
+                ],
               ] else ...[
                 Row(
                   children: [
@@ -1464,6 +1618,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                             isDense: true,
                           ),
                           onChanged: (txt) {
+                            _principalTouched = true;
                             final p = IdrFormatters.readFormattedInt(txt);
                             final total =
                                 IdrFormatters.evalCalculatorExpression(_expr);
@@ -1486,6 +1641,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                             isDense: true,
                           ),
                           onChanged: (txt) {
+                            _interestTouched = true;
                             final i = IdrFormatters.readFormattedInt(txt);
                             final total =
                                 IdrFormatters.evalCalculatorExpression(_expr);

@@ -132,10 +132,10 @@ class _CashTabState extends State<CashTab> {
           const SizedBox(height: 12),
 
           if (store.cashSubIndex == 0) ...[
-            // Hero Contra-Liquidity Card: Cash Pool − Short-Term Bills = Net Free Liquid Cash
+            // Hero Contra-Liquidity Card: Cash Pool − Short-Term Bills = Net Free Spend Pool
             NaivesSemanticCard(
               stripColor:
-                  comp.netFreeLiquidCashIdr >= 0 ? c.sage : c.vermilion,
+                  comp.netFreePoolCashIdr >= 0 ? c.sage : c.vermilion,
               padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -144,7 +144,7 @@ class _CashTabState extends State<CashTab> {
                     children: [
                       Expanded(
                         child: Text(
-                          'NET FREE LIQUID CASH',
+                          'NET FREE SPEND POOL',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: NaivesTypography.uiText(
@@ -170,14 +170,14 @@ class _CashTabState extends State<CashTab> {
                     alignment: Alignment.centerLeft,
                     child: Text(
                       IdrFormatters.formatRp(
-                        comp.netFreeLiquidCashIdr,
+                        comp.netFreePoolCashIdr,
                         masked: masked,
                       ),
                       style: NaivesTypography.money(
                         context,
                         fontSize: 27,
                         fontWeight: FontWeight.w800,
-                        color: comp.netFreeLiquidCashIdr >= 0
+                        color: comp.netFreePoolCashIdr >= 0
                             ? c.ink
                             : c.vermilion,
                       ),
@@ -266,7 +266,7 @@ class _CashTabState extends State<CashTab> {
                   if (comp.reserveCashIdr > 0) ...[
                     const SizedBox(height: 8),
                     Text(
-                      'Protected reserves (excluded from pool): ${IdrFormatters.formatRp(comp.reserveCashIdr, masked: masked)}',
+                      'Protected reserves: ${IdrFormatters.formatRp(comp.reserveCashIdr, masked: masked)} • Total Net Liquid: ${IdrFormatters.formatRp(comp.netLiquidIdr, masked: masked)}',
                       style: NaivesTypography.money(
                         context,
                         fontSize: 10.5,
@@ -409,7 +409,7 @@ class _CashTabState extends State<CashTab> {
 
             const SizedBox(height: 6),
             _SectionEyebrow(
-              'CREDIT CARDS (${IdrFormatters.formatCompactRp(comp.shortTermDebtIdr, masked: masked)} USED)',
+              'CREDIT CARDS (${IdrFormatters.formatCompactRp(ccAccs.fold<int>(0, (s, a) => s + (comp.positions[a.id]?.balanceIdr ?? 0)), masked: masked)} USED)',
             ),
             const SizedBox(height: 8),
             ...ccAccs.map((a) {

@@ -301,6 +301,8 @@ class NaivesSettings {
     this.sharedPotMode = 'none', // none | equal | proportional
     this.sharedPotRatioPct = 50,
     this.sharedPotMonthlyTargetIdr = 0,
+    this.ipsTargetsJson = '',
+    this.ipsInflowPlanIdr = 10000000,
     this.lastSpendAccountId,
     this.lastIncomeAccountId,
     this.lastMoveFromAccountId,
@@ -335,6 +337,8 @@ class NaivesSettings {
   final String sharedPotMode;
   final int sharedPotRatioPct;
   final int sharedPotMonthlyTargetIdr;
+  final String ipsTargetsJson;
+  final int ipsInflowPlanIdr;
   final String? lastSpendAccountId;
   final String? lastIncomeAccountId;
   final String? lastMoveFromAccountId;
@@ -372,6 +376,8 @@ class NaivesSettings {
     String? sharedPotMode,
     int? sharedPotRatioPct,
     int? sharedPotMonthlyTargetIdr,
+    String? ipsTargetsJson,
+    int? ipsInflowPlanIdr,
     String? lastSpendAccountId,
     bool clearLastSpendAccountId = false,
     String? lastIncomeAccountId,
@@ -414,6 +420,8 @@ class NaivesSettings {
           (sharedPotRatioPct ?? this.sharedPotRatioPct).clamp(0, 100),
       sharedPotMonthlyTargetIdr:
           sharedPotMonthlyTargetIdr ?? this.sharedPotMonthlyTargetIdr,
+      ipsTargetsJson: ipsTargetsJson ?? this.ipsTargetsJson,
+      ipsInflowPlanIdr: ipsInflowPlanIdr ?? this.ipsInflowPlanIdr,
       lastSpendAccountId: clearLastSpendAccountId
           ? null
           : (lastSpendAccountId ?? this.lastSpendAccountId),
@@ -458,6 +466,8 @@ class NaivesSettings {
         'shared_pot_mode': sharedPotMode,
         'shared_pot_ratio_pct': sharedPotRatioPct.clamp(0, 100).toString(),
         'shared_pot_monthly_target_idr': sharedPotMonthlyTargetIdr.toString(),
+        if (ipsTargetsJson.isNotEmpty) 'ips_targets_json': ipsTargetsJson,
+        'ips_inflow_plan_idr': ipsInflowPlanIdr.toString(),
         if (lastSpendAccountId != null && lastSpendAccountId!.isNotEmpty)
           'last_spend_account_id': lastSpendAccountId!,
         if (lastIncomeAccountId != null && lastIncomeAccountId!.isNotEmpty)
@@ -513,6 +523,8 @@ class NaivesSettings {
       sharedPotRatioPct: rawRatio.clamp(0, 100),
       sharedPotMonthlyTargetIdr:
           int.tryParse(kv['shared_pot_monthly_target_idr'] ?? '') ?? 0,
+      ipsTargetsJson: kv['ips_targets_json'] ?? '',
+      ipsInflowPlanIdr: int.tryParse(kv['ips_inflow_plan_idr'] ?? '') ?? 10000000,
       lastSpendAccountId:
           (lastSpend == null || lastSpend.isEmpty) ? null : lastSpend,
       lastIncomeAccountId:
@@ -1294,7 +1306,9 @@ class LedgerTransaction {
   /// actual < book (`-amountIdr`) while strictly keeping `amount_idr > 0` in SQLite.
   int get reconciliationSignedDeltaIdr {
     if (txType != TxType.reconciliationAdj) return 0;
-    final isPositive = (refNo != null && refNo!.startsWith('RECON_POS')) ||
+    final isPositive = (refNo != null &&
+            (refNo!.startsWith('RECON_POS') ||
+                refNo!.startsWith('POOL_RECON_POS'))) ||
         note.startsWith('[+]');
     return isPositive ? amountIdr : -amountIdr;
   }

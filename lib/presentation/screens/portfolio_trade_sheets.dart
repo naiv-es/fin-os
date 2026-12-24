@@ -1024,11 +1024,13 @@ Future<void> showHoldingHistorySheet(
                             style: TextStyle(fontSize: 11.5, color: c.ink2),
                           ),
                         )
-                      : ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: acts.length,
-                          separatorBuilder: (_, _) =>
-                              Divider(height: 1, color: c.border),
+                      : Material(
+                          type: MaterialType.transparency,
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: acts.length,
+                            separatorBuilder: (_, _) =>
+                                Divider(height: 1, color: c.border),
                           itemBuilder: (_, i) {
                             final a = acts[i];
                             final badgeColor = switch (a.activityType) {
@@ -1094,6 +1096,7 @@ Future<void> showHoldingHistorySheet(
                             );
                           },
                         ),
+                      ),
                 ),
                 const SizedBox(height: 12),
                 Row(

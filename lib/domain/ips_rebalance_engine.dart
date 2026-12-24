@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'models.dart';
@@ -34,6 +35,49 @@ class IpsRebalanceEngine {
     'Crypto': 5.0,
     'RDN / RDL Cash': 5.0,
   };
+
+  /// Parses persisted JSON target percentages safely, falling back to
+  /// [defaultTargetsPct] when empty or malformed.
+  static Map<String, double> parseTargetsJson(String rawJson) {
+    if (rawJson.trim().isEmpty) {
+      return Map<String, double>.from(defaultTargetsPct);
+    }
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map) {
+        return Map<String, double>.from(defaultTargetsPct);
+      }
+      final out = <String, double>{};
+      for (final entry in decoded.entries) {
+        final key = entry.key.toString();
+        final v = entry.value;
+        if (v is num && v.isFinite && v >= 0) {
+          out[key] = v.toDouble();
+        }
+      }
+      if (out.isEmpty) {
+        return Map<String, double>.from(defaultTargetsPct);
+      }
+      // Ensure every default bucket exists if older saved config omitted one.
+      for (final entry in defaultTargetsPct.entries) {
+        out.putIfAbsent(entry.key, () => 0.0);
+      }
+      return out;
+    } catch (_) {
+      return Map<String, double>.from(defaultTargetsPct);
+    }
+  }
+
+  /// Serializes target percentages cleanly for `app_settings` storage.
+  static String encodeTargetsJson(Map<String, double> targets) {
+    final clean = <String, double>{};
+    for (final entry in targets.entries) {
+      clean[entry.key] = entry.value.isFinite && entry.value >= 0
+          ? entry.value.clamp(0.0, 100.0)
+          : 0.0;
+    }
+    return jsonEncode(clean);
+  }
 
   /// Computes underweight/overweight drift and allocates `newCashInflowIdr`
   /// proportionally to underweight buckets first (avoiding unnecessary taxable sells).
