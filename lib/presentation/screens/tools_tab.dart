@@ -16,6 +16,7 @@ import '../widgets/household_sync_card.dart';
 import '../widgets/kakeibo_pickers.dart';
 import '../widgets/naives_wordmark.dart';
 import 'crud_sheets.dart';
+import 'mastery_sheets.dart';
 import 'quick_record_sheet.dart';
 
 /// Tab 4: Tools, Close & Identity —
@@ -1080,10 +1081,32 @@ class _ToolsTabState extends State<ToolsTab> {
                 ),
               ),
               _PrefRow(
-                'Categories & Monthly Caps',
+                'Categories, Caps & Flags',
                 _ActionChip(
                   label: 'Manage',
-                  onTap: () => showCategoriesBudgetsSheet(
+                  onTap: () => showCategoryManagerSheet(
+                    context,
+                    store: st,
+                    onToast: widget.onToast,
+                  ),
+                ),
+              ),
+              _PrefRow(
+                'Recurring Bills & Rules',
+                _ActionChip(
+                  label: 'Manage',
+                  onTap: () => showRecurringManagerSheet(
+                    context,
+                    store: st,
+                    onToast: widget.onToast,
+                  ),
+                ),
+              ),
+              _PrefRow(
+                'Sinking Funds & Goals',
+                _ActionChip(
+                  label: 'Manage',
+                  onTap: () => showSavingsGoalsSheet(
                     context,
                     store: st,
                     onToast: widget.onToast,
