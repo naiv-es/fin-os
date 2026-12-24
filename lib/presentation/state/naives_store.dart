@@ -85,6 +85,8 @@ class NaivesStore extends ChangeNotifier {
   String _ledgerFilterAcc = 'all';
   String _ledgerFilterType = 'all';
   String _ledgerAuthorFilter = 'all';
+  String _ledgerFilterSourceTag = 'all';
+  final Map<TxType, String> _lastUsedAccountByMode = {};
   String? _pendingDeepLink;
 
   bool get ready => _ready;
@@ -238,7 +240,60 @@ class NaivesStore extends ChangeNotifier {
   String get ledgerFilterAcc => _ledgerFilterAcc;
   String get ledgerFilterType => _ledgerFilterType;
   String get ledgerAuthorFilter => _ledgerAuthorFilter;
+  String get ledgerFilterSourceTag => _ledgerFilterSourceTag;
   String? get pendingDeepLink => _pendingDeepLink;
+
+  String? lastUsedAccountForMode(TxType mode) => _lastUsedAccountByMode[mode];
+
+  void rememberAccountForMode(TxType mode, String accountId) {
+    _lastUsedAccountByMode[mode] = accountId;
+  }
+
+  /// Active pooled liquid accounts visible under the current household lens.
+  List<Account> get visiblePooledAccounts => visibleAccounts
+      .where((a) => !a.isArchived && a.accountType.isLiquid && a.isInCashPool)
+      .toList();
+
+  /// Active liquid accounts excluded from the Main Cash Pool (protected reserves).
+  List<Account> get visibleReserveAccounts => visibleAccounts
+      .where((a) => !a.isArchived && a.accountType.isLiquid && !a.isInCashPool)
+      .toList();
+
+  /// Preferred `Main Cash Pool` master account for the current lens/user, if created.
+  Account? get activePoolMaster {
+    final masters = visibleAccounts
+        .where((a) => !a.isArchived && a.isPoolMaster)
+        .toList();
+    if (masters.isEmpty) return null;
+    final me = repository.ownerUserId;
+    if (_activeLens != HouseholdLens.partner && me != null && me.isNotEmpty) {
+      final mine = masters.where((m) => m.ownerUserId == me);
+      if (mine.isNotEmpty) return mine.first;
+    }
+    return masters.first;
+  }
+
+  /// Known Indonesian bank/e-wallet source tags plus any custom tags in the ledger.
+  List<String> get availablePaymentSourceTags {
+    const defaults = <String>[
+      'myBCA',
+      'BRImo',
+      'Krom',
+      "Livin'",
+      'Jago',
+      'SeaBank',
+      'GoPay',
+      'ShopeePay',
+      'OVO',
+      'Cash',
+    ];
+    final seen = <String>{...defaults};
+    for (final tx in snapshot.transactions) {
+      final tag = tx.paymentSourceTag?.trim() ?? '';
+      if (tag.isNotEmpty) seen.add(tag);
+    }
+    return seen.toList();
+  }
 
   Future<void> _refreshPendingOpsCount() async {
     try {
@@ -480,6 +535,7 @@ class NaivesStore extends ChangeNotifier {
     _activeLens = lens;
     _selectedDonutCat = null;
     _ledgerFilterAcc = 'all';
+    _ledgerFilterSourceTag = 'all';
     _recompute();
     notifyListeners();
   }
@@ -521,6 +577,11 @@ class NaivesStore extends ChangeNotifier {
 
   void setLedgerAuthorFilter(String author) {
     _ledgerAuthorFilter = author;
+    notifyListeners();
+  }
+
+  void setLedgerSourceTagFilter(String tag) {
+    _ledgerFilterSourceTag = tag;
     notifyListeners();
   }
 
@@ -838,6 +899,36 @@ class NaivesStore extends ChangeNotifier {
       account: acc,
       bookBalanceIdr: book,
       actualBalanceIdr: actualBalanceIdr,
+      note: note,
+    );
+    await reload();
+    return adj;
+  }
+
+  Future<void> toggleAccountPoolMembership(
+    Account account,
+    bool includeInPool,
+  ) async {
+    await repository.upsertAccount(
+      account.copyWith(
+        isInCashPool: includeInPool,
+        updatedAt: clock.nowIsoTimestamp(),
+      ),
+    );
+    await reload();
+  }
+
+  Future<LedgerTransaction?> commitPoolCheckpoint({
+    required Account poolMaster,
+    required int actualTotalPoolIdr,
+    Map<String, int> actualBalancesByAccountId = const {},
+    String note = '',
+  }) async {
+    final adj = await repository.recordPoolCheckpoint(
+      poolMaster: poolMaster,
+      bookTotalPoolIdr: computed.pooledCashIdr,
+      actualTotalPoolIdr: actualTotalPoolIdr,
+      actualBalancesByAccountId: actualBalancesByAccountId,
       note: note,
     );
     await reload();

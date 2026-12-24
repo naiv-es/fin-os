@@ -75,6 +75,7 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
     TxType presetType = TxType.expense,
     LedgerTransaction? editing,
     String? targetCcId,
+    String? targetLoanId,
   }) {
     showQuickRecordSheet(
       context,
@@ -83,6 +84,7 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
       presetType: presetType,
       editing: editing,
       targetCcId: targetCcId,
+      targetLoanId: targetLoanId,
     );
   }
 
@@ -94,6 +96,9 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
       if (link.startsWith('pay_cc:')) {
         final ccId = link.substring('pay_cc:'.length);
         _openQuickRecord(presetType: TxType.ccPayment, targetCcId: ccId);
+      } else if (link.startsWith('pay_loan:')) {
+        final loanId = link.substring('pay_loan:'.length);
+        _openQuickRecord(presetType: TxType.loanPayment, targetLoanId: loanId);
       } else if (link.startsWith('reconcile:')) {
         final accId = link.substring('reconcile:'.length);
         showReconcileSheet(
