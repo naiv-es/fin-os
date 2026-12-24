@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../domain/idr_formatters.dart';
 import '../../domain/models.dart';
+import '../../domain/portfolio_engine.dart';
 import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
@@ -10,12 +11,14 @@ import '../theme/naives_typography.dart';
 import '../widgets/household_lens_switcher.dart';
 import '../widgets/naives_charts.dart';
 import 'crud_sheets.dart';
+import 'portfolio_trade_sheets.dart';
 import 'quick_record_sheet.dart';
 
-/// Tab 3: Wealth & Portfolio — Tokyo Kakeibo Craft (v5.0):
-/// - Capital Hero with active persona `NaivesMascot(mood: portfolioGrow)`
-/// - Hairline 2-column Market P&L vs FX Translation P&L readout (zero nested heavy boxes)
-/// - IDR vs USD Exposure Bar + Allocation Ring + hairline-divided Holdings `KakeiboPaperSheet`
+/// Tab 3: Wealth & Portfolio — Tokyo Kakeibo Craft (v5.2):
+/// - Capital Hero with active persona `NaivesMascot(mood: portfolioGrow)` + XIRR vs 6% SBN
+/// - Hairline Total Return Attribution (Market, FX, Realized, Dividends, Fees & Tax)
+/// - Negative RDN Cash alert + Stale Price callout -> 1-screen Batch Price Updater
+/// - Holdings `KakeiboPaperSheet` tapping into Trade History & `+ Trade` Logger
 class PortfolioTab extends StatelessWidget {
   const PortfolioTab({
     super.key,
@@ -30,12 +33,14 @@ class PortfolioTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
     final comp = store.computed;
+    final summary = comp.portfolioSummary;
     final masked = store.settings.privacyMode;
     final palette = c.isDark
         ? InteractiveDonutChart.darkPalette
         : InteractiveDonutChart.palette;
 
-    final totalPnl = comp.holdingsMarketValueIdr - comp.costBasisFrozenIdr;
+    final totalPnl = summary?.totalReturnIdr ??
+        (comp.holdingsMarketValueIdr - comp.costBasisFrozenIdr);
     final totalPct = comp.costBasisFrozenIdr > 0
         ? (totalPnl / comp.costBasisFrozenIdr) * 100.0
         : 0.0;
@@ -57,6 +62,12 @@ class PortfolioTab extends StatelessWidget {
         color: palette[i % palette.length],
       );
     });
+
+    final hasEventAttribution = summary != null &&
+        (summary.totalRealizedPnlIdr != 0 ||
+            summary.totalDividendsIdr != 0 ||
+            summary.totalFeesIdr != 0 ||
+            summary.totalTaxesIdr != 0);
 
     return NaivesTabStage(
       key: ValueKey('portfolio_tab_${store.activeLens.name}'),
@@ -95,6 +106,37 @@ class PortfolioTab extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 7,
+            runSpacing: 6,
+            children: [
+              _PortfolioActionPill(
+                label: '+ Trade',
+                icon: Icons.swap_vert_rounded,
+                color: c.sage,
+                onTap: () => showTradeLoggerSheet(
+                  context,
+                  store: store,
+                  onToast: onToast,
+                ),
+              ),
+              _PortfolioActionPill(
+                label: summary != null && summary.staleHoldingsCount > 0
+                    ? 'Update Prices (${summary.staleHoldingsCount} stale)'
+                    : 'Update Prices',
+                icon: Icons.price_change_outlined,
+                color: summary != null && summary.staleHoldingsCount > 0
+                    ? c.ochre
+                    : c.indigo,
+                onTap: () => showBatchPriceUpdateSheet(
+                  context,
+                  store: store,
+                  onToast: onToast,
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 8),
           HouseholdLensSwitcher(
             activeLens: store.activeLens,
@@ -103,6 +145,34 @@ class PortfolioTab extends StatelessWidget {
             meLabel: store.identity.selfName,
             partnerLabel: store.identity.partnerName,
           ),
+          if (summary != null && summary.hasRdnCashWarning) ...[
+            const SizedBox(height: 9),
+            NaivesSemanticCard(
+              stripColor: c.vermilion,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    size: 18,
+                    color: c.vermilion,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Negative RDN Cash (${summary.negativeRdnAccounts.map((a) => a.name).join(', ')}). Check top-up transfer or reconcile RDN balance.',
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: c.vermilion,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
 
           // Hero Card with hairline 2-column Market vs FX P&L + IDR/USD Bar
@@ -155,6 +225,21 @@ class PortfolioTab extends StatelessWidget {
                               color: totalPnl >= 0 ? c.sage : c.vermilion,
                             ),
                           ),
+                          if (summary?.portfolioXirrPct != null) ...[
+                            const SizedBox(height: 5),
+                            NaivesPill(
+                              text:
+                                  'XIRR ${IdrFormatters.formatPercent(summary!.portfolioXirrPct!, showPlus: true)} p.a. vs ${IdrFormatters.formatPercent(summary.benchmarkSbnPct)} SBN',
+                              color: summary.portfolioXirrPct! >=
+                                      summary.benchmarkSbnPct
+                                  ? c.sage
+                                  : c.ochre,
+                              background: summary.portfolioXirrPct! >=
+                                      summary.benchmarkSbnPct
+                                  ? c.sageBg
+                                  : c.ochreBg,
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -240,6 +325,45 @@ class PortfolioTab extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (hasEventAttribution) ...[
+                  const SizedBox(height: 9),
+                  Divider(color: c.border, height: 1),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 14,
+                    runSpacing: 4,
+                    children: [
+                      _MiniStat(
+                        label: 'Realized',
+                        value: IdrFormatters.formatCompactRp(
+                          summary.totalRealizedPnlIdr,
+                          masked: masked,
+                          showPlus: true,
+                        ),
+                        color: summary.totalRealizedPnlIdr >= 0
+                            ? c.sage
+                            : c.vermilion,
+                      ),
+                      _MiniStat(
+                        label: 'Dividends',
+                        value: IdrFormatters.formatCompactRp(
+                          summary.totalDividendsIdr,
+                          masked: masked,
+                          showPlus: true,
+                        ),
+                        color: c.indigo,
+                      ),
+                      _MiniStat(
+                        label: 'Fees & Tax',
+                        value: IdrFormatters.formatCompactRp(
+                          -(summary.totalFeesIdr + summary.totalTaxesIdr),
+                          masked: masked,
+                        ),
+                        color: c.ochre,
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Divider(color: c.border, height: 1),
                 const SizedBox(height: 9),
@@ -361,15 +485,24 @@ class PortfolioTab extends StatelessWidget {
                   Builder(
                     builder: (_) {
                       final h = hv.holding;
+                      final replay = summary?.holdingResults[h.id];
+                      final st = replay?.priceStaleness ?? PriceStaleness.unknown;
+                      final days = replay?.daysSincePriceUpdate;
+                      final stColor = switch (st) {
+                        PriceStaleness.fresh => c.sage,
+                        PriceStaleness.aging => c.ochre,
+                        PriceStaleness.stale => c.vermilion,
+                        PriceStaleness.unknown => c.ink3,
+                      };
                       final shortSym = h.symbol.length > 4
                           ? h.symbol.substring(0, 4)
                           : h.symbol;
                       return InkWell(
-                        onTap: () => showHoldingCrudSheet(
+                        onTap: () => showHoldingHistorySheet(
                           context,
                           store: store,
+                          holding: h,
                           onToast: onToast,
-                          editing: h,
                         ),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
@@ -422,6 +555,24 @@ class PortfolioTab extends StatelessWidget {
                                           WrapCrossAlignment.center,
                                       children: [
                                         NaivesPill(text: h.broker),
+                                        if (days != null)
+                                          NaivesPill(
+                                            text: '${days}d',
+                                            color: stColor,
+                                            background:
+                                                stColor.withValues(alpha: 0.12),
+                                          ),
+                                        if (replay?.xirrPct != null)
+                                          NaivesPill(
+                                            text:
+                                                'XIRR ${IdrFormatters.formatPercent(replay!.xirrPct!, showPlus: true)}',
+                                            color: replay.xirrPct! >= 6.0
+                                                ? c.sage
+                                                : c.ochre,
+                                            background: replay.xirrPct! >= 6.0
+                                                ? c.sageBg
+                                                : c.ochreBg,
+                                          ),
                                         Text(
                                           'Qty ${h.quantity == h.quantity.truncateToDouble() ? IdrFormatters.formatInt(h.quantity.round()) : h.quantity}${h.currency == Currency.usd ? ' • FX ${IdrFormatters.formatInt(h.tradeFxRate)}' : ''}',
                                           style: NaivesTypography.money(
@@ -481,6 +632,88 @@ class PortfolioTab extends StatelessWidget {
                   ),
               ],
             ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PortfolioActionPill extends StatelessWidget {
+  const _PortfolioActionPill({
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 11),
+        decoration: BoxDecoration(
+          color: c.elevated,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: color.withValues(alpha: 0.65)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: NaivesTypography.uiText(
+                context,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniStat extends StatelessWidget {
+  const _MiniStat({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return RichText(
+      text: TextSpan(
+        style: NaivesTypography.money(
+          context,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
+        children: [
+          TextSpan(
+            text: '$label ',
+            style: TextStyle(color: c.ink2, fontWeight: FontWeight.w500),
+          ),
+          TextSpan(text: value),
         ],
       ),
     );
