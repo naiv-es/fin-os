@@ -254,6 +254,25 @@ class NaivesRepository {
     );
   }
 
+  /// Removes permanently blocked `failed` ops only when explicitly requested by the user.
+  Future<int> deleteFailedOps() async {
+    return driftDb.executeUpdate(
+      'DELETE FROM pending_ops WHERE status = ?',
+      [PendingOpStatus.failed.dbValue],
+    );
+  }
+
+  /// Fetches all raw split rows (including soft-deleted tombstones) for a transaction.
+  Future<List<Map<String, Object?>>> getRawSplitsForTransaction(
+    String txId,
+  ) async {
+    final rows = await driftDb.queryMaps(
+      'SELECT * FROM transaction_splits WHERE transaction_id = ?',
+      [txId],
+    );
+    return rows.map((r) => Map<String, Object?>.from(r)).toList();
+  }
+
   /// Fetches raw row (including tombstoned rows) for LWW conflict checks & full-row push hydration.
   Future<Map<String, Object?>?> getRawEntityRow(
     String table,
@@ -1230,6 +1249,10 @@ class NaivesRepository {
         'UPDATE transactions SET deleted_at_ms = ?, updated_at_ms = ?, updated_at = ?, updated_by_user_id = ?, updated_by_name = ?, source_hash = NULL WHERE id = ?',
         [nowMs, nowMs, nowTs, updBy, updName, txId],
       );
+      final childSplits = await driftDb.queryMaps(
+        'SELECT * FROM transaction_splits WHERE transaction_id = ? AND deleted_at_ms IS NULL',
+        [txId],
+      );
       await driftDb.executeUpdate(
         'UPDATE transaction_splits SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE transaction_id = ? AND deleted_at_ms IS NULL',
         [nowMs, nowMs, updBy, updName, txId],
@@ -1243,6 +1266,25 @@ class NaivesRepository {
         householdId: rowHh ?? _householdId,
         ownerUserId: rowOwner ?? _ownerUserId,
       );
+      for (final sp in childSplits) {
+        final spId = sp['id'] as String?;
+        if (spId == null || spId.isEmpty) continue;
+        await _enqueuePendingOp(
+          entityTable: 'transaction_splits',
+          entityId: spId,
+          opType: PendingOpType.delete,
+          payload: {
+            ...sp,
+            'deleted_at_ms': nowMs,
+            'updated_at_ms': nowMs,
+            'updated_by_user_id': updBy,
+            'updated_by_name': updName,
+          },
+          updatedAtMs: nowMs,
+          householdId: (sp['household_id'] as String?) ?? rowHh ?? _householdId,
+          ownerUserId: (sp['owner_user_id'] as String?) ?? rowOwner ?? _ownerUserId,
+        );
+      }
     });
   }
 
@@ -1378,7 +1420,6 @@ class NaivesRepository {
     String? txDateIso,
   }) async {
     final nowTs = clock.nowIsoTimestamp();
-    final nowMs = _nowUtcMs();
     final dateIso = txDateIso ?? clock.todayIso();
     LedgerTransaction? createdTx;
 
@@ -1391,6 +1432,7 @@ class NaivesRepository {
       final plan = CicilanPlan.fromMap(rows.first);
       if (plan.isPaidOff || plan.paidMonths >= plan.totalMonths) return;
 
+      final nowMs = _nextCausalUtcMs(plan.updatedAtMs);
       final nextNo = plan.paidMonths + 1;
       final billAmount = plan.amountForInstallment(nextNo);
       final isNowPaidOff = nextNo >= plan.totalMonths;
@@ -1465,7 +1507,6 @@ class NaivesRepository {
   /// soft-deletes the linked `installment_bill` tx AND decrements `paid_months`.
   Future<LedgerTransaction?> undoCicilanInstallment(String cicilanId) async {
     final nowTs = clock.nowIsoTimestamp();
-    final nowMs = _nowUtcMs();
     LedgerTransaction? deletedTx;
 
     await driftDb.transaction(() async {
@@ -1477,6 +1518,7 @@ class NaivesRepository {
       final plan = CicilanPlan.fromMap(rows.first);
       if (plan.paidMonths <= 0) return;
 
+      final nowMs = _nextCausalUtcMs(plan.updatedAtMs);
       final targetNo = plan.paidMonths;
       final linkedRows = await driftDb.queryMaps(
         'SELECT * FROM transactions WHERE linked_cicilan_id = ? AND installment_no = ? AND deleted_at_ms IS NULL LIMIT 1',
@@ -1540,7 +1582,6 @@ class NaivesRepository {
   /// Early payoff: posts remaining principal as one `installment_bill` and marks paid off.
   Future<LedgerTransaction?> earlyPayoffCicilan(String cicilanId) async {
     final nowTs = clock.nowIsoTimestamp();
-    final nowMs = _nowUtcMs();
     final dateIso = clock.todayIso();
     LedgerTransaction? payoffTx;
 
@@ -1553,6 +1594,8 @@ class NaivesRepository {
       final plan = CicilanPlan.fromMap(rows.first);
       final rem = plan.remainingPrincipalIdr;
       if (plan.isPaidOff || rem <= 0) return;
+
+      final nowMs = _nextCausalUtcMs(plan.updatedAtMs);
 
       final tx = LedgerTransaction(
         id: UuidV7.generate(timestampMs: nowMs),
@@ -2012,12 +2055,16 @@ class NaivesRepository {
     String note = '',
   }) async {
     final nowTs = clock.nowIsoTimestamp();
-    final nowMs = _nowUtcMs();
+    final nowMs = _nextCausalUtcMs(account.updatedAtMs);
     final today = clock.todayIso();
     final drift = actualBalanceIdr - bookBalanceIdr;
     LedgerTransaction? adjTx;
 
     await driftDb.transaction(() async {
+      final updBy = _ownerUserId ?? account.updatedByUserId ?? account.ownerUserId;
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : account.updatedByName;
       if (drift != 0) {
         final isPos = drift > 0;
         final tx = LedgerTransaction(
@@ -2062,10 +2109,12 @@ class NaivesRepository {
         lastReconciledBalanceIdr: actualBalanceIdr,
         updatedAt: nowTs,
         updatedAtMs: nowMs,
+        updatedByUserId: updBy,
+        updatedByName: updName,
       );
       await driftDb.executeUpdate(
-        'UPDATE accounts SET last_reconciled_at = ?, last_reconciled_balance_idr = ?, updated_at = ?, updated_at_ms = ? WHERE id = ?',
-        [today, actualBalanceIdr, nowTs, nowMs, account.id],
+        'UPDATE accounts SET last_reconciled_at = ?, last_reconciled_balance_idr = ?, updated_at = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [today, actualBalanceIdr, nowTs, nowMs, updBy, updName, account.id],
       );
       await _enqueuePendingOp(
         entityTable: 'accounts',
@@ -2118,6 +2167,21 @@ class NaivesRepository {
     late PendingCapture saved;
 
     await driftDb.transaction(() async {
+      final safeAccId = (await driftDb.queryCount(
+                'SELECT COUNT(*) FROM accounts WHERE id = ? AND deleted_at_ms IS NULL',
+                [alert.suggestedAccountId],
+              ) >
+              0)
+          ? alert.suggestedAccountId
+          : null;
+      final safeCatId = (await driftDb.queryCount(
+                'SELECT COUNT(*) FROM categories WHERE id = ? AND deleted_at_ms IS NULL',
+                [alert.suggestedCategoryId],
+              ) >
+              0)
+          ? alert.suggestedCategoryId
+          : null;
+
       final existingRows = await driftDb.queryMaps(
         'SELECT * FROM pending_captures WHERE dedupe_key = ? LIMIT 1',
         [alert.dedupeKey],
@@ -2145,8 +2209,8 @@ class NaivesRepository {
           parsedDate: alert.parsedDate,
           parsedAmountIdr: alert.parsedAmountIdr,
           parsedMerchant: alert.parsedMerchant,
-          suggestedAccountId: alert.suggestedAccountId,
-          suggestedCategoryId: alert.suggestedCategoryId,
+          suggestedAccountId: safeAccId,
+          suggestedCategoryId: safeCatId,
           extractedRefNo: alert.extractedRefNo,
           dedupeKey: alert.dedupeKey,
           status: PendingCaptureStatus.pending,
@@ -2173,8 +2237,32 @@ class NaivesRepository {
       final pc = PendingCapture.fromMap(rows.first);
       if (pc.status != PendingCaptureStatus.pending) return;
 
-      final accId = pc.suggestedAccountId ?? 'cc_bri';
-      final catId = pc.suggestedCategoryId ?? 'meals';
+      var accId = pc.suggestedAccountId ?? 'cc_bri';
+      final accExists = await driftDb.queryCount(
+        'SELECT COUNT(*) FROM accounts WHERE id = ? AND deleted_at_ms IS NULL',
+        [accId],
+      );
+      if (accExists == 0) {
+        final fallbackAcc = await driftDb.queryMaps(
+          "SELECT id FROM accounts WHERE deleted_at_ms IS NULL AND is_archived = 0 AND account_type != 'fixed_asset' ORDER BY sort_order ASC LIMIT 1",
+        );
+        if (fallbackAcc.isEmpty) return;
+        accId = fallbackAcc.first['id'] as String;
+      }
+
+      var catId = pc.suggestedCategoryId ?? 'meals';
+      final catExists = await driftDb.queryCount(
+        'SELECT COUNT(*) FROM categories WHERE id = ? AND deleted_at_ms IS NULL',
+        [catId],
+      );
+      if (catExists == 0) {
+        final fallbackCat = await driftDb.queryMaps(
+          "SELECT id FROM categories WHERE deleted_at_ms IS NULL AND is_archived = 0 AND category_group = 'expense' ORDER BY sort_order ASC LIMIT 1",
+        );
+        if (fallbackCat.isEmpty) return;
+        catId = fallbackCat.first['id'] as String;
+      }
+
       final hash = CsvDedupeEngine.computeSourceHash(
         isoDate: pc.parsedDate,
         amountIdr: pc.parsedAmountIdr,
@@ -2209,11 +2297,11 @@ class NaivesRepository {
       );
 
       final changes = await driftDb.insertIgnoreRow('transactions', tx.toDbMap());
-      await driftDb.executeUpdate(
-        'UPDATE pending_captures SET status = ? WHERE id = ?',
-        [PendingCaptureStatus.approved.dbValue, pc.id],
-      );
       if (changes > 0) {
+        await driftDb.executeUpdate(
+          'UPDATE pending_captures SET status = ? WHERE id = ?',
+          [PendingCaptureStatus.approved.dbValue, pc.id],
+        );
         await _enqueuePendingOp(
           entityTable: 'transactions',
           entityId: tx.id,
@@ -2223,8 +2311,15 @@ class NaivesRepository {
           householdId: tx.householdId,
           ownerUserId: tx.ownerUserId,
         );
+        createdTx = tx;
+      } else {
+        // Duplicate active source_hash already exists in ledger — mark dismissed so
+        // the user does not see a ghost approval or get stuck with a duplicate alert.
+        await driftDb.executeUpdate(
+          'UPDATE pending_captures SET status = ? WHERE id = ?',
+          [PendingCaptureStatus.approved.dbValue, pc.id],
+        );
       }
-      createdTx = tx;
     });
 
     return createdTx;
@@ -2341,10 +2436,11 @@ class NaivesRepository {
   }
 
   Future<void> setMonthlyClosingLock(String periodYm, bool locked) async {
-    final nowMs = _nowUtcMs();
     final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('monthly_closings', periodYm);
+      if (existing == null) return;
+      final nowMs = _nextCausalUtcMs((existing['updated_at_ms'] as num?)?.toInt());
       await driftDb.executeUpdate(
         "UPDATE monthly_closings SET is_locked = ?, updated_at_ms = ?, updated_by_user_id = COALESCE(?, updated_by_user_id), updated_by_name = CASE WHEN ? != '' THEN ? ELSE updated_by_name END WHERE period_ym = ?",
         [locked ? 1 : 0, nowMs, _ownerUserId, _actorDisplayName, _actorDisplayName, periodYm],
@@ -2360,7 +2456,7 @@ class NaivesRepository {
         entityId: periodYm,
         opType: PendingOpType.upsert,
         payload: {
-          ...?existing,
+          ...existing,
           'period_ym': periodYm,
           'is_locked': locked ? 1 : 0,
           'updated_at_ms': nowMs,
@@ -2368,8 +2464,8 @@ class NaivesRepository {
           if (_actorDisplayName.isNotEmpty) 'updated_by_name': _actorDisplayName,
         },
         updatedAtMs: nowMs,
-        householdId: (existing?['household_id'] as String?) ?? _householdId,
-        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
+        householdId: (existing['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
   }

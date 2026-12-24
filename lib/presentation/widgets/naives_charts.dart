@@ -47,6 +47,26 @@ class _NetWorthSparklineChartState extends State<NetWorthSparklineChart> {
         ? widget.points[_scrubIdx!]
         : null;
 
+    final allZero = widget.points.every((p) => p.valueIdr == 0);
+    if (widget.points.length <= 1 && allZero) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10, bottom: 2),
+        child: Row(
+          children: [
+            Expanded(child: Divider(color: c.border, height: 1)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Text(
+                'Add balances or save snapshots to chart trend',
+                style: TextStyle(fontSize: 10, color: c.ink3),
+              ),
+            ),
+            Expanded(child: Divider(color: c.border, height: 1)),
+          ],
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -258,6 +278,24 @@ class CashflowSixMonthBars extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
+    final allZero = months.every(
+      (m) => m.incomeIdr == 0 && m.expenseIdr == 0 && m.investedIdr == 0,
+    );
+    if (allZero) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8, bottom: 2),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _BarLegendDot(color: c.sage, label: 'Income'),
+            const SizedBox(width: 12),
+            _BarLegendDot(color: c.vermilion, label: 'Spend'),
+            const SizedBox(width: 12),
+            _BarLegendDot(color: c.indigo, label: 'Invest'),
+          ],
+        ),
+      );
+    }
     return RepaintBoundary(
       child: SizedBox(
         height: 92,
@@ -272,6 +310,32 @@ class CashflowSixMonthBars extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _BarLegendDot extends StatelessWidget {
+  const _BarLegendDot({required this.color, required this.label});
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(fontSize: 10, color: c.ink3, fontWeight: FontWeight.w600),
+        ),
+      ],
     );
   }
 }

@@ -247,6 +247,8 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
       householdId: map['household_id'] as String?,
       householdName: map['name'] as String?,
       role: map['role'] as String? ?? 'partner',
+      displayName: (map['display_name'] as String?) ??
+          (displayName.trim().isEmpty ? _cachedSession?.displayName : displayName.trim()),
     );
     return _cachedSession!;
   }
@@ -295,20 +297,41 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
   }
 
   @override
-  Future<int?> fetchServerNowMs() async {
+  Future<({bool reachable, bool supportsV45, int? serverNowMs})?>
+      probeCloudHealth() async {
     if (!isConfigured) return null;
     try {
       final res = await _client.rpc<dynamic>('health_ping');
       if (res is Map) {
         final rawMs = res['server_now_ms'];
-        if (rawMs is num) return rawMs.toInt();
-        final rawTs = res['ts'] as String?;
-        if (rawTs != null) {
-          return DateTime.parse(rawTs).toUtc().millisecondsSinceEpoch;
+        if (rawMs is num) {
+          return (
+            reachable: true,
+            supportsV45: true,
+            serverNowMs: rawMs.toInt(),
+          );
         }
+        final rawTs = res['ts'] as String?;
+        final parsedMs = rawTs != null
+            ? DateTime.tryParse(rawTs)?.toUtc().millisecondsSinceEpoch
+            : null;
+        // Pre-v4.5 health_ping() returns {ok, ts} WITHOUT server_now_ms.
+        return (
+          reachable: true,
+          supportsV45: false,
+          serverNowMs: parsedMs,
+        );
       }
-    } catch (_) {}
-    return null;
+      return (reachable: true, supportsV45: false, serverNowMs: null);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<int?> fetchServerNowMs() async {
+    final probe = await probeCloudHealth();
+    return probe?.serverNowMs;
   }
 
   @override
@@ -410,6 +433,9 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
       },
       onCancel: () {
         _disposeChannel();
+        if (!controller.isClosed) {
+          controller.close();
+        }
       },
     );
     return controller.stream;

@@ -160,6 +160,16 @@ abstract class HouseholdSyncGateway {
   /// or `null` if unavailable.
   Future<int?> fetchServerNowMs() async => null;
 
+  /// Probes `health_ping()` and reports whether the live Supabase database has
+  /// v4.5 server-cursor & author-audit columns (`server_now_ms` present).
+  /// Returns `null` when unreachable/offline.
+  Future<({bool reachable, bool supportsV45, int? serverNowMs})?>
+      probeCloudHealth() async {
+    final nowMs = await fetchServerNowMs();
+    if (nowMs == null) return null;
+    return (reachable: true, supportsV45: true, serverNowMs: nowMs);
+  }
+
   /// Returns the household's monotonic `ledger_epoch` (bumped on cloud reset-to-zero).
   Future<int?> fetchHouseholdLedgerEpoch({
     required String householdId,

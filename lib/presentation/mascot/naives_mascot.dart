@@ -187,6 +187,10 @@ class _NaivesSplashHeroState extends State<NaivesSplashHero>
     super.dispose();
   }
 
+  String get _svgFallbackPath => widget.persona == MascotPersona.marshella
+      ? 'assets/mascot/marshella/mascot_overview_calm.svg'
+      : 'assets/mascot/mascot_overview_calm.svg';
+
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
@@ -197,6 +201,13 @@ class _NaivesSplashHeroState extends State<NaivesSplashHero>
       fit: BoxFit.contain,
       filterQuality: FilterQuality.medium,
       gaplessPlayback: true,
+      errorBuilder: (_, _, _) => SvgPicture.asset(
+        _svgFallbackPath,
+        width: widget.size,
+        height: widget.size,
+        fit: BoxFit.contain,
+        semanticsLabel: 'Naives Accountant ${widget.persona.name} hero',
+      ),
     );
     if (reduceMotion) return RepaintBoundary(child: img);
 

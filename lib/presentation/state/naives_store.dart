@@ -72,6 +72,7 @@ class NaivesStore extends ChangeNotifier {
   NaivesLedgerSnapshot? _snapshot;
   LedgerComputation? _computed;
   int _pendingOpsCount = 0;
+  int _failedOpsCount = 0;
   HouseholdInviteResult? _activeInvite;
 
   int _tabIndex = 0; // 0=Overview, 1=Cash, 2=Portfolio, 3=Tools
@@ -93,6 +94,8 @@ class NaivesStore extends ChangeNotifier {
   LedgerComputation get computed => _computed!;
   NaivesSettings get settings => snapshot.settings;
   int get pendingOpsCount => _pendingOpsCount;
+  int get failedOpsCount => _failedOpsCount;
+  bool get schemaOutdated => syncEngine.schemaOutdated;
   HouseholdSession? get householdSession => syncEngine.session;
   HouseholdInviteResult? get activeInvite => _activeInvite;
   SyncEngineState get syncState => syncEngine.state;
@@ -211,7 +214,17 @@ class NaivesStore extends ChangeNotifier {
   Future<void> _refreshPendingOpsCount() async {
     try {
       _pendingOpsCount = await repository.countUnflushedOps();
+      _failedOpsCount = await repository.countPendingOps(
+        status: PendingOpStatus.failed,
+      );
     } catch (_) {}
+  }
+
+  Future<int> discardFailedOps() async {
+    final removed = await syncEngine.discardFailedOps();
+    await _refreshPendingOpsCount();
+    notifyListeners();
+    return removed;
   }
 
   Future<void> init({

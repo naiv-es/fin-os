@@ -58,6 +58,7 @@ class SyncEngine {
   int _lifecycleResumedCount = 0;
   bool _syncInProgress = false;
   bool _realtimeDropped = false;
+  bool _schemaOutdated = false;
   Timer? _debouncePushTimer;
   StreamSubscription<RemoteChangeEvent>? _realtimeSub;
 
@@ -67,12 +68,17 @@ class SyncEngine {
   int get lastServerSyncMs => _lastServerSyncMs;
   int get serverClockOffsetMs => _serverClockOffsetMs;
   int get ledgerEpoch => _ledgerEpoch;
+  bool get schemaOutdated => _schemaOutdated;
   Map<String, int> get syncCursors => Map.unmodifiable(_syncCursors);
   Map<String, String> get memberNames => Map.unmodifiable(_memberNames);
   int get lifecycleResumedCount => _lifecycleResumedCount;
   HouseholdSession? get session => gateway.currentSession;
   bool get isConfigured => gateway.isConfigured;
   bool get isRealtimeSubscribed => _realtimeSub != null;
+
+  static const String schemaOutdatedMessage =
+      'Cloud database schema is outdated (missing v4.5 sync columns). '
+      'Run docs/SUPABASE_HOUSEHOLD_V4.sql in Supabase SQL Editor, then tap Sync Now.';
 
   void _setState(SyncEngineState next, {String? error}) {
     _state = next;
@@ -97,11 +103,20 @@ class SyncEngine {
     await _bindSession(restored, runInitialSync: true);
   }
 
-  Future<void> _refreshServerClockOffset() async {
-    final serverNow = await gateway.fetchServerNowMs();
-    if (serverNow == null || serverNow <= 0) return;
-    final clientNow = DateTime.now().toUtc().millisecondsSinceEpoch;
-    _serverClockOffsetMs = SyncableTables.clampClockOffsetMs(serverNow - clientNow);
+  /// Probes live Supabase health & v4.5 schema support, calibrating server clock offset.
+  /// Returns `false` when the remote DB is reachable but missing v4.5 columns/RPC updates.
+  Future<bool> _refreshCloudHealthAndClock() async {
+    final probe = await gateway.probeCloudHealth();
+    if (probe == null) {
+      return !_schemaOutdated;
+    }
+    if (probe.serverNowMs != null && probe.serverNowMs! > 0) {
+      final clientNow = DateTime.now().toUtc().millisecondsSinceEpoch;
+      _serverClockOffsetMs =
+          SyncableTables.clampClockOffsetMs(probe.serverNowMs! - clientNow);
+    }
+    _schemaOutdated = !probe.supportsV45;
+    return probe.supportsV45;
   }
 
   Future<void> _refreshMemberNames(String householdId) async {
@@ -259,7 +274,7 @@ class SyncEngine {
       _ledgerEpoch = 0;
     }
 
-    await _refreshServerClockOffset();
+    final schemaOk = await _refreshCloudHealthAndClock();
     await _refreshMemberNames(hhId);
     final actorName = _resolveActorName(activeSession);
 
@@ -282,6 +297,11 @@ class SyncEngine {
         ledgerEpoch: _ledgerEpoch,
       ),
     );
+
+    if (!schemaOk) {
+      _setState(SyncEngineState.error, error: schemaOutdatedMessage);
+      return;
+    }
 
     // Check ledger_epoch FIRST so joining/reconnecting after a cloud reset wipes
     // cached dummy rows instead of re-uploading them via adoptUnassignedRecords().
@@ -442,16 +462,27 @@ class SyncEngine {
     final nextEpoch = await gateway.resetHouseholdLedger(
       householdId: s.householdId!,
     );
-    await _refreshServerClockOffset();
+    await _refreshCloudHealthAndClock();
     await _applyRemoteEpochReset(nextEpoch, session: s);
     _setState(SyncEngineState.idle);
     return nextEpoch;
+  }
+
+  /// Removes permanently blocked `failed` ops only when explicitly confirmed by user.
+  Future<int> discardFailedOps() async {
+    final removed = await repository.deleteFailedOps();
+    if (removed > 0) {
+      _setState(_schemaOutdated ? SyncEngineState.error : SyncEngineState.idle,
+          error: _schemaOutdated ? schemaOutdatedMessage : null);
+    }
+    return removed;
   }
 
   Future<void> signOut() async {
     await stopRealtime();
     await gateway.signOut();
     _memberNames = {};
+    _schemaOutdated = false;
     repository.setSyncIdentity(
       householdId: null,
       ownerUserId: null,
@@ -540,6 +571,7 @@ class SyncEngine {
   void schedulePush() {
     final s = gateway.currentSession;
     if (!gateway.isConfigured || s == null || !s.hasHousehold) return;
+    if (_schemaOutdated) return;
     _debouncePushTimer?.cancel();
     _debouncePushTimer = Timer(const Duration(milliseconds: 350), () {
       flushPendingOps();
@@ -559,10 +591,11 @@ class SyncEngine {
   }
 
   /// Runs one complete bidirectional sync:
-  /// 1. Check `ledger_epoch` (prevent resurrecting wiped dummy data).
-  /// 2. Refresh server clock offset & member display names.
-  /// 3. Flush FIFO outbox in FK-safe topological order.
-  /// 4. Pull deltas across all 10 tables using server-assigned `(server_updated_at_ms, sync_seq)`.
+  /// 1. Check cloud schema compatibility (`health_ping().server_now_ms`).
+  /// 2. Check `ledger_epoch` (prevent resurrecting wiped dummy data).
+  /// 3. Refresh server clock offset & member display names.
+  /// 4. Flush FIFO outbox in FK-safe topological order (isolating per-row errors).
+  /// 5. Pull deltas across all 10 tables using server-assigned `(server_updated_at_ms, sync_seq)`.
   Future<SyncRunReport> syncNow({String reason = 'manual'}) async {
     final s = gateway.currentSession;
     if (!gateway.isConfigured) {
@@ -585,7 +618,7 @@ class SyncEngine {
     String? errMsg;
 
     try {
-      await _refreshServerClockOffset();
+      final schemaOk = await _refreshCloudHealthAndClock();
       await _refreshMemberNames(s.householdId!);
       final actorName = _resolveActorName(s);
       repository.setSyncIdentity(
@@ -594,6 +627,20 @@ class SyncEngine {
         actorDisplayName: actorName,
         serverClockOffsetMs: _serverClockOffsetMs,
       );
+
+      if (!schemaOk) {
+        errMsg = schemaOutdatedMessage;
+        _setState(SyncEngineState.error, error: errMsg);
+        return SyncRunReport(
+          pushedOps: 0,
+          failedOps: 0,
+          pulledRows: 0,
+          appliedRows: 0,
+          skippedByLwwOrRls: 0,
+          reason: 'schema_outdated',
+          errorMessage: errMsg,
+        );
+      }
 
       final remoteEpoch = await gateway.fetchHouseholdLedgerEpoch(
         householdId: s.householdId!,
@@ -643,9 +690,49 @@ class SyncEngine {
     );
   }
 
+  /// Distinguishes transient network/auth outages (must `break` to preserve FIFO)
+  /// from per-row constraint/RLS/schema errors (should NOT freeze unrelated rows).
+  static bool _isTransientSyncError(Object e) {
+    final msg = e.toString().toLowerCase();
+    // Explicit Postgres/PostgREST per-row errors:
+    if (msg.contains('23503') ||
+        msg.contains('foreign key constraint') ||
+        msg.contains('23514') ||
+        msg.contains('check constraint') ||
+        msg.contains('23502') ||
+        msg.contains('not-null') ||
+        msg.contains('22p02') ||
+        msg.contains('invalid input syntax') ||
+        msg.contains('42501') ||
+        msg.contains('row-level security') ||
+        msg.contains('42703')) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<bool> _hasFailedFkParent(
+    String table,
+    Map<String, Object?> row,
+    Set<String> failedEntityKeys,
+  ) async {
+    if (failedEntityKeys.isEmpty) return false;
+    final specs = _fkParentsByTable[table];
+    if (specs == null) return false;
+    for (final spec in specs) {
+      final parentId = row[spec.col]?.toString() ?? '';
+      if (parentId.isNotEmpty &&
+          failedEntityKeys.contains('${spec.parentTable}:$parentId')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Flushes `pending_ops` idempotently in FK-safe topological order
   /// (and strict `created_at_ms ASC, op_id ASC` FIFO order within each table).
   /// Auto-heals missing remote FK parents on `23503` by pushing them from local SQLite first.
+  /// Isolates per-row constraint/RLS errors so one poisoned op never freezes unrelated rows.
   Future<({int pushed, int failed, String? lastError})> flushPendingOps() async {
     final s = gateway.currentSession;
     if (!gateway.isConfigured || s == null || !s.hasHousehold) {
@@ -655,6 +742,7 @@ class SyncEngine {
     var pushed = 0;
     var failed = 0;
     String? lastErr;
+    final failedEntityKeys = <String>{};
 
     final rawOps = await repository.loadFlushablePendingOps();
     if (rawOps.isEmpty) {
@@ -666,6 +754,12 @@ class SyncEngine {
     for (final op in ops) {
       if (!SyncableTables.isKnown(op.entityTable)) {
         await repository.markPendingOpStatus(op.opId, PendingOpStatus.synced);
+        continue;
+      }
+
+      final entityKey = '${op.entityTable}:${op.entityId}';
+      if (failedEntityKeys.contains(entityKey)) {
+        // Preserve per-entity FIFO ordering without re-hitting a blocked row.
         continue;
       }
 
@@ -687,6 +781,21 @@ class SyncEngine {
           ...?fullLocal,
           ...decoded,
         };
+        if (await _hasFailedFkParent(
+          op.entityTable,
+          mergedLocal,
+          failedEntityKeys,
+        )) {
+          await repository.markPendingOpStatus(
+            op.opId,
+            PendingOpStatus.failed,
+            lastError: 'Waiting for failed parent row before syncing',
+          );
+          failedEntityKeys.add(entityKey);
+          failed++;
+          continue;
+        }
+
         mergedLocal['household_id'] = s.householdId!;
         final rawOwner = (mergedLocal['owner_user_id'] as String?)?.trim();
         mergedLocal['owner_user_id'] =
@@ -735,6 +844,26 @@ class SyncEngine {
                 );
               }
             }
+          } else if (op.opType == PendingOpType.delete) {
+            final localSplits =
+                await repository.getRawSplitsForTransaction(op.entityId);
+            for (final spLocal in localSplits) {
+              spLocal['household_id'] = s.householdId!;
+              final spOwner = (spLocal['owner_user_id'] as String?)?.trim();
+              spLocal['owner_user_id'] =
+                  (spOwner != null && spOwner.isNotEmpty) ? spOwner : s.userId;
+              spLocal['visibility'] =
+                  (spLocal['visibility'] as String?) ?? 'shared';
+              spLocal['updated_at_ms'] = op.updatedAtMs;
+              spLocal['deleted_at_ms'] =
+                  spLocal['deleted_at_ms'] ?? op.updatedAtMs;
+              await _upsertWithRecovery(
+                table: 'transaction_splits',
+                localRow: spLocal,
+                session: s,
+                visitedFkKeys: <String>{},
+              );
+            }
           }
         }
 
@@ -751,7 +880,10 @@ class SyncEngine {
           lastError: lastErr,
           incrementRetry: true,
         );
-        break;
+        failedEntityKeys.add(entityKey);
+        if (_isTransientSyncError(e)) {
+          break;
+        }
       }
     }
 
@@ -953,8 +1085,12 @@ class SyncEngine {
     }
 
     if (!skipMetaRefresh) {
-      await _refreshServerClockOffset();
+      final schemaOk = await _refreshCloudHealthAndClock();
       await _refreshMemberNames(s.householdId!);
+      if (!schemaOk) {
+        _setState(SyncEngineState.error, error: schemaOutdatedMessage);
+        return (pulled: 0, applied: 0, skipped: 0);
+      }
       final remoteEpoch = await gateway.fetchHouseholdLedgerEpoch(
         householdId: s.householdId!,
       );
@@ -975,59 +1111,62 @@ class SyncEngine {
     var applied = 0;
     var skipped = 0;
 
-    for (final table in SyncableTables.ordered) {
-      final prevCursor = persistedCursors[table] ?? 0;
-      final sinceMs = SyncableTables.computePullSinceMs(
-        cursorServerMs: prevCursor,
-        overlapMs: 10000,
-      );
-      var remoteRows = await gateway.fetchDeltaRows(
-        table: table,
-        householdId: s.householdId!,
-        sinceMs: sinceMs,
-      );
-      if (table == 'accounts') {
-        remoteRows = SyncableTables.sortAccountsForFkOrder(
-          remoteRows,
-          (r) => r['default_funding_account_id'] as String?,
+    try {
+      for (final table in SyncableTables.ordered) {
+        final prevCursor = persistedCursors[table] ?? 0;
+        final sinceMs = SyncableTables.computePullSinceMs(
+          cursorServerMs: prevCursor,
+          overlapMs: 10000,
         );
-      }
-
-      var tableMaxServerMs = prevCursor;
-      for (final remote in remoteRows) {
-        pulled++;
-        final localRow = SyncableTables.fromPostgresRow(table, remote);
-        final serverTs = (localRow['server_updated_at_ms'] as num?)?.toInt() ?? 0;
-        final fallbackTs = (localRow['updated_at_ms'] as num?)?.toInt() ?? 0;
-        final cursorCandidate = serverTs > 0 ? serverTs : fallbackTs;
-        if (cursorCandidate > tableMaxServerMs) {
-          tableMaxServerMs = cursorCandidate;
-        }
-
-        final didApply = await repository.applyRemoteRowWithLww(
+        var remoteRows = await gateway.fetchDeltaRows(
           table: table,
-          row: localRow,
-          viewerHouseholdId: s.householdId!,
-          viewerUserId: s.userId,
+          householdId: s.householdId!,
+          sinceMs: sinceMs,
         );
-        if (didApply) {
-          applied++;
-        } else {
-          skipped++;
+        if (table == 'accounts') {
+          remoteRows = SyncableTables.sortAccountsForFkOrder(
+            remoteRows,
+            (r) => r['default_funding_account_id'] as String?,
+          );
+        }
+
+        var tableMaxServerMs = prevCursor;
+        for (final remote in remoteRows) {
+          pulled++;
+          final localRow = SyncableTables.fromPostgresRow(table, remote);
+          final serverTs = (localRow['server_updated_at_ms'] as num?)?.toInt() ?? 0;
+          final fallbackTs = (localRow['updated_at_ms'] as num?)?.toInt() ?? 0;
+          final cursorCandidate = serverTs > 0 ? serverTs : fallbackTs;
+          if (cursorCandidate > tableMaxServerMs) {
+            tableMaxServerMs = cursorCandidate;
+          }
+
+          final didApply = await repository.applyRemoteRowWithLww(
+            table: table,
+            row: localRow,
+            viewerHouseholdId: s.householdId!,
+            viewerUserId: s.userId,
+          );
+          if (didApply) {
+            applied++;
+          } else {
+            skipped++;
+          }
+        }
+
+        if (tableMaxServerMs > prevCursor) {
+          nextCursors[table] = tableMaxServerMs;
+        }
+        if (tableMaxServerMs > globalMaxServerMs) {
+          globalMaxServerMs = tableMaxServerMs;
         }
       }
 
-      if (tableMaxServerMs > prevCursor) {
-        nextCursors[table] = tableMaxServerMs;
+      await _persistSyncCursors(nextCursors, globalMaxServerMs);
+    } finally {
+      if (applied > 0) {
+        await onLocalDataChanged?.call();
       }
-      if (tableMaxServerMs > globalMaxServerMs) {
-        globalMaxServerMs = tableMaxServerMs;
-      }
-    }
-
-    await _persistSyncCursors(nextCursors, globalMaxServerMs);
-    if (applied > 0) {
-      await onLocalDataChanged?.call();
     }
 
     return (pulled: pulled, applied: applied, skipped: skipped);

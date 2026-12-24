@@ -245,27 +245,33 @@ class OverviewTab extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Flexible(
-                      child: Text(
-                        'INVESTABLE NET WORTH',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: NaivesTypography.uiText(
-                          context,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.9,
-                          color: c.ink2,
-                        ),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'INVESTABLE NET WORTH',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.75,
+                                color: c.ink2,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          NaivesPill(
+                            text: lensPillLabel,
+                            color: lensAccent,
+                            background: lensAccent.withValues(alpha: 0.12),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    NaivesPill(
-                      text: lensPillLabel,
-                      color: lensAccent,
-                      background: lensAccent.withValues(alpha: 0.12),
-                    ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     KakeiboPressScale(
                       onTap: () async {
                         await store.stampSnapshotUnlocked();

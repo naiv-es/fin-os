@@ -580,7 +580,7 @@ void main() {
               as Map<String, dynamic>;
       expect(manifest['name'], 'naives accountant');
       expect(manifest['display'], 'standalone');
-      expect(manifest['background_color'], '#111214');
+      expect(manifest['background_color'], '#0C0E11');
 
       for (final iconPath in const [
         'web/icons/apple-touch-icon.png',

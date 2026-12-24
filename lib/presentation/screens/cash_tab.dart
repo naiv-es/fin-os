@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../domain/idr_formatters.dart';
@@ -724,6 +725,7 @@ class _LedgerSubView extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Expanded(
               child: AccountDropdownField(
@@ -733,37 +735,15 @@ class _LedgerSubView extends StatelessWidget {
                 masked: masked,
                 label: 'Account',
                 allowAllOption: true,
-                compact: true,
+                height: 48,
                 onSelected: store.setLedgerFilterAcc,
               ),
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: DropdownButtonFormField<String>(
-                isExpanded: true,
-                initialValue: store.ledgerFilterType,
-                decoration: const InputDecoration(labelText: 'Type'),
-                items: const [
-                  DropdownMenuItem(value: 'all', child: Text('All Types')),
-                  DropdownMenuItem(value: 'expense', child: Text('Expenses')),
-                  DropdownMenuItem(value: 'income', child: Text('Income')),
-                  DropdownMenuItem(value: 'transfer', child: Text('Transfers')),
-                  DropdownMenuItem(
-                    value: 'spouse_transfer',
-                    child: Text('Spouse Transfers'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'cc_payment',
-                    child: Text('CC Payments'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'untraced',
-                    child: Text('Untraced Drift'),
-                  ),
-                ],
-                onChanged: (v) {
-                  if (v != null) store.setLedgerFilterType(v);
-                },
+              child: _LedgerTypePickerPill(
+                selectedType: store.ledgerFilterType,
+                onSelected: store.setLedgerFilterType,
               ),
             ),
           ],
@@ -1071,3 +1051,211 @@ class _SmallChipBtn extends StatelessWidget {
     );
   }
 }
+
+class _LedgerTypePickerPill extends StatelessWidget {
+  const _LedgerTypePickerPill({
+    required this.selectedType,
+    required this.onSelected,
+  });
+
+  final String selectedType;
+  final ValueChanged<String> onSelected;
+
+  static const _options = <({String key, String label, String emoji})>[
+    (key: 'all', label: 'All Types', emoji: '🗂'),
+    (key: 'expense', label: 'Expenses', emoji: '🧾'),
+    (key: 'income', label: 'Income', emoji: '💰'),
+    (key: 'transfer', label: 'Transfers', emoji: '⇄'),
+    (key: 'spouse_transfer', label: 'Spouse Transfers', emoji: '🤝'),
+    (key: 'cc_payment', label: 'CC Payments', emoji: '💳'),
+    (key: 'untraced', label: 'Untraced Drift', emoji: '🔍'),
+  ];
+
+  ({String key, String label, String emoji}) _current() => _options.firstWhere(
+        (o) => o.key == selectedType,
+        orElse: () => _options.first,
+      );
+
+  Future<void> _openSheet(BuildContext context) async {
+    HapticFeedback.selectionClick();
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _LedgerTypePickerSheet(
+        options: _options,
+        selectedType: selectedType,
+      ),
+    );
+    if (picked != null) {
+      onSelected(picked);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final current = _current();
+    return KakeiboPressScale(
+      onTap: () => _openSheet(context),
+      scale: 0.98,
+      child: Container(
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: c.inputBg,
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(color: c.borderStrong),
+        ),
+        child: Row(
+          children: [
+            Text(current.emoji, style: const TextStyle(fontSize: 15)),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Type',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: NaivesTypography.uiText(
+                      context,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                      color: c.ink3,
+                    ),
+                  ),
+                  Text(
+                    current.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: NaivesTypography.uiText(
+                      context,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: c.ink,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 18,
+              color: c.ink2,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LedgerTypePickerSheet extends StatelessWidget {
+  const _LedgerTypePickerSheet({
+    required this.options,
+    required this.selectedType,
+  });
+
+  final List<({String key, String label, String emoji})> options;
+  final String selectedType;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(top: BorderSide(color: c.borderStrong)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: c.borderStrong,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Filter by Entry Type',
+                style: NaivesTypography.display(
+                  context,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: options.length,
+                  separatorBuilder: (_, _) =>
+                      Divider(height: 1, color: c.border),
+                  itemBuilder: (ctx, i) {
+                    final opt = options[i];
+                    final active = opt.key == selectedType;
+                    return InkWell(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        Navigator.of(ctx).pop(opt.key);
+                      },
+                      borderRadius: BorderRadius.circular(10),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 12,
+                        ),
+                        child: Row(
+                          children: [
+                            Text(
+                              opt.emoji,
+                              style: const TextStyle(fontSize: 16),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                opt.label,
+                                style: NaivesTypography.uiText(
+                                  context,
+                                  fontSize: 13.5,
+                                  fontWeight: active
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: active ? c.sage : c.ink,
+                                ),
+                              ),
+                            ),
+                            if (active)
+                              Icon(
+                                Icons.check_rounded,
+                                size: 18,
+                                color: c.sage,
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
