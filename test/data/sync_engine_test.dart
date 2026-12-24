@@ -419,10 +419,12 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
   }
 
   @override
-  Future<({bool reachable, bool supportsV45, int? serverNowMs})?>
+  Future<
+      ({bool reachable, bool supportsV45, int schemaVersion, int? serverNowMs})?>
       probeCloudHealth() async => (
             reachable: true,
             supportsV45: true,
+            schemaVersion: 51,
             serverNowMs: server._nowUtc().millisecondsSinceEpoch,
           );
 
@@ -1783,6 +1785,7 @@ void main() {
           onProbeHealth: () async => (
             reachable: true,
             supportsV45: false,
+            schemaVersion: 0,
             serverNowMs: DateTime.now().toUtc().millisecondsSinceEpoch,
           ),
           onFetchDelta: (table, hhId, sinceMs) async {
@@ -2014,8 +2017,9 @@ class _InterceptingGateway implements HouseholdSyncGateway {
 
   final HouseholdSyncGateway _inner;
   final Future<void> Function(String table, Map<String, dynamic> row) onUpsert;
-  final Future<({bool reachable, bool supportsV45, int? serverNowMs})?> Function()?
-      onProbeHealth;
+  final Future<
+      ({bool reachable, bool supportsV45, int schemaVersion, int? serverNowMs})?>
+      Function()? onProbeHealth;
   final Future<List<Map<String, dynamic>>> Function(
     String table,
     String householdId,
@@ -2057,7 +2061,9 @@ class _InterceptingGateway implements HouseholdSyncGateway {
           ? onFetchDelta!(table, householdId, sinceMs)
           : _inner.fetchDeltaRows(table: table, householdId: householdId, sinceMs: sinceMs);
   @override
-  Future<({bool reachable, bool supportsV45, int? serverNowMs})?> probeCloudHealth() =>
+  Future<
+      ({bool reachable, bool supportsV45, int schemaVersion, int? serverNowMs})?>
+      probeCloudHealth() =>
       onProbeHealth != null ? onProbeHealth!() : _inner.probeCloudHealth();
   @override
   Future<int?> fetchServerNowMs() => _inner.fetchServerNowMs();

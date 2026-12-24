@@ -51,10 +51,13 @@ class HouseholdIdentity {
 class SyncableTables {
   SyncableTables._();
 
-  /// FK-safe topological order for delta pull & outbox flush.
+  /// FK-safe topological order for delta pull & outbox flush (13 syncable tables).
   static const List<String> ordered = [
     'categories',
     'accounts',
+    'fixed_assets',
+    'loan_payables',
+    'savings_goals',
     'cicilan_plans',
     'transactions',
     'transaction_splits',
@@ -64,6 +67,47 @@ class SyncableTables {
     'reconciliation_logs',
     'monthly_closings',
   ];
+
+  /// Tables introduced in Supabase v5.1 (`docs/SUPABASE_V5_UPGRADE.sql`).
+  static const Set<String> v51Tables = {
+    'fixed_assets',
+    'loan_payables',
+    'savings_goals',
+  };
+
+  /// Columns added in Supabase v5.1 on pre-existing v4.5 tables.
+  /// Used to keep rolling upgrades safe when client runs ahead of live SQL.
+  static const Map<String, Set<String>> v51ColumnsByTable = {
+    'accounts': {'is_in_cash_pool', 'is_pool_master'},
+    'categories': {'is_essential'},
+    'transactions': {
+      'payment_source_tag',
+      'linked_loan_id',
+      'principal_idr',
+      'interest_idr',
+      'linked_asset_id',
+    },
+    'transaction_splits': {'category_id'},
+    'portfolio_holdings': {'rdn_account_id', 'last_price_updated_at'},
+    'portfolio_activities': {'tax_native', 'linked_tx_id'},
+  };
+
+  /// Strips v5.1+ columns when pushing to an older v4.5 remote server so
+  /// pre-upgrade rows continue syncing cleanly without HTTP 400 / 42703 errors.
+  static Map<String, dynamic> stripColumnsForSchemaVersion(
+    String table,
+    Map<String, dynamic> pgRow, {
+    required int schemaVersion,
+  }) {
+    if (schemaVersion >= 51) return pgRow;
+    final skipCols = v51ColumnsByTable[table];
+    if (skipCols == null || skipCols.isEmpty) return pgRow;
+    final out = Map<String, dynamic>.from(pgRow);
+    for (final col in skipCols) {
+      out.remove(col);
+    }
+    return out;
+  }
 
   static String primaryKeyColumn(String table) =>
       table == 'monthly_closings' ? 'period_ym' : 'id';
@@ -75,8 +119,11 @@ class SyncableTables {
 
   /// Boolean columns stored as INTEGER (0/1) in local SQLite and BOOLEAN in Postgres.
   static const Map<String, Set<String>> booleanColumnsByTable = {
-    'categories': {'is_core_living', 'is_archived'},
-    'accounts': {'is_archived'},
+    'categories': {'is_core_living', 'is_essential', 'is_archived'},
+    'accounts': {'is_archived', 'is_in_cash_pool', 'is_pool_master'},
+    'fixed_assets': {'is_archived'},
+    'loan_payables': {'is_paid_off'},
+    'savings_goals': {'is_archived'},
     'cicilan_plans': {'is_paid_off'},
     'transactions': {'is_untraced', 'is_reconciled', 'is_locked'},
     'recurring_rules': {'is_active'},
@@ -85,6 +132,9 @@ class SyncableTables {
 
   /// Text columns that are `NOT NULL DEFAULT ''` in Postgres but nullable in SQLite.
   static const Map<String, Set<String>> nonNullTextColumnsByTable = {
+    'fixed_assets': {'note'},
+    'loan_payables': {'lender', 'note'},
+    'savings_goals': {'note'},
     'transactions': {'note'},
     'portfolio_activities': {'note'},
     'reconciliation_logs': {'note'},

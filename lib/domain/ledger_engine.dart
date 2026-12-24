@@ -125,15 +125,58 @@ class SptExportBundle {
   int get totalKewajibanIdr => kewajibanCcCicilanIdr + kewajibanLoansIdr;
 }
 
+/// Derived non-CC loan payable position (zero drift: always recomputed from ledger).
+class LoanPosition {
+  const LoanPosition({
+    required this.loan,
+    required this.remainingPrincipalIdr,
+    required this.principalPaidIdr,
+    required this.interestPaidIdr,
+    required this.paymentCount,
+    required this.isEffectivelyPaidOff,
+  });
+
+  final LoanPayable loan;
+  final int remainingPrincipalIdr;
+  final int principalPaidIdr;
+  final int interestPaidIdr;
+  final int paymentCount;
+  final bool isEffectivelyPaidOff;
+}
+
+/// Fixed asset balance-sheet position with linked contra-loan netting.
+class FixedAssetPosition {
+  const FixedAssetPosition({
+    required this.asset,
+    required this.linkedLoanPrincipalIdr,
+    required this.netEquityIdr,
+    this.estimatedDepreciatedValueIdr,
+  });
+
+  final FixedAsset asset;
+  final int linkedLoanPrincipalIdr;
+  final int netEquityIdr;
+  final int? estimatedDepreciatedValueIdr;
+}
+
 class LedgerComputation {
   const LedgerComputation({
     required this.periodYm,
     this.lens = HouseholdLens.household,
     required this.positions,
     required this.liquidCashIdr,
+    this.pooledCashIdr = 0,
+    this.reserveCashIdr = 0,
     required this.rdnCashIdr,
     required this.shortTermDebtIdr,
+    this.shortTermPersonalPayablesIdr = 0,
     required this.longTermDebtIdr,
+    this.assetBackedDebtIdr = 0,
+    this.unsecuredLongTermDebtIdr = 0,
+    this.underwaterAssetDebtIdr = 0,
+    this.netFixedAssetEquityIdr = 0,
+    this.loanPositions = const {},
+    this.fixedAssetPositions = const {},
     required this.flipClearingBalanceIdr,
     required this.maxCcUtilizationPct,
     required this.holdingValuations,
@@ -146,18 +189,32 @@ class LedgerComputation {
     required this.totalInvestableLiabilitiesIdr,
     required this.investableNetWorthIdr,
     required this.fixedAssetsIdr,
+    this.totalAllLiabilitiesIdr = 0,
+    this.totalFamilyNetWorthIdr = 0,
     required this.idrExposureIdr,
     required this.usdExposureIdr,
     required this.allocationByClass,
     required this.incomeIdr,
+    this.earnedIncomeIdr = 0,
     required this.coreExpenseIdr,
     required this.familySupportIdr,
     required this.totalExpenseIdr,
+    this.livingAndInterestExpenseIdr = 0,
     required this.burnForFireIdr,
     required this.investedIdr,
+    this.grossInvestedIdr = 0,
+    this.rdnWithdrawnIdr = 0,
+    this.netInvestedIdr = 0,
+    this.debtPrincipalPaidIdr = 0,
+    this.loanInterestPaidIdr = 0,
+    this.capExAssetPurchaseIdr = 0,
     required this.surplusIdr,
+    this.economicSurplusIdr = 0,
+    this.freeCashFlowIdr = 0,
     required this.untracedAbsIdr,
     required this.savingsRateBps,
+    this.cashSavingsRateBps = 0,
+    this.coreFireSavingsRateBps = 0,
     required this.tracingAccuracyBps,
     required this.runwayMonthsX10,
     required this.grade,
@@ -174,9 +231,18 @@ class LedgerComputation {
   final HouseholdLens lens;
   final Map<String, AccountPosition> positions;
   final int liquidCashIdr;
+  final int pooledCashIdr;
+  final int reserveCashIdr;
   final int rdnCashIdr;
   final int shortTermDebtIdr;
+  final int shortTermPersonalPayablesIdr;
   final int longTermDebtIdr;
+  final int assetBackedDebtIdr;
+  final int unsecuredLongTermDebtIdr;
+  final int underwaterAssetDebtIdr;
+  final int netFixedAssetEquityIdr;
+  final Map<String, LoanPosition> loanPositions;
+  final Map<String, FixedAssetPosition> fixedAssetPositions;
   final int flipClearingBalanceIdr;
   final int maxCcUtilizationPct;
   final List<HoldingValuation> holdingValuations;
@@ -189,18 +255,32 @@ class LedgerComputation {
   final int totalInvestableLiabilitiesIdr;
   final int investableNetWorthIdr;
   final int fixedAssetsIdr;
+  final int totalAllLiabilitiesIdr;
+  final int totalFamilyNetWorthIdr;
   final int idrExposureIdr;
   final int usdExposureIdr;
   final Map<String, int> allocationByClass;
   final int incomeIdr;
+  final int earnedIncomeIdr;
   final int coreExpenseIdr;
   final int familySupportIdr;
   final int totalExpenseIdr;
+  final int livingAndInterestExpenseIdr;
   final int burnForFireIdr;
   final int investedIdr;
+  final int grossInvestedIdr;
+  final int rdnWithdrawnIdr;
+  final int netInvestedIdr;
+  final int debtPrincipalPaidIdr;
+  final int loanInterestPaidIdr;
+  final int capExAssetPurchaseIdr;
   final int surplusIdr;
+  final int economicSurplusIdr;
+  final int freeCashFlowIdr;
   final int untracedAbsIdr;
   final int savingsRateBps;
+  final int cashSavingsRateBps;
+  final int coreFireSavingsRateBps;
   final int tracingAccuracyBps;
   final int runwayMonthsX10;
   final String grade;
@@ -213,7 +293,10 @@ class LedgerComputation {
   final int eliminatedSpouseTransferIdr;
 
   int get netLiquidIdr => liquidCashIdr - shortTermDebtIdr;
+  int get netFreeLiquidCashIdr => liquidCashIdr - shortTermDebtIdr;
   double get savingsRatePct => savingsRateBps / 100.0;
+  double get cashSavingsRatePct => cashSavingsRateBps / 100.0;
+  double get coreFireSavingsRatePct => coreFireSavingsRateBps / 100.0;
   double get tracingAccuracyPct => tracingAccuracyBps / 100.0;
   double get runwayMonths => runwayMonthsX10 / 10.0;
 }
@@ -288,6 +371,40 @@ class NaivesLedgerEngine {
         .toList();
   }
 
+  static List<FixedAsset> filterFixedAssetsForLens({
+    required List<FixedAsset> assets,
+    required HouseholdLens lens,
+    String? currentUserId,
+  }) {
+    if (lens == HouseholdLens.household) return assets;
+    return assets
+        .where(
+          (a) => matchesOwnerLens(
+            ownerUserId: a.ownerUserId,
+            lens: lens,
+            currentUserId: currentUserId,
+          ),
+        )
+        .toList();
+  }
+
+  static List<LoanPayable> filterLoanPayablesForLens({
+    required List<LoanPayable> loans,
+    required HouseholdLens lens,
+    String? currentUserId,
+  }) {
+    if (lens == HouseholdLens.household) return loans;
+    return loans
+        .where(
+          (l) => matchesOwnerLens(
+            ownerUserId: l.ownerUserId,
+            lens: lens,
+            currentUserId: currentUserId,
+          ),
+        )
+        .toList();
+  }
+
   static List<LedgerTransaction> filterTransactionsForLens({
     required List<LedgerTransaction> transactions,
     required Set<String> visibleAccountIds,
@@ -321,6 +438,47 @@ class NaivesLedgerEngine {
     }).toList();
   }
 
+  static DateTime? _parseIsoDate(String? raw) {
+    if (raw == null || raw.length < 10) return null;
+    final y = int.tryParse(raw.substring(0, 4));
+    final m = int.tryParse(raw.substring(5, 7));
+    final d = int.tryParse(raw.substring(8, 10));
+    if (y == null || m == null || d == null) return null;
+    return DateTime.utc(y, m, d);
+  }
+
+  static int? _estimateDepreciatedValue(FixedAsset asset, String periodYm) {
+    if (asset.depreciationRateBps <= 0 || asset.purchasePriceIdr <= 0) {
+      return null;
+    }
+    final purchased = _parseIsoDate(asset.purchaseDate);
+    if (purchased == null) return null;
+    final endDay = WibClock.daysInMonth(periodYm);
+    final asOf = _parseIsoDate(WibClock.dateInYm(periodYm, endDay));
+    if (asOf == null) return null;
+    final days = asOf.difference(purchased).inDays;
+    if (days <= 0) return asset.purchasePriceIdr;
+    final years = days / 365.25;
+    final rate = (asset.depreciationRateBps.clamp(0, 10000)) / 10000.0;
+    final factor = math.pow(1.0 - rate, years).toDouble();
+    final val = (asset.purchasePriceIdr * factor).round();
+    return val < 0 ? 0 : val;
+  }
+
+  static bool _isCoreExpenseTx(
+    LedgerTransaction t,
+    Map<String, CategoryItem> categoryById,
+  ) {
+    if (t.txType == TxType.expense || t.txType == TxType.installmentBill) {
+      final cat = categoryById[t.categoryId];
+      final isFamily = t.ownerScope == OwnerScope.familySupport ||
+          t.categoryId == 'family' ||
+          (cat != null && !cat.isCoreLiving && cat.id == 'family');
+      return !isFamily;
+    }
+    return false;
+  }
+
   static LedgerComputation compute({
     required NaivesLedgerSnapshot snapshot,
     required String periodYm,
@@ -330,19 +488,43 @@ class NaivesLedgerEngine {
     final settings = snapshot.settings;
     final resolvedUserId = currentUserId ?? settings.ownerUserId;
     final categoryById = {for (final c in snapshot.categories) c.id: c};
+    final activeTransactions =
+        snapshot.transactions.where((t) => !t.isDeleted).toList();
+    final activeAccounts =
+        snapshot.accounts.where((a) => !a.isDeleted).toList();
+    final activeHoldings =
+        snapshot.holdings.where((h) => !h.isDeleted).toList();
+    final activeCicilan =
+        snapshot.cicilanPlans.where((c) => !c.isDeleted).toList();
+    final activeFixedAssets = snapshot.fixedAssets
+        .where((a) => !a.isDeleted && !a.isArchived)
+        .toList();
+    final activeLoans =
+        snapshot.loanPayables.where((l) => !l.isDeleted).toList();
+
     final visibleAccounts = filterAccountsForLens(
-      accounts: snapshot.accounts,
+      accounts: activeAccounts,
       lens: lens,
       currentUserId: resolvedUserId,
     );
     final visibleAccountIds = {for (final a in visibleAccounts) a.id};
     final visibleHoldings = filterHoldingsForLens(
-      holdings: snapshot.holdings,
+      holdings: activeHoldings,
+      lens: lens,
+      currentUserId: resolvedUserId,
+    );
+    final visibleFixedAssets = filterFixedAssetsForLens(
+      assets: activeFixedAssets,
+      lens: lens,
+      currentUserId: resolvedUserId,
+    );
+    final visibleLoans = filterLoanPayablesForLens(
+      loans: activeLoans,
       lens: lens,
       currentUserId: resolvedUserId,
     );
     final visibleTransactions = filterTransactionsForLens(
-      transactions: snapshot.transactions,
+      transactions: activeTransactions,
       visibleAccountIds: visibleAccountIds,
       lens: lens,
       currentUserId: resolvedUserId,
@@ -350,18 +532,19 @@ class NaivesLedgerEngine {
     final positions = <String, AccountPosition>{};
 
     // 1. Account balances with strict opening_balance_date cutoff anchor.
-    // Compute positions across ALL snapshot accounts so individual account lookup
+    // Compute positions across ALL active accounts so individual account lookup
     // never misses, while balance-sheet totals strictly sum `visibleAccounts`.
-    for (final a in snapshot.accounts) {
+    for (final a in activeAccounts) {
       final cutoff = a.openingBalanceDate;
 
       if (a.accountType == AccountType.cc) {
         var stmtDebt = a.openingBalanceIdr;
-        for (final t in snapshot.transactions) {
+        for (final t in activeTransactions) {
           if (t.txDate.compareTo(cutoff) < 0) continue;
 
           if (t.splits.isNotEmpty) {
             for (final sp in t.splits) {
+              if (sp.isDeleted) continue;
               if (sp.accountId == a.id) {
                 if (t.txType.isInflow) {
                   stmtDebt -= sp.amountIdr;
@@ -370,9 +553,15 @@ class NaivesLedgerEngine {
                 }
               }
             }
+            // Fix A2: always charge transaction fee to primary account on split tender.
+            if (t.feeIdr > 0 && t.accountId == a.id) {
+              stmtDebt += t.feeIdr;
+            }
           } else if (t.accountId == a.id) {
             if (t.txType == TxType.expense ||
-                t.txType == TxType.installmentBill) {
+                t.txType == TxType.installmentBill ||
+                t.txType == TxType.loanPayment ||
+                t.txType == TxType.assetPurchase) {
               stmtDebt += t.amountIdr + t.feeIdr;
             } else if (t.txType.isInflow) {
               // Refunds / cashback reduce statement debt cleanly (can go negative!).
@@ -387,7 +576,7 @@ class NaivesLedgerEngine {
         }
 
         var cicilanRem = 0;
-        for (final ci in snapshot.cicilanPlans) {
+        for (final ci in activeCicilan) {
           if (ci.ccAccountId == a.id && !ci.isPaidOff) {
             cicilanRem += ci.remainingPrincipalIdr;
           }
@@ -420,7 +609,7 @@ class NaivesLedgerEngine {
         );
       } else if (a.accountType == AccountType.loan) {
         var remaining = a.openingBalanceIdr;
-        for (final t in snapshot.transactions) {
+        for (final t in activeTransactions) {
           if (t.txDate.compareTo(cutoff) < 0) continue;
           if (t.toAccountId == a.id &&
               (t.txType == TxType.transfer || t.txType == TxType.ccPayment)) {
@@ -441,14 +630,19 @@ class NaivesLedgerEngine {
       } else {
         // bank | ewallet | cash | clearing | rdn
         var bal = a.openingBalanceIdr;
-        for (final t in snapshot.transactions) {
+        for (final t in activeTransactions) {
           if (t.txDate.compareTo(cutoff) < 0) continue;
 
           if (t.splits.isNotEmpty) {
             for (final sp in t.splits) {
+              if (sp.isDeleted) continue;
               if (sp.accountId == a.id) {
                 bal += t.txType.isInflow ? sp.amountIdr : -sp.amountIdr;
               }
+            }
+            // Fix A2: always deduct transaction fee from primary account on split tender.
+            if (t.feeIdr > 0 && t.accountId == a.id) {
+              bal -= t.feeIdr;
             }
           } else if (t.accountId == a.id) {
             if (t.txType.isInflow) {
@@ -456,7 +650,8 @@ class NaivesLedgerEngine {
             } else if (t.txType == TxType.reconciliationAdj) {
               bal += t.reconciliationSignedDeltaIdr;
             } else {
-              // expense, transfer, spouse_transfer, cc_payment, investment_funding, rdn_withdrawal
+              // expense, transfer, spouse_transfer, cc_payment, loan_payment,
+              // asset_purchase, investment_funding, rdn_withdrawal
               bal -= (t.amountIdr + t.feeIdr);
             }
           }
@@ -480,12 +675,14 @@ class NaivesLedgerEngine {
       }
     }
 
-    // 2. Balance-sheet buckets (strictly excluding fixed_asset from Investable FIRE Net Worth).
+    // 2. Balance-sheet buckets (Liquid Cash Pool vs Reserves, CC, legacy Loans & Fixed Assets).
     var liquidCash = 0;
+    var pooledCash = 0;
+    var reserveCash = 0;
     var rdnCash = 0;
     var shortTermDebt = 0;
     var longTermDebt = 0;
-    var fixedAssets = 0;
+    var legacyFixedAssets = 0;
     var flipBal = 0;
     var maxCcUtil = 0;
 
@@ -500,16 +697,126 @@ class NaivesLedgerEngine {
         case AccountType.clearing:
           flipBal += p.balanceIdr;
           liquidCash += p.balanceIdr;
+          if (a.isInCashPool) {
+            pooledCash += p.balanceIdr;
+          } else {
+            reserveCash += p.balanceIdr;
+          }
         case AccountType.bank:
         case AccountType.ewallet:
         case AccountType.cash:
           liquidCash += p.balanceIdr;
+          if (a.isInCashPool) {
+            pooledCash += p.balanceIdr;
+          } else {
+            reserveCash += p.balanceIdr;
+          }
         case AccountType.fixedAsset:
-          fixedAssets += p.balanceIdr;
+          legacyFixedAssets += p.balanceIdr;
         case AccountType.loan:
           longTermDebt += p.balanceIdr;
       }
     }
+
+    // 2b. Derived v5.1 Loan Payables (zero drift: recomputed directly from ledger transactions).
+    final principalPaidByLoan = <String, int>{};
+    final interestPaidByLoan = <String, int>{};
+    final paymentCountByLoan = <String, int>{};
+    for (final t in activeTransactions) {
+      if (t.txType != TxType.loanPayment) continue;
+      final loanId = t.linkedLoanId;
+      if (loanId == null || loanId.isEmpty) continue;
+      final hasSplit = t.principalIdr > 0 || t.interestIdr > 0;
+      final pPaid = hasSplit ? t.principalIdr : t.amountIdr;
+      final iPaid = hasSplit ? t.interestIdr : 0;
+      principalPaidByLoan[loanId] = (principalPaidByLoan[loanId] ?? 0) + pPaid;
+      interestPaidByLoan[loanId] = (interestPaidByLoan[loanId] ?? 0) + iPaid;
+      paymentCountByLoan[loanId] = (paymentCountByLoan[loanId] ?? 0) + 1;
+    }
+
+    final loanPositions = <String, LoanPosition>{};
+    for (final loan in activeLoans) {
+      final pPaid = principalPaidByLoan[loan.id] ?? 0;
+      final iPaid = interestPaidByLoan[loan.id] ?? 0;
+      final count = paymentCountByLoan[loan.id] ?? 0;
+      final rem = loan.isPaidOff
+          ? 0
+          : math.max(0, loan.initialPrincipalIdr - pPaid);
+      loanPositions[loan.id] = LoanPosition(
+        loan: loan,
+        remainingPrincipalIdr: rem,
+        principalPaidIdr: pPaid,
+        interestPaidIdr: iPaid,
+        paymentCount: count,
+        isEffectivelyPaidOff: loan.isPaidOff || rem <= 0,
+      );
+    }
+
+    // 2c. Fixed Assets + Q4A CPA Collateral Netting.
+    // Asset-linked loans net against the linked asset's fair value first;
+    // any underwater excess + 100% of unlinked loans hit Investable FIRE Net Worth.
+    final visibleAssetById = {for (final a in visibleFixedAssets) a.id: a};
+    final linkedLoanSumAllAssets = <String, int>{};
+    for (final loan in activeLoans) {
+      final lp = loanPositions[loan.id]!;
+      if (lp.isEffectivelyPaidOff || lp.remainingPrincipalIdr <= 0) continue;
+      final assetId = loan.linkedAssetId;
+      if (assetId != null && assetId.isNotEmpty) {
+        linkedLoanSumAllAssets[assetId] =
+            (linkedLoanSumAllAssets[assetId] ?? 0) + lp.remainingPrincipalIdr;
+      }
+    }
+
+    final fixedAssetPositions = <String, FixedAssetPosition>{};
+    for (final asset in activeFixedAssets) {
+      final linkedDebt = linkedLoanSumAllAssets[asset.id] ?? 0;
+      fixedAssetPositions[asset.id] = FixedAssetPosition(
+        asset: asset,
+        linkedLoanPrincipalIdr: linkedDebt,
+        netEquityIdr: asset.currentValueIdr - linkedDebt,
+        estimatedDepreciatedValueIdr:
+            _estimateDepreciatedValue(asset, periodYm),
+      );
+    }
+
+    var shortTermPersonalPayables = 0;
+    var unsecuredLongTermDebt = 0;
+    var assetBackedDebt = 0;
+    final linkedLoanSumVisible = <String, int>{};
+    for (final loan in visibleLoans) {
+      final lp = loanPositions[loan.id]!;
+      if (lp.isEffectivelyPaidOff || lp.remainingPrincipalIdr <= 0) continue;
+      final rem = lp.remainingPrincipalIdr;
+      final assetId = loan.linkedAssetId;
+      if (assetId != null && visibleAssetById.containsKey(assetId)) {
+        assetBackedDebt += rem;
+        linkedLoanSumVisible[assetId] =
+            (linkedLoanSumVisible[assetId] ?? 0) + rem;
+      } else if (loan.maturityTier == MaturityTier.shortTerm) {
+        shortTermPersonalPayables += rem;
+      } else {
+        unsecuredLongTermDebt += rem;
+      }
+    }
+
+    shortTermDebt += shortTermPersonalPayables;
+    longTermDebt += unsecuredLongTermDebt;
+
+    var fixedAssetsV5 = 0;
+    var underwaterAssetDebt = 0;
+    var positiveFixedAssetEquity = 0;
+    for (final asset in visibleFixedAssets) {
+      fixedAssetsV5 += asset.currentValueIdr;
+      final linkedDebt = linkedLoanSumVisible[asset.id] ?? 0;
+      if (linkedDebt > asset.currentValueIdr) {
+        underwaterAssetDebt += (linkedDebt - asset.currentValueIdr);
+      } else {
+        positiveFixedAssetEquity += (asset.currentValueIdr - linkedDebt);
+      }
+    }
+
+    final fixedAssets = legacyFixedAssets + fixedAssetsV5;
+    final netFixedAssetEquity = legacyFixedAssets + positiveFixedAssetEquity;
 
     // 3. Portfolio valuation separating Market P&L vs FX P&L via frozen trade_fx_rate.
     final holdingValuations = <HoldingValuation>[];
@@ -565,22 +872,30 @@ class NaivesLedgerEngine {
 
     final portfolioTotal = holdingsMv + rdnCash;
     final totalInvestableAssets = liquidCash + portfolioTotal;
-    final totalInvestableLiabilities = shortTermDebt + longTermDebt;
+    final totalInvestableLiabilities =
+        shortTermDebt + longTermDebt + underwaterAssetDebt;
     final investableNetWorth =
         totalInvestableAssets - totalInvestableLiabilities;
+    final totalAllLiabilities = shortTermDebt + longTermDebt + assetBackedDebt;
+    final totalFamilyNetWorth =
+        liquidCash + portfolioTotal + fixedAssets - totalAllLiabilities;
 
     // 4. Strict YYYY-MM period cashflow aggregation with inter-spouse elimination.
     var income = 0;
     var coreExp = 0;
     var familyExp = 0;
-    var invested = 0;
+    var grossInvested = 0;
+    var rdnWithdrawn = 0;
+    var debtPrincipalPaid = 0;
+    var loanInterestPaid = 0;
+    var capExAssetPurchase = 0;
     var untracedAbs = 0;
     var spouseOut = 0;
     var spouseIn = 0;
     var eliminatedSpouse = 0;
     final catSpend = <String, int>{};
 
-    for (final t in snapshot.transactions) {
+    for (final t in activeTransactions) {
       if (!t.txDate.startsWith(periodYm)) continue;
 
       if (t.txType == TxType.spouseTransfer) {
@@ -624,7 +939,7 @@ class NaivesLedgerEngine {
       if (lens != HouseholdLens.household) {
         if (t.splits.isNotEmpty) {
           effectiveAmount = t.splits
-              .where((sp) => visibleAccountIds.contains(sp.accountId))
+              .where((sp) => !sp.isDeleted && visibleAccountIds.contains(sp.accountId))
               .fold(0, (s, sp) => s + sp.amountIdr);
           includeFee = visibleAccountIds.contains(t.accountId);
           if (effectiveAmount == 0 && (!includeFee || t.feeIdr == 0)) continue;
@@ -637,17 +952,39 @@ class NaivesLedgerEngine {
         income += effectiveAmount;
       } else if (t.txType == TxType.expense ||
           t.txType == TxType.installmentBill) {
-        final cat = categoryById[t.categoryId];
-        final isFamily = t.ownerScope == OwnerScope.familySupport ||
-            t.categoryId == 'family' ||
-            (cat != null && !cat.isCoreLiving && cat.id == 'family');
-        if (isFamily) {
-          familyExp += effectiveAmount;
-        } else {
+        final isCore = _isCoreExpenseTx(t, categoryById);
+        if (isCore) {
           coreExp += effectiveAmount;
+        } else {
+          familyExp += effectiveAmount;
         }
         catSpend[t.categoryId] =
             (catSpend[t.categoryId] ?? 0) + effectiveAmount;
+      } else if (t.txType == TxType.loanPayment) {
+        // Principal repayment reduces debt (Net Worth neutral);
+        // interest is true economic cost and hits core living expenses.
+        final hasSplit = t.principalIdr > 0 || t.interestIdr > 0;
+        final int pAmt;
+        final int iAmt;
+        if (!hasSplit) {
+          pAmt = effectiveAmount;
+          iAmt = 0;
+        } else if (effectiveAmount == t.amountIdr || t.amountIdr == 0) {
+          pAmt = t.principalIdr;
+          iAmt = t.interestIdr;
+        } else {
+          iAmt = ((t.interestIdr * effectiveAmount) / t.amountIdr).round();
+          pAmt = math.max(0, effectiveAmount - iAmt);
+        }
+        debtPrincipalPaid += pAmt;
+        loanInterestPaid += iAmt;
+        if (iAmt > 0) {
+          coreExp += iAmt;
+          catSpend['loan_interest'] = (catSpend['loan_interest'] ?? 0) + iAmt;
+        }
+      } else if (t.txType == TxType.assetPurchase) {
+        // CapEx stays out of living expenses so buying a laptop/car doesn't break burn.
+        capExAssetPurchase += effectiveAmount;
       } else if (t.txType == TxType.reconciliationAdj) {
         if (t.isUntraced) {
           untracedAbs += effectiveAmount;
@@ -659,7 +996,10 @@ class NaivesLedgerEngine {
           catSpend['reconcile'] = (catSpend['reconcile'] ?? 0) + absDrift;
         }
       } else if (t.txType == TxType.investmentFunding) {
-        invested += effectiveAmount;
+        grossInvested += effectiveAmount;
+      } else if (t.txType == TxType.rdnWithdrawal) {
+        // Fix P5: net RDN withdrawals out of investedIdr.
+        rdnWithdrawn += effectiveAmount;
       }
 
       if (includeFee && t.feeIdr > 0) {
@@ -668,36 +1008,64 @@ class NaivesLedgerEngine {
       }
     }
 
+    final netInvested = grossInvested - rdnWithdrawn;
     final totalExp = coreExp + familyExp;
-    final burnForFire = settings.excludeFamilyFromFire ? coreExp : totalExp;
     final surplus = income - totalExp;
+    final earnedIncome = income - spouseIn;
+    final livingAndInterestExp = totalExp - spouseOut;
+    final economicSurplus = earnedIncome - livingAndInterestExp;
+    final burnForFire =
+        settings.excludeFamilyFromFire ? coreExp : livingAndInterestExp;
+    final freeCashFlow =
+        surplus - debtPrincipalPaid - netInvested - capExAssetPurchase;
 
     // 5. Evaluation Scorecard (exact integer basis points & tenths of months).
-    final savingsRateBps = income > 0
-        ? (((income - burnForFire) * 10000) / income).round().clamp(-10000, 10000)
+    // Fix A4: separate truthful cash & core FIRE savings rates excluding spouse transfers.
+    final cashSavingsRateBps = earnedIncome > 0
+        ? (((earnedIncome - livingAndInterestExp) * 10000) / earnedIncome)
+            .round()
+            .clamp(-10000, 10000)
         : 0;
+    final coreFireSavingsRateBps = earnedIncome > 0
+        ? (((earnedIncome - burnForFire) * 10000) / earnedIncome)
+            .round()
+            .clamp(-10000, 10000)
+        : 0;
+    final savingsRateBps = coreFireSavingsRateBps;
     final tracingAccuracyBps = totalExp > 0
         ? (((totalExp - untracedAbs) * 10000) / totalExp)
             .round()
             .clamp(0, 10000)
         : 10000;
 
-    // 3-month rolling core burn for Emergency Runway.
-    final prior3 = snapshot.monthlyClosings
-        .where((c) => c.periodYm.compareTo(periodYm) < 0)
+    // Fix A3: Emergency Runway uses up to 3 prior closed months (no partial current month).
+    // If < 2 closed months exist, fall back to trailing-30-day core expense ending on the
+    // latest tx date in `periodYm` (or `settings.coreMonthlyBudgetIdr`).
+    final priorClosed = snapshot.monthlyClosings
+        .where((c) => !c.isDeleted && c.periodYm.compareTo(periodYm) < 0 && c.coreExpenseIdr > 0)
         .toList()
       ..sort((a, b) => b.periodYm.compareTo(a.periodYm));
-    final burnSamples = <int>[
-      for (final c in prior3.take(2))
-        if (c.coreExpenseIdr > 0) c.coreExpenseIdr,
-      if (coreExp > 0) coreExp else settings.coreMonthlyBudgetIdr,
-    ];
-    final avgCoreBurn = burnSamples.isEmpty
-        ? math.max(1, settings.coreMonthlyBudgetIdr)
-        : math.max(
-            1,
-            (burnSamples.reduce((a, b) => a + b) / burnSamples.length).round(),
-          );
+    final int avgCoreBurn;
+    if (priorClosed.length >= 2) {
+      final sample = priorClosed.take(3).toList();
+      final sum = sample.fold<int>(0, (s, c) => s + c.coreExpenseIdr);
+      avgCoreBurn = math.max(1, (sum / sample.length).round());
+    } else {
+      final trailing30 = _computeTrailing30DayCoreBurn(
+        transactions: visibleTransactions,
+        visibleAccountIds: visibleAccountIds,
+        lens: lens,
+        periodYm: periodYm,
+        categoryById: categoryById,
+      );
+      if (trailing30 > 0) {
+        avgCoreBurn = trailing30;
+      } else if (priorClosed.isNotEmpty) {
+        avgCoreBurn = math.max(1, priorClosed.first.coreExpenseIdr);
+      } else {
+        avgCoreBurn = math.max(1, settings.coreMonthlyBudgetIdr);
+      }
+    }
     final netLiquid = liquidCash - shortTermDebt;
     final runwayX10 = netLiquid <= 0
         ? 0
@@ -725,7 +1093,9 @@ class NaivesLedgerEngine {
       currentCatSpend: catSpend,
     );
 
-    final fireTarget = settings.fireAnnualExpenseIdr * 25;
+    // Fix A8: Configurable FIRE Safe Withdrawal Rate (3.0%..4.0%, default 3.5%).
+    final swrBps = settings.fireSwrBps.clamp(300, 400);
+    final fireTarget = ((settings.fireAnnualExpenseIdr * 10000) / swrBps).round();
     final firePct = fireTarget > 0
         ? ((investableNetWorth / fireTarget) * 100.0).clamp(0.0, 100.0)
         : 0.0;
@@ -735,9 +1105,18 @@ class NaivesLedgerEngine {
       lens: lens,
       positions: positions,
       liquidCashIdr: liquidCash,
+      pooledCashIdr: pooledCash,
+      reserveCashIdr: reserveCash,
       rdnCashIdr: rdnCash,
       shortTermDebtIdr: shortTermDebt,
+      shortTermPersonalPayablesIdr: shortTermPersonalPayables,
       longTermDebtIdr: longTermDebt,
+      assetBackedDebtIdr: assetBackedDebt,
+      unsecuredLongTermDebtIdr: unsecuredLongTermDebt,
+      underwaterAssetDebtIdr: underwaterAssetDebt,
+      netFixedAssetEquityIdr: netFixedAssetEquity,
+      loanPositions: loanPositions,
+      fixedAssetPositions: fixedAssetPositions,
       flipClearingBalanceIdr: flipBal,
       maxCcUtilizationPct: maxCcUtil,
       holdingValuations: holdingValuations,
@@ -750,21 +1129,35 @@ class NaivesLedgerEngine {
       totalInvestableLiabilitiesIdr: totalInvestableLiabilities,
       investableNetWorthIdr: investableNetWorth,
       fixedAssetsIdr: fixedAssets,
+      totalAllLiabilitiesIdr: totalAllLiabilities,
+      totalFamilyNetWorthIdr: totalFamilyNetWorth,
       idrExposureIdr: idrExposure,
       usdExposureIdr: usdExposure,
       allocationByClass: alloc,
       incomeIdr: income,
+      earnedIncomeIdr: earnedIncome,
       coreExpenseIdr: coreExp,
       familySupportIdr: familyExp,
       totalExpenseIdr: totalExp,
+      livingAndInterestExpenseIdr: livingAndInterestExp,
       burnForFireIdr: burnForFire,
-      investedIdr: invested,
+      investedIdr: netInvested,
+      grossInvestedIdr: grossInvested,
+      rdnWithdrawnIdr: rdnWithdrawn,
+      netInvestedIdr: netInvested,
+      debtPrincipalPaidIdr: debtPrincipalPaid,
+      loanInterestPaidIdr: loanInterestPaid,
+      capExAssetPurchaseIdr: capExAssetPurchase,
       surplusIdr: surplus,
+      economicSurplusIdr: economicSurplus,
+      freeCashFlowIdr: freeCashFlow,
       untracedAbsIdr: untracedAbs,
       spouseTransferOutIdr: spouseOut,
       spouseTransferInIdr: spouseIn,
       eliminatedSpouseTransferIdr: eliminatedSpouse,
       savingsRateBps: savingsRateBps,
+      cashSavingsRateBps: cashSavingsRateBps,
+      coreFireSavingsRateBps: coreFireSavingsRateBps,
       tracingAccuracyBps: tracingAccuracyBps,
       runwayMonthsX10: runwayX10,
       grade: grade,
@@ -773,6 +1166,70 @@ class NaivesLedgerEngine {
       fireTargetIdr: fireTarget,
       fireProgressPct: firePct,
     );
+  }
+
+  static int _computeTrailing30DayCoreBurn({
+    required List<LedgerTransaction> transactions,
+    required Set<String> visibleAccountIds,
+    required HouseholdLens lens,
+    required String periodYm,
+    required Map<String, CategoryItem> categoryById,
+  }) {
+    String? latestDateStr;
+    for (final t in transactions) {
+      if (t.isDeleted || !t.txDate.startsWith(periodYm)) continue;
+      if (latestDateStr == null || t.txDate.compareTo(latestDateStr) > 0) {
+        latestDateStr = t.txDate;
+      }
+    }
+    final latestDt = _parseIsoDate(latestDateStr);
+    if (latestDt == null) return 0;
+    final startStr = WibClock.formatIsoDate(
+      latestDt.subtract(const Duration(days: 29)),
+    );
+    final endStr = WibClock.formatIsoDate(latestDt);
+    var burn = 0;
+    for (final t in transactions) {
+      if (t.isDeleted) continue;
+      if (t.txDate.compareTo(startStr) < 0 || t.txDate.compareTo(endStr) > 0) {
+        continue;
+      }
+      if (t.txType == TxType.spouseTransfer) {
+        if (t.feeIdr > 0 &&
+            (lens == HouseholdLens.household ||
+                visibleAccountIds.contains(t.accountId))) {
+          burn += t.feeIdr;
+        }
+        continue;
+      }
+      var effectiveAmount = t.amountIdr;
+      var includeFee = true;
+      if (lens != HouseholdLens.household) {
+        if (t.splits.isNotEmpty) {
+          effectiveAmount = t.splits
+              .where((sp) => !sp.isDeleted && visibleAccountIds.contains(sp.accountId))
+              .fold(0, (s, sp) => s + sp.amountIdr);
+          includeFee = visibleAccountIds.contains(t.accountId);
+          if (effectiveAmount == 0 && (!includeFee || t.feeIdr == 0)) continue;
+        } else if (!visibleAccountIds.contains(t.accountId)) {
+          continue;
+        }
+      }
+      if (_isCoreExpenseTx(t, categoryById)) {
+        burn += effectiveAmount;
+      } else if (t.txType == TxType.loanPayment) {
+        if (t.interestIdr > 0) {
+          burn += (effectiveAmount == t.amountIdr || t.amountIdr == 0)
+              ? t.interestIdr
+              : ((t.interestIdr * effectiveAmount) / t.amountIdr).round();
+        }
+      } else if (t.txType == TxType.reconciliationAdj) {
+        final signed = t.reconciliationSignedDeltaIdr;
+        if (signed < 0) burn += signed.abs();
+      }
+      if (includeFee && t.feeIdr > 0) burn += t.feeIdr;
+    }
+    return burn;
   }
 
   static List<MomCategoryDrift> _computeMomCategoryDrift({
@@ -937,7 +1394,7 @@ class NaivesLedgerEngine {
     final investments = computed.holdingsMarketValueIdr;
     final fixedAssets = computed.fixedAssetsIdr;
     final ccCicilan = computed.shortTermDebtIdr;
-    final loans = computed.longTermDebtIdr;
+    final loans = computed.longTermDebtIdr + computed.assetBackedDebtIdr;
 
     String esc(String s) => '"${s.replaceAll('"', '""')}"';
 
@@ -945,7 +1402,7 @@ class NaivesLedgerEngine {
       'Section,Category,Name,Institution_Or_Broker,As_Of_Date,Value_IDR\n',
     );
     for (final a in snapshot.accounts) {
-      if (a.isArchived) continue;
+      if (a.isArchived || a.isDeleted) continue;
       final bal = computed.positions[a.id]?.balanceIdr ?? 0;
       if (a.accountType == AccountType.bank ||
           a.accountType == AccountType.ewallet ||
@@ -968,6 +1425,26 @@ class NaivesLedgerEngine {
           'Kewajiban,Pinjaman_Jangka_Panjang,${esc(a.name)},${esc(a.institution)},$asOfDate,$bal',
         );
       }
+    }
+    for (final fa in snapshot.fixedAssets) {
+      if (fa.isArchived || fa.isDeleted) continue;
+      final code = (fa.sptCode != null && fa.sptCode!.isNotEmpty)
+          ? fa.sptCode!
+          : fa.assetCategory.defaultSptCode;
+      csv.writeln(
+        'Harta,Aset_Tetap_${code}_${fa.assetCategory.dbValue},'
+        '${esc(fa.name)},${esc(fa.assetCategory.label)},$asOfDate,${fa.currentValueIdr}',
+      );
+    }
+    for (final lp in computed.loanPositions.values) {
+      if (lp.isEffectivelyPaidOff || lp.remainingPrincipalIdr <= 0) continue;
+      final category = lp.loan.maturityTier == MaturityTier.shortTerm
+          ? 'Utang_Jangka_Pendek_${lp.loan.loanType.dbValue}'
+          : 'Pinjaman_${lp.loan.loanType.dbValue}';
+      csv.writeln(
+        'Kewajiban,$category,'
+        '${esc(lp.loan.name)},${esc(lp.loan.lender)},$asOfDate,${lp.remainingPrincipalIdr}',
+      );
     }
     for (final hv in computed.holdingValuations) {
       csv.writeln(
@@ -996,10 +1473,10 @@ class NaivesLedgerEngine {
       ..writeln()
       ..writeln('## Daftar Kewajiban')
       ..writeln(
-        '- **Kartu Kredit & Unbilled Cicilan:** ${IdrFormatters.formatRp(ccCicilan)}',
+        '- **Kartu Kredit, Cicilan & Utang Jangka Pendek:** ${IdrFormatters.formatRp(ccCicilan)}',
       )
       ..writeln(
-        '- **Pinjaman Jangka Panjang:** ${IdrFormatters.formatRp(loans)}',
+        '- **Pinjaman Jangka Panjang & Aset:** ${IdrFormatters.formatRp(loans)}',
       )
       ..writeln(
         '- **Total Kewajiban:** ${IdrFormatters.formatRp(ccCicilan + loans)}',
@@ -1010,7 +1487,7 @@ class NaivesLedgerEngine {
         '- **Investable FIRE Net Worth (Excl. Fixed Assets):** ${IdrFormatters.formatRp(computed.investableNetWorthIdr)}',
       )
       ..writeln(
-        '- **Total SPT Net Worth (Incl. Fixed Assets):** ${IdrFormatters.formatRp(computed.investableNetWorthIdr + fixedAssets)}',
+        '- **Total SPT Net Worth (Incl. Fixed Assets):** ${IdrFormatters.formatRp(computed.totalFamilyNetWorthIdr)}',
       );
 
     return SptExportBundle(

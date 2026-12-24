@@ -297,17 +297,21 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
   }
 
   @override
-  Future<({bool reachable, bool supportsV45, int? serverNowMs})?>
+  Future<
+      ({bool reachable, bool supportsV45, int schemaVersion, int? serverNowMs})?>
       probeCloudHealth() async {
     if (!isConfigured) return null;
     try {
       final res = await _client.rpc<dynamic>('health_ping');
       if (res is Map) {
         final rawMs = res['server_now_ms'];
+        final rawSchema = res['schema_version'];
         if (rawMs is num) {
+          final parsedSchema = rawSchema is num ? rawSchema.toInt() : 45;
           return (
             reachable: true,
             supportsV45: true,
+            schemaVersion: parsedSchema,
             serverNowMs: rawMs.toInt(),
           );
         }
@@ -319,10 +323,16 @@ class SupabaseHouseholdGateway implements HouseholdSyncGateway {
         return (
           reachable: true,
           supportsV45: false,
+          schemaVersion: 0,
           serverNowMs: parsedMs,
         );
       }
-      return (reachable: true, supportsV45: false, serverNowMs: null);
+      return (
+        reachable: true,
+        supportsV45: false,
+        schemaVersion: 0,
+        serverNowMs: null,
+      );
     } catch (_) {
       return null;
     }

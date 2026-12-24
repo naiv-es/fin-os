@@ -200,6 +200,35 @@ class NaivesStore extends ChangeNotifier {
         currentUserId: currentUserId,
       );
 
+  bool get needsV51SqlUpgrade => syncEngine.needsV51SqlUpgrade;
+
+  List<FixedAsset> get visibleFixedAssets =>
+      NaivesLedgerEngine.filterFixedAssetsForLens(
+        assets: snapshot.fixedAssets,
+        lens: _activeLens,
+        currentUserId: currentUserId,
+      );
+
+  List<LoanPayable> get visibleLoanPayables =>
+      NaivesLedgerEngine.filterLoanPayablesForLens(
+        loans: snapshot.loanPayables,
+        lens: _activeLens,
+        currentUserId: currentUserId,
+      );
+
+  List<SavingsGoal> get visibleSavingsGoals {
+    if (_activeLens == HouseholdLens.household) return snapshot.savingsGoals;
+    return snapshot.savingsGoals
+        .where(
+          (g) => NaivesLedgerEngine.matchesOwnerLens(
+            ownerUserId: g.ownerUserId,
+            lens: _activeLens,
+            currentUserId: currentUserId,
+          ),
+        )
+        .toList();
+  }
+
   int get tabIndex => _tabIndex;
   int get cashSubIndex => _cashSubIndex;
   int get toolsSubIndex => _toolsSubIndex;
@@ -688,6 +717,97 @@ class NaivesStore extends ChangeNotifier {
       activity: activity,
       liveUsdIdr: settings.usdIdr,
     );
+    await reload();
+  }
+
+  // --- v5.1 POOLED CASH, FIXED ASSETS, LOAN PAYABLES & SAVINGS GOALS ---
+  Future<Account> ensureMainCashPoolAccount() async {
+    final pool = await repository.ensureMainCashPoolAccount(
+      userKey: currentUserId ?? identity.selfName,
+      ownerUserId: currentUserId,
+    );
+    await reload();
+    return pool;
+  }
+
+  Future<void> saveFixedAsset(FixedAsset asset) async {
+    await repository.upsertFixedAsset(asset);
+    await reload();
+  }
+
+  Future<void> deleteFixedAsset(String assetId) async {
+    await repository.deleteFixedAsset(assetId);
+    await reload();
+  }
+
+  Future<({FixedAsset asset, LoanPayable? loan, LedgerTransaction? tx})>
+      createFixedAssetWithAcquisition({
+    required FixedAsset asset,
+    required FixedAssetAcquisitionMode mode,
+    String? paymentAccountId,
+    String? paymentSourceTag,
+    LoanPayable? loan,
+    int downPaymentIdr = 0,
+  }) async {
+    final result = await repository.createFixedAssetWithAcquisition(
+      asset: asset,
+      mode: mode,
+      paymentAccountId: paymentAccountId,
+      paymentSourceTag: paymentSourceTag,
+      loan: loan,
+      downPaymentIdr: downPaymentIdr,
+    );
+    await reload();
+    return result;
+  }
+
+  Future<void> saveLoanPayable(LoanPayable loan) async {
+    await repository.upsertLoanPayable(loan);
+    await reload();
+  }
+
+  Future<void> deleteLoanPayable(String loanId) async {
+    await repository.deleteLoanPayable(loanId);
+    await reload();
+  }
+
+  Future<LedgerTransaction> recordLoanPayment({
+    required String loanId,
+    required String fromAccountId,
+    required int amountIdr,
+    required int principalIdr,
+    required int interestIdr,
+    int feeIdr = 0,
+    required String txDate,
+    String? merchant,
+    String note = '',
+    String? paymentSourceTag,
+    RecordVisibility? visibility,
+  }) async {
+    final tx = await repository.recordLoanPayment(
+      loanId: loanId,
+      fromAccountId: fromAccountId,
+      amountIdr: amountIdr,
+      principalIdr: principalIdr,
+      interestIdr: interestIdr,
+      feeIdr: feeIdr,
+      txDate: txDate,
+      merchant: merchant,
+      note: note,
+      paymentSourceTag: paymentSourceTag,
+      visibility: visibility,
+    );
+    await reload(checkAnomalies: true);
+    return tx;
+  }
+
+  Future<void> saveSavingsGoal(SavingsGoal goal) async {
+    await repository.upsertSavingsGoal(goal);
+    await reload();
+  }
+
+  Future<void> deleteSavingsGoal(String goalId) async {
+    await repository.deleteSavingsGoal(goalId);
     await reload();
   }
 

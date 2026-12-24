@@ -59,6 +59,7 @@ class SyncEngine {
   bool _syncInProgress = false;
   bool _realtimeDropped = false;
   bool _schemaOutdated = false;
+  int _cloudSchemaVersion = 0;
   Timer? _debouncePushTimer;
   StreamSubscription<RemoteChangeEvent>? _realtimeSub;
 
@@ -69,6 +70,9 @@ class SyncEngine {
   int get serverClockOffsetMs => _serverClockOffsetMs;
   int get ledgerEpoch => _ledgerEpoch;
   bool get schemaOutdated => _schemaOutdated;
+  int get cloudSchemaVersion => _cloudSchemaVersion;
+  bool get needsV51SqlUpgrade =>
+      _cloudSchemaVersion > 0 && _cloudSchemaVersion < 51;
   Map<String, int> get syncCursors => Map.unmodifiable(_syncCursors);
   Map<String, String> get memberNames => Map.unmodifiable(_memberNames);
   int get lifecycleResumedCount => _lifecycleResumedCount;
@@ -103,7 +107,7 @@ class SyncEngine {
     await _bindSession(restored, runInitialSync: true);
   }
 
-  /// Probes live Supabase health & v4.5 schema support, calibrating server clock offset.
+  /// Probes live Supabase health & v4.5/v5.1 schema support, calibrating server clock offset.
   /// Returns `false` when the remote DB is reachable but missing v4.5 columns/RPC updates.
   Future<bool> _refreshCloudHealthAndClock() async {
     final probe = await gateway.probeCloudHealth();
@@ -116,6 +120,7 @@ class SyncEngine {
           SyncableTables.clampClockOffsetMs(probe.serverNowMs! - clientNow);
     }
     _schemaOutdated = !probe.supportsV45;
+    _cloudSchemaVersion = probe.schemaVersion;
     return probe.supportsV45;
   }
 
@@ -322,6 +327,9 @@ class SyncEngine {
       final skipIdsByTable = <String, Set<String>>{};
       try {
         for (final table in SyncableTables.ordered) {
+          if (needsV51SqlUpgrade && SyncableTables.v51Tables.contains(table)) {
+            continue;
+          }
           final keyCol = SyncableTables.primaryKeyColumn(table);
           final remoteRows = await gateway.fetchDeltaRows(
             table: table,
@@ -483,6 +491,7 @@ class SyncEngine {
     await gateway.signOut();
     _memberNames = {};
     _schemaOutdated = false;
+    _cloudSchemaVersion = 0;
     repository.setSyncIdentity(
       householdId: null,
       ownerUserId: null,
@@ -553,6 +562,10 @@ class SyncEngine {
   Future<bool> handleRealtimeEvent(RemoteChangeEvent event) async {
     final s = gateway.currentSession;
     if (s == null || !s.hasHousehold) return false;
+    if (!SyncableTables.isKnown(event.table)) return false;
+    if (needsV51SqlUpgrade && SyncableTables.v51Tables.contains(event.table)) {
+      return false;
+    }
     final localRow = SyncableTables.fromPostgresRow(event.table, event.row);
     final applied = await repository.applyRemoteRowWithLww(
       table: event.table,
@@ -756,6 +769,11 @@ class SyncEngine {
         await repository.markPendingOpStatus(op.opId, PendingOpStatus.synced);
         continue;
       }
+      if (needsV51SqlUpgrade &&
+          SyncableTables.v51Tables.contains(op.entityTable)) {
+        // Leave pending (never failed) so ops flush automatically once SUPABASE_V5_UPGRADE.sql runs.
+        continue;
+      }
 
       final entityKey = '${op.entityTable}:${op.entityId}';
       if (failedEntityKeys.contains(entityKey)) {
@@ -892,11 +910,17 @@ class SyncEngine {
   }
 
   /// FK parent specs: `(columnName, parentTable, isNullable)`.
-  /// Mirrors every foreign key in `docs/SUPABASE_HOUSEHOLD_V4.sql`.
+  /// Mirrors every foreign key in `docs/SUPABASE_HOUSEHOLD_V4.sql` & `docs/SUPABASE_V5_UPGRADE.sql`.
   static const Map<String, List<({String col, String parentTable, bool nullable})>>
       _fkParentsByTable = {
     'accounts': [
       (col: 'default_funding_account_id', parentTable: 'accounts', nullable: true),
+    ],
+    'loan_payables': [
+      (col: 'linked_asset_id', parentTable: 'fixed_assets', nullable: true),
+    ],
+    'savings_goals': [
+      (col: 'linked_account_id', parentTable: 'accounts', nullable: true),
     ],
     'cicilan_plans': [
       (col: 'category_id', parentTable: 'categories', nullable: false),
@@ -907,18 +931,25 @@ class SyncEngine {
       (col: 'account_id', parentTable: 'accounts', nullable: false),
       (col: 'to_account_id', parentTable: 'accounts', nullable: true),
       (col: 'linked_cicilan_id', parentTable: 'cicilan_plans', nullable: true),
+      (col: 'linked_loan_id', parentTable: 'loan_payables', nullable: true),
+      (col: 'linked_asset_id', parentTable: 'fixed_assets', nullable: true),
     ],
     'transaction_splits': [
       (col: 'transaction_id', parentTable: 'transactions', nullable: false),
       (col: 'account_id', parentTable: 'accounts', nullable: false),
+      (col: 'category_id', parentTable: 'categories', nullable: true),
     ],
     'recurring_rules': [
       (col: 'category_id', parentTable: 'categories', nullable: false),
       (col: 'account_id', parentTable: 'accounts', nullable: false),
       (col: 'to_account_id', parentTable: 'accounts', nullable: true),
     ],
+    'portfolio_holdings': [
+      (col: 'rdn_account_id', parentTable: 'accounts', nullable: true),
+    ],
     'portfolio_activities': [
       (col: 'holding_id', parentTable: 'portfolio_holdings', nullable: false),
+      (col: 'linked_tx_id', parentTable: 'transactions', nullable: true),
     ],
     'reconciliation_logs': [
       (col: 'account_id', parentTable: 'accounts', nullable: false),
@@ -986,7 +1017,14 @@ class SyncEngine {
     workingRow['visibility'] =
         (workingRow['visibility'] as String?) ?? 'shared';
 
-    final pgRow = SyncableTables.toPostgresRow(table, workingRow);
+    final rawPgRow = SyncableTables.toPostgresRow(table, workingRow);
+    final pgRow = needsV51SqlUpgrade
+        ? SyncableTables.stripColumnsForSchemaVersion(
+            table,
+            rawPgRow,
+            schemaVersion: _cloudSchemaVersion,
+          )
+        : rawPgRow;
     try {
       await gateway.upsertRemoteRow(table: table, row: pgRow);
       return _UpsertOutcome.upserted;
@@ -1031,9 +1069,17 @@ class SyncEngine {
       );
       if (!healed) rethrow;
 
+      final healedRawPgRow = SyncableTables.toPostgresRow(table, workingRow);
+      final healedPgRow = needsV51SqlUpgrade
+          ? SyncableTables.stripColumnsForSchemaVersion(
+              table,
+              healedRawPgRow,
+              schemaVersion: _cloudSchemaVersion,
+            )
+          : healedRawPgRow;
       await gateway.upsertRemoteRow(
         table: table,
-        row: SyncableTables.toPostgresRow(table, workingRow),
+        row: healedPgRow,
       );
       return _UpsertOutcome.upserted;
     }
@@ -1050,6 +1096,14 @@ class SyncEngine {
 
     var madeProgress = false;
     for (final spec in specs) {
+      if (needsV51SqlUpgrade &&
+          SyncableTables.v51Tables.contains(spec.parentTable)) {
+        if (spec.nullable) {
+          workingRow[spec.col] = null;
+          madeProgress = true;
+        }
+        continue;
+      }
       final parentId = workingRow[spec.col] as String?;
       if (parentId == null || parentId.isEmpty) continue;
       final visitKey = '${spec.parentTable}:$parentId';
@@ -1073,7 +1127,7 @@ class SyncEngine {
     return madeProgress;
   }
 
-  /// Pulls remote delta rows across all 10 tables in FK-safe order using
+  /// Pulls remote delta rows across all syncable tables in FK-safe order using
   /// per-table `server_updated_at_ms` cursors with a 10-second overlap window.
   /// Only advances a table's cursor after that entire table scan completes cleanly.
   Future<({int pulled, int applied, int skipped})> pullDelta({
@@ -1113,6 +1167,9 @@ class SyncEngine {
 
     try {
       for (final table in SyncableTables.ordered) {
+        if (needsV51SqlUpgrade && SyncableTables.v51Tables.contains(table)) {
+          continue;
+        }
         final prevCursor = persistedCursors[table] ?? 0;
         final sinceMs = SyncableTables.computePullSinceMs(
           cursorServerMs: prevCursor,

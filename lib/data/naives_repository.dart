@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 
@@ -465,6 +466,12 @@ class NaivesRepository {
           [incomingDeletedMs, incomingUpdatedMs, keyVal],
         );
       }
+      if (table == 'portfolio_holdings' && incomingDeletedMs != null) {
+        await driftDb.executeUpdate(
+          'UPDATE portfolio_activities SET deleted_at_ms = ?, updated_at_ms = ? WHERE holding_id = ? AND deleted_at_ms IS NULL',
+          [incomingDeletedMs, incomingUpdatedMs, keyVal],
+        );
+      }
       applied = true;
     });
 
@@ -640,6 +647,24 @@ class NaivesRepository {
         .map(MonthlyClosing.fromMap)
         .toList();
 
+    final fixedAssets = (await d.queryMaps(
+      'SELECT * FROM fixed_assets WHERE deleted_at_ms IS NULL ORDER BY asset_category ASC, name ASC',
+    ))
+        .map(FixedAsset.fromMap)
+        .toList();
+
+    final loanPayables = (await d.queryMaps(
+      'SELECT * FROM loan_payables WHERE deleted_at_ms IS NULL ORDER BY is_paid_off ASC, name ASC',
+    ))
+        .map(LoanPayable.fromMap)
+        .toList();
+
+    final savingsGoals = (await d.queryMaps(
+      'SELECT * FROM savings_goals WHERE deleted_at_ms IS NULL ORDER BY is_archived ASC, name ASC',
+    ))
+        .map(SavingsGoal.fromMap)
+        .toList();
+
     return NaivesLedgerSnapshot(
       settings: settings,
       accounts: accountRows.map(Account.fromMap).toList(),
@@ -652,6 +677,9 @@ class NaivesRepository {
       pendingCaptures: pending,
       reconciliationLogs: reconciliations,
       monthlyClosings: closings,
+      fixedAssets: fixedAssets,
+      loanPayables: loanPayables,
+      savingsGoals: savingsGoals,
     );
   }
 
@@ -702,11 +730,14 @@ class NaivesRepository {
       await d.executeUpdate('DELETE FROM reconciliation_logs');
       await d.executeUpdate('DELETE FROM pending_captures');
       await d.executeUpdate('DELETE FROM transaction_splits');
+      await d.executeUpdate('DELETE FROM portfolio_activities');
+      await d.executeUpdate('DELETE FROM portfolio_holdings');
       await d.executeUpdate('DELETE FROM transactions');
       await d.executeUpdate('DELETE FROM recurring_rules');
       await d.executeUpdate('DELETE FROM cicilan_plans');
-      await d.executeUpdate('DELETE FROM portfolio_activities');
-      await d.executeUpdate('DELETE FROM portfolio_holdings');
+      await d.executeUpdate('DELETE FROM savings_goals');
+      await d.executeUpdate('DELETE FROM loan_payables');
+      await d.executeUpdate('DELETE FROM fixed_assets');
       await d.executeUpdate('DELETE FROM monthly_closings');
       await d.executeUpdate('UPDATE accounts SET default_funding_account_id = NULL');
       await d.executeUpdate('DELETE FROM accounts');
@@ -772,6 +803,60 @@ class NaivesRepository {
             opType: PendingOpType.upsert,
             payload: a.toMap(),
             updatedAtMs: a.updatedAtMs,
+          );
+        }
+      }
+
+      for (final fa in snapshot.fixedAssets) {
+        final stamped = fa.copyWith(
+          householdId: fa.householdId ?? _householdId,
+          ownerUserId: fa.ownerUserId ?? _ownerUserId,
+          updatedAtMs: fa.updatedAtMs > 0 ? fa.updatedAtMs : nowMs,
+        );
+        await d.insertIgnoreRow('fixed_assets', stamped.toMap());
+        if (recordOutbox) {
+          await _enqueuePendingOp(
+            entityTable: 'fixed_assets',
+            entityId: stamped.id,
+            opType: PendingOpType.upsert,
+            payload: stamped.toMap(),
+            updatedAtMs: stamped.updatedAtMs,
+          );
+        }
+      }
+
+      for (final lp in snapshot.loanPayables) {
+        final stamped = lp.copyWith(
+          householdId: lp.householdId ?? _householdId,
+          ownerUserId: lp.ownerUserId ?? _ownerUserId,
+          updatedAtMs: lp.updatedAtMs > 0 ? lp.updatedAtMs : nowMs,
+        );
+        await d.insertIgnoreRow('loan_payables', stamped.toMap());
+        if (recordOutbox) {
+          await _enqueuePendingOp(
+            entityTable: 'loan_payables',
+            entityId: stamped.id,
+            opType: PendingOpType.upsert,
+            payload: stamped.toMap(),
+            updatedAtMs: stamped.updatedAtMs,
+          );
+        }
+      }
+
+      for (final sg in snapshot.savingsGoals) {
+        final stamped = sg.copyWith(
+          householdId: sg.householdId ?? _householdId,
+          ownerUserId: sg.ownerUserId ?? _ownerUserId,
+          updatedAtMs: sg.updatedAtMs > 0 ? sg.updatedAtMs : nowMs,
+        );
+        await d.insertIgnoreRow('savings_goals', stamped.toMap());
+        if (recordOutbox) {
+          await _enqueuePendingOp(
+            entityTable: 'savings_goals',
+            entityId: stamped.id,
+            opType: PendingOpType.upsert,
+            payload: stamped.toMap(),
+            updatedAtMs: stamped.updatedAtMs,
           );
         }
       }
@@ -1737,8 +1822,8 @@ class NaivesRepository {
         [periodYm],
       );
       for (final r in rows) {
-        final nowMs = _nowUtcMs();
         final rule = RecurringRule.fromMap(r);
+        final nowMs = _nextCausalUtcMs(rule.updatedAtMs);
         final tx = LedgerTransaction(
           id: UuidV7.generate(timestampMs: nowMs),
           txDate: WibClock.dateInYm(periodYm, rule.dayOfMonth),
@@ -1871,6 +1956,42 @@ class NaivesRepository {
         householdId: (existing?['household_id'] as String?) ?? _householdId,
         ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
+
+      // Fix P6: cascade soft-delete tombstones + outbox delete ops to child activities.
+      final childActs = await driftDb.queryMaps(
+        'SELECT * FROM portfolio_activities WHERE holding_id = ? AND deleted_at_ms IS NULL',
+        [holdingId],
+      );
+      for (final actRow in childActs) {
+        final actId = actRow['id'] as String;
+        final actMs = _nextCausalUtcMs(
+          math.max(nowMs, (actRow['updated_at_ms'] as num?)?.toInt() ?? 0),
+        );
+        await driftDb.executeUpdate(
+          'UPDATE portfolio_activities SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+          [actMs, actMs, updBy, updName, actId],
+        );
+        await _enqueuePendingOp(
+          entityTable: 'portfolio_activities',
+          entityId: actId,
+          opType: PendingOpType.delete,
+          payload: {
+            'id': actId,
+            'holding_id': holdingId,
+            'deleted_at_ms': actMs,
+            'updated_at_ms': actMs,
+            'updated_by_user_id': updBy,
+            'updated_by_name': updName,
+          },
+          updatedAtMs: actMs,
+          householdId: (actRow['household_id'] as String?) ??
+              (existing?['household_id'] as String?) ??
+              _householdId,
+          ownerUserId: (actRow['owner_user_id'] as String?) ??
+              (existing?['owner_user_id'] as String?) ??
+              _ownerUserId,
+        );
+      }
     });
   }
 
@@ -1921,9 +2042,22 @@ class NaivesRepository {
     required PortfolioActivity activity,
     required int liveUsdIdr,
   }) async {
-    final nowMs = _nowUtcMs();
     final nowTs = clock.nowIsoTimestamp();
     await driftDb.transaction(() async {
+      final existingAct =
+          await getRawEntityRow('portfolio_activities', activity.id);
+      final hRows = await driftDb.queryMaps(
+        'SELECT * FROM portfolio_holdings WHERE id = ? AND deleted_at_ms IS NULL LIMIT 1',
+        [activity.holdingId],
+      );
+      final h = hRows.isNotEmpty ? PortfolioHolding.fromMap(hRows.first) : null;
+      final actMs = _nextCausalUtcMs(
+        (existingAct?['updated_at_ms'] as num?)?.toInt(),
+      );
+      final holdingMs = _nextCausalUtcMs(
+        math.max(h?.updatedAtMs ?? 0, actMs),
+      );
+
       final actStamped = activity.copyWith(
         householdId: activity.householdId ?? _householdId,
         ownerUserId: activity.ownerUserId ?? _ownerUserId,
@@ -1935,7 +2069,7 @@ class NaivesRepository {
         updatedByName: _actorDisplayName.isNotEmpty
             ? _actorDisplayName
             : activity.createdByName,
-        updatedAtMs: nowMs,
+        updatedAtMs: actMs,
         clearDeletedAtMs: true,
       );
       await driftDb.upsertRow(
@@ -1949,17 +2083,12 @@ class NaivesRepository {
         entityId: actStamped.id,
         opType: PendingOpType.upsert,
         payload: actStamped.toMap(),
-        updatedAtMs: nowMs,
+        updatedAtMs: actMs,
         householdId: actStamped.householdId,
         ownerUserId: actStamped.ownerUserId,
       );
 
-      final hRows = await driftDb.queryMaps(
-        'SELECT * FROM portfolio_holdings WHERE id = ? AND deleted_at_ms IS NULL LIMIT 1',
-        [activity.holdingId],
-      );
-      if (hRows.isEmpty) return;
-      final h = PortfolioHolding.fromMap(hRows.first);
+      if (h == null) return;
       var qty = h.quantity;
       var avg = h.avgCostNative;
       var tradeFx = h.tradeFxRate;
@@ -1997,7 +2126,7 @@ class NaivesRepository {
         updatedByName: _actorDisplayName.isNotEmpty
             ? _actorDisplayName
             : h.updatedByName,
-        updatedAtMs: nowMs,
+        updatedAtMs: holdingMs,
       );
       await driftDb.upsertRow(
         'portfolio_holdings',
@@ -2010,7 +2139,7 @@ class NaivesRepository {
         entityId: updatedHolding.id,
         opType: PendingOpType.upsert,
         payload: updatedHolding.toMap(),
-        updatedAtMs: nowMs,
+        updatedAtMs: holdingMs,
         householdId: updatedHolding.householdId,
         ownerUserId: updatedHolding.ownerUserId,
       );
@@ -2466,6 +2595,552 @@ class NaivesRepository {
         updatedAtMs: nowMs,
         householdId: (existing['household_id'] as String?) ?? _householdId,
         ownerUserId: (existing['owner_user_id'] as String?) ?? _ownerUserId,
+      );
+    });
+  }
+
+  // --- v5.1 POOLED CASH, FIXED ASSETS, LOAN PAYABLES & SAVINGS GOALS ---
+
+  /// Ensures one deterministic per-user `Main Cash Pool` master account exists
+  /// (`cash_pool_<sanitizedUserKey>`). Idempotent and safe to call repeatedly.
+  Future<Account> ensureMainCashPoolAccount({
+    String? userKey,
+    String? ownerUserId,
+  }) async {
+    final effectiveOwner = ownerUserId ?? _ownerUserId;
+    final rawKey = (userKey ?? effectiveOwner ?? 'local').trim().toLowerCase();
+    final cleaned = rawKey
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final suffix = cleaned.isEmpty
+        ? 'local'
+        : (cleaned.length > 24 ? cleaned.substring(0, 24) : cleaned);
+    final poolId = 'cash_pool_$suffix';
+
+    final existingById = await getRawEntityRow('accounts', poolId);
+    if (existingById != null && existingById['deleted_at_ms'] == null) {
+      return Account.fromMap(existingById);
+    }
+
+    final existingMasters = await driftDb.queryMaps(
+      'SELECT * FROM accounts WHERE is_pool_master = 1 AND deleted_at_ms IS NULL',
+    );
+    for (final row in existingMasters) {
+      final rowOwner = row['owner_user_id'] as String?;
+      if (effectiveOwner == null ||
+          effectiveOwner.isEmpty ||
+          rowOwner == null ||
+          rowOwner.isEmpty ||
+          rowOwner == effectiveOwner) {
+        return Account.fromMap(row);
+      }
+    }
+
+    final nowTs = clock.nowIsoTimestamp();
+    final pool = Account(
+      id: poolId,
+      name: 'Main Cash Pool',
+      institution: 'Pooled Cash',
+      accountType: AccountType.cash,
+      openingBalanceIdr: 0,
+      openingBalanceDate: clock.todayIso(),
+      ownerScope: OwnerScope.personal,
+      isInCashPool: true,
+      isPoolMaster: true,
+      sortOrder: 0,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+      householdId: _householdId,
+      ownerUserId: effectiveOwner,
+      visibility: RecordVisibility.shared,
+    );
+    await upsertAccount(pool);
+    final persisted = await getRawEntityRow('accounts', poolId);
+    return persisted != null ? Account.fromMap(persisted) : pool;
+  }
+
+  Future<void> upsertFixedAsset(FixedAsset asset) async {
+    await driftDb.transaction(() async {
+      await _upsertFixedAssetInTx(asset);
+    });
+  }
+
+  Future<FixedAsset> _upsertFixedAssetInTx(FixedAsset asset) async {
+    final existing = await getRawEntityRow('fixed_assets', asset.id);
+    final causalMs =
+        _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+    final creatorId = (existing?['created_by_user_id'] as String?) ??
+        asset.createdByUserId ??
+        asset.ownerUserId ??
+        _ownerUserId;
+    final creatorName =
+        ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+            ? (existing!['created_by_name'] as String).trim()
+            : (asset.createdByName.trim().isNotEmpty
+                ? asset.createdByName.trim()
+                : _actorDisplayName);
+    final stamped = asset.copyWith(
+      householdId: (existing?['household_id'] as String?) ??
+          asset.householdId ??
+          _householdId,
+      ownerUserId: (existing?['owner_user_id'] as String?) ??
+          asset.ownerUserId ??
+          _ownerUserId,
+      createdByUserId: creatorId,
+      createdByName: creatorName,
+      updatedByUserId: _ownerUserId ?? asset.updatedByUserId ?? creatorId,
+      updatedByName:
+          _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName,
+      updatedAtMs: causalMs,
+      clearDeletedAtMs: true,
+    );
+    await driftDb.upsertRow('fixed_assets', 'id', stamped.id, stamped.toMap());
+    await _enqueuePendingOp(
+      entityTable: 'fixed_assets',
+      entityId: stamped.id,
+      opType: PendingOpType.upsert,
+      payload: stamped.toMap(),
+      updatedAtMs: causalMs,
+      householdId: stamped.householdId,
+      ownerUserId: stamped.ownerUserId,
+    );
+    return stamped;
+  }
+
+  Future<void> deleteFixedAsset(String assetId) async {
+    await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('fixed_assets', assetId);
+      final nowMs =
+          _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
+      await driftDb.executeUpdate(
+        'UPDATE fixed_assets SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [nowMs, nowMs, updBy, updName, assetId],
+      );
+      await _enqueuePendingOp(
+        entityTable: 'fixed_assets',
+        entityId: assetId,
+        opType: PendingOpType.delete,
+        payload: {
+          'id': assetId,
+          'deleted_at_ms': nowMs,
+          'updated_at_ms': nowMs,
+          'updated_by_user_id': updBy,
+          'updated_by_name': updName,
+        },
+        updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
+      );
+
+      // Clear linked_asset_id on any active loans pointing to this deleted asset.
+      final linkedLoans = await driftDb.queryMaps(
+        'SELECT * FROM loan_payables WHERE linked_asset_id = ? AND deleted_at_ms IS NULL',
+        [assetId],
+      );
+      for (final loanRow in linkedLoans) {
+        final loan = LoanPayable.fromMap(loanRow);
+        final loanMs = _nextCausalUtcMs(math.max(nowMs, loan.updatedAtMs));
+        final cleared = loan.copyWith(
+          clearLinkedAssetId: true,
+          updatedByUserId: updBy,
+          updatedByName: updName,
+          updatedAtMs: loanMs,
+        );
+        await driftDb.upsertRow(
+          'loan_payables',
+          'id',
+          cleared.id,
+          cleared.toMap(),
+        );
+        await _enqueuePendingOp(
+          entityTable: 'loan_payables',
+          entityId: cleared.id,
+          opType: PendingOpType.upsert,
+          payload: cleared.toMap(),
+          updatedAtMs: loanMs,
+          householdId: cleared.householdId,
+          ownerUserId: cleared.ownerUserId,
+        );
+      }
+    });
+  }
+
+  Future<void> upsertLoanPayable(LoanPayable loan) async {
+    await driftDb.transaction(() async {
+      await _upsertLoanPayableInTx(loan);
+    });
+  }
+
+  Future<LoanPayable> _upsertLoanPayableInTx(LoanPayable loan) async {
+    if (loan.initialPrincipalIdr <= 0) {
+      throw ArgumentError('Loan initialPrincipalIdr must be > 0.');
+    }
+    final existing = await getRawEntityRow('loan_payables', loan.id);
+    final causalMs =
+        _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+    final creatorId = (existing?['created_by_user_id'] as String?) ??
+        loan.createdByUserId ??
+        loan.ownerUserId ??
+        _ownerUserId;
+    final creatorName =
+        ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+            ? (existing!['created_by_name'] as String).trim()
+            : (loan.createdByName.trim().isNotEmpty
+                ? loan.createdByName.trim()
+                : _actorDisplayName);
+    final stamped = loan.copyWith(
+      householdId: (existing?['household_id'] as String?) ??
+          loan.householdId ??
+          _householdId,
+      ownerUserId: (existing?['owner_user_id'] as String?) ??
+          loan.ownerUserId ??
+          _ownerUserId,
+      createdByUserId: creatorId,
+      createdByName: creatorName,
+      updatedByUserId: _ownerUserId ?? loan.updatedByUserId ?? creatorId,
+      updatedByName:
+          _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName,
+      updatedAtMs: causalMs,
+      clearDeletedAtMs: true,
+    );
+    await driftDb.upsertRow('loan_payables', 'id', stamped.id, stamped.toMap());
+    await _enqueuePendingOp(
+      entityTable: 'loan_payables',
+      entityId: stamped.id,
+      opType: PendingOpType.upsert,
+      payload: stamped.toMap(),
+      updatedAtMs: causalMs,
+      householdId: stamped.householdId,
+      ownerUserId: stamped.ownerUserId,
+    );
+    return stamped;
+  }
+
+  Future<void> deleteLoanPayable(String loanId) async {
+    await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('loan_payables', loanId);
+      final nowMs =
+          _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
+      await driftDb.executeUpdate(
+        'UPDATE loan_payables SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [nowMs, nowMs, updBy, updName, loanId],
+      );
+      await _enqueuePendingOp(
+        entityTable: 'loan_payables',
+        entityId: loanId,
+        opType: PendingOpType.delete,
+        payload: {
+          'id': loanId,
+          'deleted_at_ms': nowMs,
+          'updated_at_ms': nowMs,
+          'updated_by_user_id': updBy,
+          'updated_by_name': updName,
+        },
+        updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
+      );
+    });
+  }
+
+  /// Atomically creates a FixedAsset using one of 3 acquisition modes:
+  /// - `alreadyOwned`: adds asset only (zero cashflow impact)
+  /// - `boughtCashOrCc`: adds asset + `asset_purchase` CapEx transaction
+  /// - `financedWithLoan`: adds asset + linked `loan_payables` row + optional DP `asset_purchase` tx
+  Future<({FixedAsset asset, LoanPayable? loan, LedgerTransaction? tx})>
+      createFixedAssetWithAcquisition({
+    required FixedAsset asset,
+    required FixedAssetAcquisitionMode mode,
+    String? paymentAccountId,
+    String? paymentSourceTag,
+    LoanPayable? loan,
+    int downPaymentIdr = 0,
+  }) async {
+    if (mode == FixedAssetAcquisitionMode.boughtCashOrCc) {
+      if (paymentAccountId == null || paymentAccountId.isEmpty) {
+        throw ArgumentError('paymentAccountId is required for boughtCashOrCc.');
+      }
+      if (asset.purchasePriceIdr <= 0) {
+        throw ArgumentError('purchasePriceIdr must be > 0 for boughtCashOrCc.');
+      }
+    } else if (mode == FixedAssetAcquisitionMode.financedWithLoan) {
+      if (loan == null) {
+        throw ArgumentError('loan is required for financedWithLoan.');
+      }
+      if (downPaymentIdr < 0) {
+        throw ArgumentError('downPaymentIdr cannot be negative.');
+      }
+      if (downPaymentIdr > 0 &&
+          (paymentAccountId == null || paymentAccountId.isEmpty)) {
+        throw ArgumentError(
+          'paymentAccountId is required when downPaymentIdr > 0.',
+        );
+      }
+    }
+
+    final nowTs = clock.nowIsoTimestamp();
+    late FixedAsset savedAsset;
+    LoanPayable? savedLoan;
+    LedgerTransaction? savedTx;
+
+    await driftDb.transaction(() async {
+      savedAsset = await _upsertFixedAssetInTx(asset);
+
+      if (mode == FixedAssetAcquisitionMode.boughtCashOrCc) {
+        final txMs = _nextCausalUtcMs(savedAsset.updatedAtMs);
+        final tx = LedgerTransaction(
+          id: UuidV7.generate(timestampMs: txMs),
+          txDate: savedAsset.purchaseDate,
+          txType: TxType.assetPurchase,
+          accountId: paymentAccountId!,
+          amountIdr: savedAsset.purchasePriceIdr,
+          categoryId: 'transfer',
+          merchant: 'Buy ${savedAsset.name}',
+          note: 'CapEx fixed asset acquisition',
+          source: TxSource.manual,
+          paymentSourceTag: paymentSourceTag,
+          linkedAssetId: savedAsset.id,
+          ownerScope: OwnerScope.personal,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          householdId: savedAsset.householdId,
+          ownerUserId: savedAsset.ownerUserId,
+          visibility: savedAsset.visibility,
+          createdByUserId: _ownerUserId ?? savedAsset.ownerUserId,
+          createdByName: _actorDisplayName,
+          updatedByUserId: _ownerUserId ?? savedAsset.ownerUserId,
+          updatedByName: _actorDisplayName,
+          updatedAtMs: txMs,
+        );
+        await driftDb.upsertRow('transactions', 'id', tx.id, tx.toDbMap());
+        await _enqueuePendingOp(
+          entityTable: 'transactions',
+          entityId: tx.id,
+          opType: PendingOpType.upsert,
+          payload: tx.toJsonMap(),
+          updatedAtMs: txMs,
+          householdId: tx.householdId,
+          ownerUserId: tx.ownerUserId,
+        );
+        savedTx = tx;
+      } else if (mode == FixedAssetAcquisitionMode.financedWithLoan) {
+        savedLoan = await _upsertLoanPayableInTx(
+          loan!.copyWith(
+            linkedAssetId: savedAsset.id,
+            householdId: loan.householdId ?? savedAsset.householdId,
+            ownerUserId: loan.ownerUserId ?? savedAsset.ownerUserId,
+            visibility: loan.visibility,
+          ),
+        );
+        if (downPaymentIdr > 0) {
+          final txMs = _nextCausalUtcMs(
+            math.max(savedAsset.updatedAtMs, savedLoan!.updatedAtMs),
+          );
+          final tx = LedgerTransaction(
+            id: UuidV7.generate(timestampMs: txMs),
+            txDate: savedAsset.purchaseDate,
+            txType: TxType.assetPurchase,
+            accountId: paymentAccountId!,
+            amountIdr: downPaymentIdr,
+            categoryId: 'transfer',
+            merchant: 'DP ${savedAsset.name}',
+            note: 'Down payment for ${savedAsset.name}',
+            source: TxSource.manual,
+            paymentSourceTag: paymentSourceTag,
+            linkedAssetId: savedAsset.id,
+            ownerScope: OwnerScope.personal,
+            createdAt: nowTs,
+            updatedAt: nowTs,
+            householdId: savedAsset.householdId,
+            ownerUserId: savedAsset.ownerUserId,
+            visibility: savedAsset.visibility,
+            createdByUserId: _ownerUserId ?? savedAsset.ownerUserId,
+            createdByName: _actorDisplayName,
+            updatedByUserId: _ownerUserId ?? savedAsset.ownerUserId,
+            updatedByName: _actorDisplayName,
+            updatedAtMs: txMs,
+          );
+          await driftDb.upsertRow('transactions', 'id', tx.id, tx.toDbMap());
+          await _enqueuePendingOp(
+            entityTable: 'transactions',
+            entityId: tx.id,
+            opType: PendingOpType.upsert,
+            payload: tx.toJsonMap(),
+            updatedAtMs: txMs,
+            householdId: tx.householdId,
+            ownerUserId: tx.ownerUserId,
+          );
+          savedTx = tx;
+        }
+      }
+    });
+
+    return (asset: savedAsset, loan: savedLoan, tx: savedTx);
+  }
+
+  /// Posts a balanced `loan_payment` transaction with explicit Principal/Interest split.
+  /// Remaining loan principal is ALWAYS derived from the ledger (never cached on `loan_payables`).
+  Future<LedgerTransaction> recordLoanPayment({
+    required String loanId,
+    required String fromAccountId,
+    required int amountIdr,
+    required int principalIdr,
+    required int interestIdr,
+    int feeIdr = 0,
+    required String txDate,
+    String? merchant,
+    String note = '',
+    String? paymentSourceTag,
+    RecordVisibility? visibility,
+  }) async {
+    if (amountIdr <= 0 ||
+        principalIdr < 0 ||
+        interestIdr < 0 ||
+        feeIdr < 0 ||
+        principalIdr + interestIdr != amountIdr) {
+      throw ArgumentError(
+        'Loan payment split invalid: principalIdr ($principalIdr) + '
+        'interestIdr ($interestIdr) must equal amountIdr ($amountIdr) > 0.',
+      );
+    }
+
+    final nowTs = clock.nowIsoTimestamp();
+    late LedgerTransaction savedTx;
+    await driftDb.transaction(() async {
+      final loanRow = await getRawEntityRow('loan_payables', loanId);
+      if (loanRow == null || loanRow['deleted_at_ms'] != null) {
+        throw StateError('Active loan_payables row not found: $loanId');
+      }
+      final loan = LoanPayable.fromMap(loanRow);
+      final txMs = _nextCausalUtcMs(loan.updatedAtMs);
+      final tx = LedgerTransaction(
+        id: UuidV7.generate(timestampMs: txMs),
+        txDate: txDate,
+        txType: TxType.loanPayment,
+        accountId: fromAccountId,
+        amountIdr: amountIdr,
+        feeIdr: feeIdr,
+        categoryId: 'transfer',
+        merchant: (merchant != null && merchant.trim().isNotEmpty)
+            ? merchant.trim()
+            : 'Pay ${loan.name}',
+        note: note.trim(),
+        source: TxSource.manual,
+        paymentSourceTag: paymentSourceTag,
+        linkedLoanId: loan.id,
+        principalIdr: principalIdr,
+        interestIdr: interestIdr,
+        linkedAssetId: loan.linkedAssetId,
+        ownerScope: OwnerScope.personal,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+        householdId: loan.householdId ?? _householdId,
+        ownerUserId: _ownerUserId ?? loan.ownerUserId,
+        visibility: visibility ?? loan.visibility,
+        createdByUserId: _ownerUserId ?? loan.ownerUserId,
+        createdByName: _actorDisplayName,
+        updatedByUserId: _ownerUserId ?? loan.ownerUserId,
+        updatedByName: _actorDisplayName,
+        updatedAtMs: txMs,
+      );
+      await driftDb.upsertRow('transactions', 'id', tx.id, tx.toDbMap());
+      await _enqueuePendingOp(
+        entityTable: 'transactions',
+        entityId: tx.id,
+        opType: PendingOpType.upsert,
+        payload: tx.toJsonMap(),
+        updatedAtMs: txMs,
+        householdId: tx.householdId,
+        ownerUserId: tx.ownerUserId,
+      );
+      savedTx = tx;
+    });
+    return savedTx;
+  }
+
+  Future<void> upsertSavingsGoal(SavingsGoal goal) async {
+    await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('savings_goals', goal.id);
+      final causalMs =
+          _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final creatorId = (existing?['created_by_user_id'] as String?) ??
+          goal.createdByUserId ??
+          goal.ownerUserId ??
+          _ownerUserId;
+      final creatorName =
+          ((existing?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+              ? (existing!['created_by_name'] as String).trim()
+              : (goal.createdByName.trim().isNotEmpty
+                  ? goal.createdByName.trim()
+                  : _actorDisplayName);
+      final stamped = goal.copyWith(
+        householdId: (existing?['household_id'] as String?) ??
+            goal.householdId ??
+            _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ??
+            goal.ownerUserId ??
+            _ownerUserId,
+        createdByUserId: creatorId,
+        createdByName: creatorName,
+        updatedByUserId: _ownerUserId ?? goal.updatedByUserId ?? creatorId,
+        updatedByName:
+            _actorDisplayName.isNotEmpty ? _actorDisplayName : creatorName,
+        updatedAtMs: causalMs,
+        clearDeletedAtMs: true,
+      );
+      await driftDb.upsertRow(
+        'savings_goals',
+        'id',
+        stamped.id,
+        stamped.toMap(),
+      );
+      await _enqueuePendingOp(
+        entityTable: 'savings_goals',
+        entityId: stamped.id,
+        opType: PendingOpType.upsert,
+        payload: stamped.toMap(),
+        updatedAtMs: causalMs,
+        householdId: stamped.householdId,
+        ownerUserId: stamped.ownerUserId,
+      );
+    });
+  }
+
+  Future<void> deleteSavingsGoal(String goalId) async {
+    await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('savings_goals', goalId);
+      final nowMs =
+          _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing?['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing?['updated_by_name'] as String?) ?? '');
+      await driftDb.executeUpdate(
+        'UPDATE savings_goals SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [nowMs, nowMs, updBy, updName, goalId],
+      );
+      await _enqueuePendingOp(
+        entityTable: 'savings_goals',
+        entityId: goalId,
+        opType: PendingOpType.delete,
+        payload: {
+          'id': goalId,
+          'deleted_at_ms': nowMs,
+          'updated_at_ms': nowMs,
+          'updated_by_user_id': updBy,
+          'updated_by_name': updName,
+        },
+        updatedAtMs: nowMs,
+        householdId: (existing?['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
   }

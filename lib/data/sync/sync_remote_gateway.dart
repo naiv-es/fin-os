@@ -161,13 +161,20 @@ abstract class HouseholdSyncGateway {
   Future<int?> fetchServerNowMs() async => null;
 
   /// Probes `health_ping()` and reports whether the live Supabase database has
-  /// v4.5 server-cursor & author-audit columns (`server_now_ms` present).
+  /// v4.5 server-cursor & author-audit columns (`server_now_ms` present) and its
+  /// additive schema version (e.g. `45` for v4.5, `51` for v5.1).
   /// Returns `null` when unreachable/offline.
-  Future<({bool reachable, bool supportsV45, int? serverNowMs})?>
+  Future<
+      ({bool reachable, bool supportsV45, int schemaVersion, int? serverNowMs})?>
       probeCloudHealth() async {
     final nowMs = await fetchServerNowMs();
     if (nowMs == null) return null;
-    return (reachable: true, supportsV45: true, serverNowMs: nowMs);
+    return (
+      reachable: true,
+      supportsV45: true,
+      schemaVersion: 51,
+      serverNowMs: nowMs,
+    );
   }
 
   /// Returns the household's monotonic `ledger_epoch` (bumped on cloud reset-to-zero).
