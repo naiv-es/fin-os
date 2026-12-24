@@ -353,6 +353,50 @@ class NaivesTheme {
           side: BorderSide(color: c.borderStrong),
         ),
       ),
+      chipTheme: ChipThemeData(
+        backgroundColor: c.elevated,
+        selectedColor: c.sageBg,
+        disabledColor: c.elevated,
+        checkmarkColor: c.sage,
+        labelStyle: textTheme.labelMedium?.copyWith(
+          color: c.ink2,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+        ),
+        secondaryLabelStyle: textTheme.labelMedium?.copyWith(
+          color: c.sage,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+        ),
+        side: WidgetStateBorderSide.resolveWith(
+          (states) => BorderSide(
+            color: states.contains(WidgetState.selected) ? c.sage : c.borderStrong,
+            width: 1,
+          ),
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected) ? c.onPrimary : c.ink2,
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected) ? c.sage : c.elevated,
+        ),
+        trackOutlineColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? c.sage
+              : c.borderStrong,
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: c.sage,
+          textStyle: textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+        ),
+      ),
       bottomSheetTheme: const BottomSheetThemeData(
         backgroundColor: Colors.transparent,
         elevation: 0,

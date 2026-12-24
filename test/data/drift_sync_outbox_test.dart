@@ -398,22 +398,29 @@ void main() {
       expect(resurrected.deletedAtMs, isNull);
       expect(resurrected.updatedAtMs, greaterThan(savedTx.updatedAtMs));
 
-      // Verify FIFO pending_ops order (upsert -> delete -> upsert)
+      // Verify FIFO pending_ops order (tx upsert -> tx delete -> 2 split tombstones -> tx upsert)
       final ops = await repo.loadPendingOps();
-      expect(ops.length, 3);
-      expect(ops.map((o) => o.opType).toList(), [
+      expect(ops.length, 5);
+      final txOps = ops.where((o) => o.entityTable == 'transactions').toList();
+      final splitDeleteOps = ops
+          .where((o) =>
+              o.entityTable == 'transaction_splits' &&
+              o.opType == PendingOpType.delete)
+          .toList();
+      expect(txOps.length, 3);
+      expect(splitDeleteOps.length, 2);
+      expect(txOps.map((o) => o.opType).toList(), [
         PendingOpType.upsert,
         PendingOpType.delete,
         PendingOpType.upsert,
       ]);
-      for (final op in ops) {
+      for (final op in txOps) {
         expect(UuidV7.isValid(op.opId), isTrue);
-        expect(op.entityTable, 'transactions');
         expect(op.entityId, txId);
       }
-      expect(ops[0].createdAtMs, lessThanOrEqualTo(ops[1].createdAtMs));
-      expect(ops[1].createdAtMs, lessThanOrEqualTo(ops[2].createdAtMs));
-      final payload0 = jsonDecode(ops[0].payloadJson) as Map<String, dynamic>;
+      expect(txOps[0].createdAtMs, lessThanOrEqualTo(txOps[1].createdAtMs));
+      expect(txOps[1].createdAtMs, lessThanOrEqualTo(txOps[2].createdAtMs));
+      final payload0 = jsonDecode(txOps[0].payloadJson) as Map<String, dynamic>;
       expect((payload0['splits'] as List).length, 2);
 
       // 4. Outbox lifecycle transitions
@@ -431,7 +438,7 @@ void main() {
 
       await repo.markPendingOpStatus(ops[0].opId, PendingOpStatus.synced);
       await repo.deleteSyncedOps();
-      expect(await repo.loadPendingOps(), hasLength(2));
+      expect(await repo.loadPendingOps(), hasLength(4));
     });
 
     test('Atomic cicilan post & undo enqueues matching UUIDv7 transaction and plan ops', () async {

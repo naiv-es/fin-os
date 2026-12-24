@@ -398,13 +398,70 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                       ),
                     ),
                   ],
-                  if (st.syncLastError != null) ...[
+                  if (st.schemaOutdated) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: c.vermilionBg,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: c.vermilion.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Text(
+                        'Action required: Live Supabase is still running the old schema (missing v4.5 sync columns). '
+                        'Paste & run docs/SUPABASE_HOUSEHOLD_V4.sql in Supabase SQL Editor, then tap Sync Now.',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: c.vermilion,
+                          fontWeight: FontWeight.w600,
+                          height: 1.3,
+                        ),
+                      ),
+                    ),
+                  ] else if (st.syncLastError != null) ...[
                     const SizedBox(height: 4),
                     Text(
                       st.syncLastError!,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 10.5, color: c.vermilion),
+                    ),
+                  ],
+                  if (st.failedOpsCount > 0) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${st.failedOpsCount} blocked op(s) quarantined — other rows still sync.',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: c.ochre,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _runAction(() async {
+                                    final n = await st.discardFailedOps();
+                                    widget.onToast(
+                                      'Cleared $n blocked op(s) from outbox',
+                                    );
+                                  }),
+                          child: Text(
+                            'Clear',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: c.vermilion,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ],

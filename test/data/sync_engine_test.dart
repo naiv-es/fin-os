@@ -7,6 +7,7 @@ import 'package:fin_os/data/naives_repository.dart';
 import 'package:fin_os/data/sync/supabase_config.dart';
 import 'package:fin_os/data/sync/sync_engine.dart';
 import 'package:fin_os/data/sync/sync_remote_gateway.dart';
+import 'package:fin_os/domain/csv_dedupe_engine.dart';
 import 'package:fin_os/domain/ledger_engine.dart';
 import 'package:fin_os/domain/models.dart';
 import 'package:fin_os/domain/sync_rules.dart';
@@ -416,6 +417,14 @@ class FakeSupabaseGateway implements HouseholdSyncGateway {
     });
     return result;
   }
+
+  @override
+  Future<({bool reachable, bool supportsV45, int? serverNowMs})?>
+      probeCloudHealth() async => (
+            reachable: true,
+            supportsV45: true,
+            serverNowMs: server._nowUtc().millisecondsSinceEpoch,
+          );
 
   @override
   Future<int?> fetchServerNowMs() async =>
@@ -1756,13 +1765,262 @@ void main() {
       server.dispose();
     });
   });
+
+  group('v4.6 Reliability & Web Parity Regression Suite', () {
+    test(
+      'Outdated pre-v4.5 Supabase health_ping sets schemaOutdated and blocks crashing delta pulls',
+      () async {
+        final server = FakeSupabaseServer();
+        final repo = NaivesRepository.inMemory();
+        await repo.init();
+        await repo.loadOrSeed(includeDemoData: false);
+
+        final inner = FakeSupabaseGateway(server);
+        var deltaCalled = false;
+        final gw = _InterceptingGateway(
+          inner,
+          onUpsert: (t, r) => inner.upsertRemoteRow(table: t, row: r),
+          onProbeHealth: () async => (
+            reachable: true,
+            supportsV45: false,
+            serverNowMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+          ),
+          onFetchDelta: (table, hhId, sinceMs) async {
+            deltaCalled = true;
+            return inner.fetchDeltaRows(
+              table: table,
+              householdId: hhId,
+              sinceMs: sinceMs,
+            );
+          },
+        );
+
+        final engine = SyncEngine(
+          repository: repo,
+          gateway: gw,
+          autoJoinDefaultHousehold: true,
+          defaultIdentity: HouseholdIdentity.shellaWeb,
+        );
+        await engine.signUp(
+          email: 'shella-outdated@example.com',
+          password: 'password123',
+          displayName: 'Shella',
+        );
+
+        expect(engine.schemaOutdated, isTrue);
+        expect(engine.state, SyncEngineState.error);
+        expect(engine.lastError, contains('SUPABASE_HOUSEHOLD_V4.sql'));
+        expect(deltaCalled, isFalse);
+
+        final report = await engine.syncNow(reason: 'retry_outdated');
+        expect(report.reason, 'schema_outdated');
+        expect(report.hasError, isTrue);
+        expect(deltaCalled, isFalse);
+
+        await engine.dispose();
+        await repo.close();
+        server.dispose();
+      },
+    );
+
+    test(
+      'Single poisoned per-row error (23514/42501) does NOT freeze unrelated outbox rows, and discardFailedOps cleans it up',
+      () async {
+        final server = FakeSupabaseServer();
+        final repo = NaivesRepository.inMemory();
+        await repo.init();
+        await repo.loadOrSeed(includeDemoData: false);
+
+        final inner = FakeSupabaseGateway(server);
+        final gw = _InterceptingGateway(
+          inner,
+          onUpsert: (table, row) async {
+            if (table == 'transactions' && row['id'] == 'tx_bad_poison') {
+              throw StateError(
+                'PostgrestException: 23514 new row violates check constraint',
+              );
+            }
+            await inner.upsertRemoteRow(table: table, row: row);
+          },
+        );
+
+        final engine = SyncEngine(
+          repository: repo,
+          gateway: gw,
+          autoJoinDefaultHousehold: true,
+          defaultIdentity: HouseholdIdentity.vianAndroid,
+        );
+        await engine.signUp(
+          email: 'vian-poison@example.com',
+          password: 'password123',
+          displayName: 'Vian',
+        );
+        await engine.syncNow(reason: 'seed_accounts');
+
+        const nowTs = '2026-12-24T09:00:00+07:00';
+        await repo.upsertTransaction(
+          const LedgerTransaction(
+            id: 'tx_bad_poison',
+            txDate: '2026-12-24',
+            txType: TxType.expense,
+            accountId: 'krom',
+            amountIdr: 50000,
+            categoryId: 'meals',
+            merchant: 'Poisoned Row',
+            createdAt: nowTs,
+            updatedAt: nowTs,
+          ),
+        );
+        await repo.upsertTransaction(
+          const LedgerTransaction(
+            id: 'tx_good_after',
+            txDate: '2026-12-24',
+            txType: TxType.expense,
+            accountId: 'krom',
+            amountIdr: 25000,
+            categoryId: 'coffee',
+            merchant: 'Healthy Coffee',
+            createdAt: nowTs,
+            updatedAt: nowTs,
+          ),
+        );
+
+        final hhId = engine.session!.householdId!;
+        final res = await engine.flushPendingOps();
+        expect(res.failed, 1);
+        expect(res.pushed, greaterThanOrEqualTo(1));
+        expect(server.tables['transactions']!.containsKey('$hhId:tx_good_after'), isTrue);
+        expect(server.tables['transactions']!.containsKey('$hhId:tx_bad_poison'), isFalse);
+        expect(await repo.countPendingOps(status: PendingOpStatus.failed), 1);
+
+        final cleared = await engine.discardFailedOps();
+        expect(cleared, 1);
+        expect(await repo.countUnflushedOps(), 0);
+
+        await engine.dispose();
+        await repo.close();
+        server.dispose();
+      },
+    );
+
+    test(
+      'Deleting a split-tender transaction cascades tombstones to child transaction_splits in SQLite & Supabase',
+      () async {
+        final server = FakeSupabaseServer();
+        final repo = NaivesRepository.inMemory();
+        await repo.init();
+        await repo.loadOrSeed(includeDemoData: false);
+
+        final gw = FakeSupabaseGateway(server);
+        final engine = SyncEngine(
+          repository: repo,
+          gateway: gw,
+          autoJoinDefaultHousehold: true,
+          defaultIdentity: HouseholdIdentity.vianAndroid,
+        );
+        await engine.signUp(
+          email: 'vian-splits@example.com',
+          password: 'password123',
+          displayName: 'Vian',
+        );
+        await engine.syncNow(reason: 'seed_accounts');
+        final hhId = engine.session!.householdId!;
+
+        const nowTs = '2026-12-24T10:00:00+07:00';
+        const tx = LedgerTransaction(
+          id: 'tx_split_del',
+          txDate: '2026-12-24',
+          txType: TxType.expense,
+          accountId: 'shopeepay',
+          amountIdr: 100000,
+          categoryId: 'ai_sub',
+          merchant: 'Split Sub',
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          splits: [
+            TransactionSplit(
+              id: 'sp_del_1',
+              transactionId: 'tx_split_del',
+              accountId: 'gplay',
+              amountIdr: 20000,
+            ),
+            TransactionSplit(
+              id: 'sp_del_2',
+              transactionId: 'tx_split_del',
+              accountId: 'shopeepay',
+              amountIdr: 80000,
+            ),
+          ],
+        );
+        await repo.upsertTransaction(tx);
+        await engine.syncNow(reason: 'push_split');
+        expect(server.tables['transaction_splits']!['$hhId:sp_del_1']!['deleted_at_ms'], isNull);
+
+        await repo.deleteTransaction('tx_split_del');
+        await engine.syncNow(reason: 'push_delete_split');
+        expect(server.tables['transactions']!['$hhId:tx_split_del']!['deleted_at_ms'], isNotNull);
+        expect(server.tables['transaction_splits']!['$hhId:sp_del_1']!['deleted_at_ms'], isNotNull);
+        expect(server.tables['transaction_splits']!['$hhId:sp_del_2']!['deleted_at_ms'], isNotNull);
+
+        await engine.dispose();
+        await repo.close();
+        server.dispose();
+      },
+    );
+
+    test(
+      'approvePendingCapture falls back when suggested account/category is missing and setMonthlyClosingLock ignores missing period',
+      () async {
+        final repo = NaivesRepository.inMemory();
+        await repo.init();
+        await repo.loadOrSeed(includeDemoData: false);
+
+        final alert = ParsedNotificationAlert(
+          sourcePackage: 'id.co.bri.brimo',
+          rawTitle: 'QRIS',
+          rawBody: 'Rp 15.000 Warung',
+          parsedDate: '2026-12-24',
+          parsedAmountIdr: 15000,
+          parsedMerchant: 'Warung Fallback',
+          suggestedAccountId: 'deleted_missing_acc',
+          suggestedCategoryId: 'deleted_missing_cat',
+          extractedRefNo: 'REF999',
+          dedupeKey: '999|15000|2026-12-24',
+          isBrimoPrimaryTitle: true,
+        );
+        final saved = await repo.ingestNotificationAlert(alert);
+        final createdTx = await repo.approvePendingCapture(saved.id);
+        expect(createdTx, isNotNull);
+        expect(createdTx!.accountId, isNot(equals('deleted_missing_acc')));
+        expect(createdTx.categoryId, isNot(equals('deleted_missing_cat')));
+
+        final beforeOps = await repo.countUnflushedOps();
+        await repo.setMonthlyClosingLock('1999-01', false);
+        expect(await repo.countUnflushedOps(), beforeOps);
+
+        await repo.close();
+      },
+    );
+  });
 }
 
 class _InterceptingGateway implements HouseholdSyncGateway {
-  _InterceptingGateway(this._inner, {required this.onUpsert});
+  _InterceptingGateway(
+    this._inner, {
+    required this.onUpsert,
+    this.onProbeHealth,
+    this.onFetchDelta,
+  });
 
   final HouseholdSyncGateway _inner;
   final Future<void> Function(String table, Map<String, dynamic> row) onUpsert;
+  final Future<({bool reachable, bool supportsV45, int? serverNowMs})?> Function()?
+      onProbeHealth;
+  final Future<List<Map<String, dynamic>>> Function(
+    String table,
+    String householdId,
+    int sinceMs,
+  )? onFetchDelta;
 
   @override
   bool get isConfigured => _inner.isConfigured;
@@ -1795,7 +2053,12 @@ class _InterceptingGateway implements HouseholdSyncGateway {
       onUpsert(table, row);
   @override
   Future<List<Map<String, dynamic>>> fetchDeltaRows({required String table, required String householdId, required int sinceMs}) =>
-      _inner.fetchDeltaRows(table: table, householdId: householdId, sinceMs: sinceMs);
+      onFetchDelta != null
+          ? onFetchDelta!(table, householdId, sinceMs)
+          : _inner.fetchDeltaRows(table: table, householdId: householdId, sinceMs: sinceMs);
+  @override
+  Future<({bool reachable, bool supportsV45, int? serverNowMs})?> probeCloudHealth() =>
+      onProbeHealth != null ? onProbeHealth!() : _inner.probeCloudHealth();
   @override
   Future<int?> fetchServerNowMs() => _inner.fetchServerNowMs();
   @override

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -337,7 +338,7 @@ class _ToolsTabState extends State<ToolsTab> {
                 children: [
                   Expanded(
                     child: Text(
-                      'SPT Tahunan Snapshot (31 Dec)',
+                      'SPT 31 Dec Snapshot',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -699,9 +700,15 @@ class _ToolsTabState extends State<ToolsTab> {
               TextField(
                 controller: _csvCtrl,
                 maxLines: 4,
-                style: NaivesTheme.tabular(context, fontSize: 11.5),
+                style: NaivesTheme.tabular(
+                  context,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: c.ink2,
+                ),
                 decoration: const InputDecoration(
                   labelText: 'Paste Bank / CC CSV Rows',
+                  contentPadding: EdgeInsets.fromLTRB(12, 16, 12, 12),
                 ),
               ),
               const SizedBox(height: 10),
@@ -756,7 +763,9 @@ class _ToolsTabState extends State<ToolsTab> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Xiaomi 15T • HyperOS 3.1 Health',
+                          kIsWeb
+                              ? 'Web PWA • Device & Sync Health'
+                              : 'Xiaomi 15T • HyperOS 3.1 Health',
                           style: TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w800,
@@ -765,7 +774,9 @@ class _ToolsTabState extends State<ToolsTab> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '4 WIB Channels: CC Due (H-5/H-2/H-0), Sunday 19:30, 1st Close, Pace/Flip.',
+                          kIsWeb
+                              ? 'Browser local-first Drift SQLite (Wasm) + instant cloud sync on focus.'
+                              : '4 WIB Channels: CC Due (H-5/H-2/H-0), Sunday 19:30, 1st Close, Pace/Flip.',
                           style: TextStyle(fontSize: 10.5, color: c.ink2),
                         ),
                       ],
@@ -792,7 +803,9 @@ class _ToolsTabState extends State<ToolsTab> {
                   ),
                 ),
                 subtitle: Text(
-                  'Android 16 inexactAllowWhileIdle + Boot restore',
+                  kIsWeb
+                      ? 'Browser focus sync & reminder preview'
+                      : 'Android 16 inexactAllowWhileIdle + Boot restore',
                   style: TextStyle(fontSize: 10.5, color: c.ink2),
                 ),
                 value: st.settings.notificationsEnabled,
@@ -821,15 +834,25 @@ class _ToolsTabState extends State<ToolsTab> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () {
-                        st.autoCapture.openAppDetailsSettings();
-                        widget.onToast(
-                          'HyperOS: Battery Saver -> No restrictions • Autostart -> ON',
-                        );
-                      },
-                      child: const Text(
-                        'HyperOS Battery',
-                        style: TextStyle(fontSize: 11.5),
+                      onPressed: kIsWeb
+                          ? () async {
+                              final report = await st.syncHouseholdNow();
+                              widget.onToast(
+                                report.errorMessage ??
+                                    (report.failedOps > 0
+                                        ? 'Synced ${report.pushedOps}↑ / ${report.appliedRows}↓ (${report.failedOps} quarantined)'
+                                        : 'Sync check: ${report.pushedOps}↑ / ${report.appliedRows}↓ (${report.reason})'),
+                              );
+                            }
+                          : () {
+                              st.autoCapture.openAppDetailsSettings();
+                              widget.onToast(
+                                'HyperOS: Battery Saver -> No restrictions • Autostart -> ON',
+                              );
+                            },
+                      child: Text(
+                        kIsWeb ? 'Check Sync' : 'HyperOS Battery',
+                        style: const TextStyle(fontSize: 11.5),
                       ),
                     ),
                   ),
@@ -876,7 +899,9 @@ class _ToolsTabState extends State<ToolsTab> {
                   );
                   widget.onToast(
                     v
-                        ? 'Auto-Capture ON (10s Android 16 step: App Info -> Menu -> Allow restricted settings -> Enable Listener)'
+                        ? (kIsWeb
+                            ? 'Auto-Capture preference saved (live notification listener runs on Android app)'
+                            : 'Auto-Capture ON (10s Android 16 step: App Info -> Menu -> Allow restricted settings -> Enable Listener)')
                         : 'Auto-Capture OFF (App remains 100% functional)',
                   );
                 },
@@ -1334,7 +1359,9 @@ class _ToolsTabState extends State<ToolsTab> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Android Adaptive Icon (HyperOS 3.1)',
+                      kIsWeb
+                          ? 'PWA & Adaptive App Icon'
+                          : 'Android Adaptive Icon (HyperOS 3.1)',
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w700,
@@ -1343,7 +1370,9 @@ class _ToolsTabState extends State<ToolsTab> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '66% safe-zone centered bust on #14161A Sumi ledger grid — zero squircle clipping on Xiaomi 15T.',
+                      kIsWeb
+                          ? '66% safe-zone centered bust on #0C0E11 Sumi canvas — crisp on iPhone Home Screen & desktop dock.'
+                          : '66% safe-zone centered bust on #14161A Sumi ledger grid — zero squircle clipping on Xiaomi 15T.',
                       style: TextStyle(fontSize: 10.5, color: c.ink2),
                     ),
                   ],

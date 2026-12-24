@@ -345,6 +345,7 @@ class NaivesLedgerEngine {
       transactions: snapshot.transactions,
       visibleAccountIds: visibleAccountIds,
       lens: lens,
+      currentUserId: resolvedUserId,
     );
     final positions = <String, AccountPosition>{};
 
