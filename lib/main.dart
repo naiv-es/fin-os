@@ -3,11 +3,8 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'core/state/fin_os_store.dart';
-import 'core/theme/fin_theme.dart';
 import 'data/naives_repository.dart';
 import 'data/sync/supabase_config.dart';
-import 'features/shell/fin_shell.dart';
 import 'presentation/screens/naives_shell.dart';
 import 'presentation/state/naives_store.dart';
 import 'presentation/theme/naives_theme.dart';
@@ -18,7 +15,7 @@ Future<void> main() async {
   runApp(const NaivesAccountantApp());
 }
 
-/// Naives Accountant v3.0 — Production Application Entrypoint.
+/// Naives Accountant v5.4.1 — Production Application Entrypoint.
 class NaivesAccountantApp extends StatefulWidget {
   const NaivesAccountantApp({
     super.key,
@@ -128,28 +125,6 @@ class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
           home: NaivesShell(store: _store),
         );
       },
-    );
-  }
-}
-
-/// Legacy v1 FinOS shell retained strictly for non-destructive v1 regression tests.
-class FinOsApp extends StatelessWidget {
-  const FinOsApp({super.key, required this.store});
-
-  final FinOsStore store;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: store,
-      builder: (context, _) => MaterialApp(
-        title: 'FinOS',
-        debugShowCheckedModeBanner: false,
-        theme: FinTheme.light(),
-        darkTheme: FinTheme.dark(),
-        themeMode: store.config.darkMode ? ThemeMode.dark : ThemeMode.light,
-        home: FinShell(store: store),
-      ),
     );
   }
 }

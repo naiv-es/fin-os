@@ -76,6 +76,13 @@ class IdrFormatters {
   static String formatBpsPercent(int bps, {int decimals = 1}) =>
       formatPercent(bps / 100.0, decimals: decimals);
 
+  /// Formats signed integer with Indonesian dot thousand separators:
+  /// `0` -> `'0'`, `-1250000` -> `'-1.250.000'`, `1250000` -> `'1.250.000'`.
+  static String formatSignedInt(int value) {
+    if (value == 0) return '0';
+    return value < 0 ? '-${formatInt(value)}' : formatInt(value);
+  }
+
   /// Formats live user-typed digits as Indonesian dot-separated integer (`1250000` -> `1.250.000`).
   static String formatLiveInput(String raw) {
     final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
@@ -83,6 +90,17 @@ class IdrFormatters {
     final parsed = int.tryParse(digits);
     if (parsed == null) return '';
     return formatInt(parsed);
+  }
+
+  /// Formats live user-typed signed digits preserving a single leading `-`
+  /// (`'-1250000'` -> `'-1.250.000'`, `'-'` -> `'-'`, `''` -> `''`).
+  static String formatSignedLiveInput(String raw) {
+    final isNeg = raw.trimLeft().startsWith('-');
+    final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return isNeg ? '-' : '';
+    final parsed = int.tryParse(digits);
+    if (parsed == null) return isNeg ? '-' : '';
+    return isNeg && parsed != 0 ? '-${formatInt(parsed)}' : formatInt(parsed);
   }
 
   /// Reads formatted IDR input back to exact integer (`1.250.000` -> `1250000`).

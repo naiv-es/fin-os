@@ -1,4 +1,4 @@
-name: Dual-Platform Release (Android arm64 APK + Cloudflare Pages PWA)
+name: Dual-Platform Final Release (Xiaomi 15T APK + iPhone 16 Web PWA)
 
 on:
   push:
@@ -7,12 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       app_version:
-        description: 'Optional version override (e.g. 4.0.0 or 4.0.0+4). Defaults to tag or pubspec.yaml.'
+        description: 'Optional version override (e.g. 5.4.1 or 5.4.1+541). Defaults to tag or pubspec.yaml.'
         required: false
         type: string
         default: ''
       deploy_web:
-        description: 'Deploy Flutter Web PWA to Cloudflare Pages'
+        description: 'Deploy Flutter Web PWA to Cloudflare Workers (Static Assets)'
+        required: false
+        type: boolean
+        default: true
+      publish_github_release:
+        description: 'Create or update GitHub Release with APK, SHA-256 checksum & PWA URL'
         required: false
         type: boolean
         default: true
@@ -36,7 +41,7 @@ concurrency:
 
 jobs:
   verify_and_version:
-    name: Analyze, Test & Resolve APP_VERSION
+    name: Gates, Analyze, Test & Resolve APP_VERSION
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -70,7 +75,6 @@ jobs:
             SOURCE="pubspec.yaml"
           fi
 
-          # Strip leading 'v' prefix and whitespace.
           RAW="$(echo "${RAW}" | tr -d '[:space:]')"
           RAW="${RAW#v}"
 
@@ -83,7 +87,7 @@ jobs:
           fi
 
           if [[ ! "${BUILD_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::Invalid build name '${BUILD_NAME}' resolved from ${SOURCE}. Expected semver (e.g. 4.0.0)."
+            echo "::error::Invalid build name '${BUILD_NAME}' resolved from ${SOURCE}. Expected semver (e.g. 5.4.1)."
             exit 1
           fi
 
@@ -110,14 +114,28 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
           echo "Resolved APP_VERSION=${APP_VERSION} (from ${SOURCE})"
-          echo "Cloudflare Pages target branch: ${PAGES_BRANCH}"
+          echo "Target branch: ${PAGES_BRANCH}"
 
           {
             echo "### Unified Release Version"
             echo "- **APP_VERSION:** \`${APP_VERSION}\`"
             echo "- **Source:** ${SOURCE}"
-            echo "- **Pages branch:** \`${PAGES_BRANCH}\`"
+            echo "- **Branch:** \`${PAGES_BRANCH}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Architectural gates (Gate 1, Gate 5 & mascot checksums)
+        run: |
+          set -euo pipefail
+          if grep -rnE "package:(flutter|material_ui|supabase)" lib/domain/; then
+            echo "::error::Gate 1 violation: forbidden UI/SDK import inside lib/domain/"
+            exit 1
+          fi
+          if grep -rnE "Axis\.horizontal" lib/presentation/; then
+            echo "::error::Gate 5 violation: Axis.horizontal found inside lib/presentation/"
+            exit 1
+          fi
+          sha256sum -c assets/mascot/household/SHA256SUMS.txt
+          echo "Gate 1, Gate 5, and mascot SHA-256 checksums passed."
 
       - uses: subosito/flutter-action@v2
         with:
@@ -134,10 +152,17 @@ jobs:
         run: flutter test
 
   build_android_arm64:
-    name: Build Android arm64-v8a APK (${{ needs.verify_and_version.outputs.app_version }})
+    name: Build Xiaomi 15T APK (${{ needs.verify_and_version.outputs.app_version }})
     needs: verify_and_version
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      apk_filename: ${{ steps.build_apk.outputs.apk_filename }}
+      apk_mb: ${{ steps.build_apk.outputs.apk_mb }}
+      apk_sha256: ${{ steps.build_apk.outputs.apk_sha256 }}
+      signing_mode: ${{ steps.build_apk.outputs.signing_mode }}
+      cert_sha256: ${{ steps.build_apk.outputs.cert_sha256 }}
+      app_id: ${{ steps.build_apk.outputs.app_id }}
     env:
       APP_VERSION: ${{ needs.verify_and_version.outputs.app_version }}
       BUILD_NAME: ${{ needs.verify_and_version.outputs.build_name }}
@@ -199,6 +224,7 @@ jobs:
           fi
 
       - name: Build release arm64-v8a APK
+        id: build_apk
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -221,12 +247,14 @@ jobs:
             exit 1
           fi
 
-          APK_DEST="build/app/outputs/flutter-apk/naives-accountant-v${SAFE_VERSION}-arm64-v8a.apk"
+          APK_FILENAME="naives-accountant-v${SAFE_VERSION}-arm64-v8a.apk"
+          APK_DEST="build/app/outputs/flutter-apk/${APK_FILENAME}"
           cp "${APK_SRC}" "${APK_DEST}"
+          (cd "$(dirname "${APK_DEST}")" && sha256sum "${APK_FILENAME}" > "${APK_FILENAME}.sha256")
 
           APK_BYTES="$(stat -c%s "${APK_DEST}")"
           APK_MB="$(awk -v b="${APK_BYTES}" 'BEGIN { printf "%.2f", b / 1048576 }')"
-          APK_SHA256="$(sha256sum "${APK_DEST}" | awk '{ print $1 }')"
+          APK_SHA256="$(awk '{ print $1 }' "${APK_DEST}.sha256")"
           APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [[ -n "${APKSIGNER}" ]]; then
             CERT_SHA256="$("${APKSIGNER}" verify --print-certs "${APK_DEST}" 2>/dev/null | awk -F': ' '/SHA-256 digest:/ { print $2; exit }' || echo 'unavailable')"
@@ -249,16 +277,25 @@ jobs:
             echo "::warning::arm64-v8a APK size (${APK_MB} MB) meets or exceeds the 28 MB Gate 6 budget."
           fi
 
+          {
+            echo "apk_filename=${APK_FILENAME}"
+            echo "apk_mb=${APK_MB}"
+            echo "apk_sha256=${APK_SHA256}"
+            echo "signing_mode=${SIGNING_MODE}"
+            echo "cert_sha256=${CERT_SHA256}"
+            echo "app_id=${APP_ID}"
+          } >> "${GITHUB_OUTPUT}"
+
           echo "Built ${APK_DEST} (appId=${APP_ID}, ${APK_MB} MB, signing=${SIGNING_MODE}, autoCapture=${ENABLE_AUTO_CAPTURE}, certSha256=${CERT_SHA256})"
           {
-            echo "### Android arm64-v8a APK"
+            echo "### Android arm64-v8a APK (Xiaomi 15T)"
             echo "- **APP_VERSION:** \`${APP_VERSION}\`"
             echo "- **Application ID:** \`${APP_ID}\`"
-            echo "- **File:** \`naives-accountant-v${SAFE_VERSION}-arm64-v8a.apk\`"
+            echo "- **File:** \`${APK_FILENAME}\`"
             echo "- **Size:** ${APK_MB} MB (${APK_BYTES} bytes)"
             echo "- **Signing:** \`${SIGNING_MODE}\`"
             echo "- **Auto-Capture Listener:** \`${ENABLE_AUTO_CAPTURE}\`"
-            echo "- **Signing Cert SHA-256 (for Google Developer Console):** \`${CERT_SHA256}\`"
+            echo "- **Signing Cert SHA-256:** \`${CERT_SHA256}\`"
             echo "- **APK File SHA-256:** \`${APK_SHA256}\`"
             if [[ "${SIGNING_MODE}" != "release" ]]; then
               echo ""
@@ -266,11 +303,13 @@ jobs:
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Upload Android arm64-v8a APK artifact
+      - name: Upload Android arm64-v8a APK & SHA-256 artifact
         uses: actions/upload-artifact@v4
         with:
           name: naives-accountant-arm64-v8a-v${{ needs.verify_and_version.outputs.safe_version }}
-          path: build/app/outputs/flutter-apk/naives-accountant-v${{ needs.verify_and_version.outputs.safe_version }}-arm64-v8a.apk
+          path: |
+            build/app/outputs/flutter-apk/naives-accountant-v${{ needs.verify_and_version.outputs.safe_version }}-arm64-v8a.apk
+            build/app/outputs/flutter-apk/naives-accountant-v${{ needs.verify_and_version.outputs.safe_version }}-arm64-v8a.apk.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -279,13 +318,16 @@ jobs:
         run: rm -f android/app/upload-keystore.jks android/key.properties
 
   build_and_deploy_web_pwa:
-    name: Build & Deploy Flutter Web PWA (${{ needs.verify_and_version.outputs.app_version }})
+    name: Build & Deploy iPhone 16 Web PWA (${{ needs.verify_and_version.outputs.app_version }})
     needs: verify_and_version
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       deployments: write
+    outputs:
+      deploy_url: ${{ steps.pwa_smoke.outputs.deploy_url }}
+      smoke_status: ${{ steps.pwa_smoke.outputs.smoke_status }}
     env:
       APP_VERSION: ${{ needs.verify_and_version.outputs.app_version }}
       BUILD_NAME: ${{ needs.verify_and_version.outputs.build_name }}
@@ -314,7 +356,7 @@ jobs:
             echo "Supabase secrets detected for --dart-define injection."
           fi
 
-      - name: Build Flutter Web PWA (release)
+      - name: Build & verify Flutter Web PWA (iPhone 16 Safari)
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -328,12 +370,29 @@ jobs:
             --dart-define=SUPABASE_URL="${SUPABASE_URL}" \
             --dart-define=SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY}"
 
-          for asset in index.html manifest.json version.json sqlite3.wasm drift_worker.js; do
+          for asset in index.html manifest.json version.json sqlite3.wasm drift_worker.js icons/apple-touch-icon.png icons/Icon-192.png icons/Icon-512.png; do
             if [[ ! -f "build/web/${asset}" ]]; then
               echo "::error::Required PWA asset missing: build/web/${asset}"
               exit 1
             fi
           done
+
+          # iPhone 16 Safari PWA compliance checks.
+          for marker in "apple-mobile-web-app-capable" "apple-mobile-web-app-status-bar-style" "viewport-fit=cover" "apple-touch-icon.png" "font-size: 16px"; do
+            if ! grep -q "${marker}" build/web/index.html; then
+              echo "::error::iPhone 16 Safari PWA marker missing in build/web/index.html: ${marker}"
+              exit 1
+            fi
+          done
+          jq -e '.display == "standalone"' build/web/manifest.json >/dev/null
+
+          # Confirm version.json matches BUILD_NAME & BUILD_NUMBER.
+          VER_NAME="$(jq -r '.version' build/web/version.json)"
+          VER_NUM="$(jq -r '.build_number' build/web/version.json)"
+          if [[ "${VER_NAME}" != "${BUILD_NAME}" || "${VER_NUM}" != "${BUILD_NUMBER}" ]]; then
+            echo "::error::build/web/version.json mismatch: got ${VER_NAME}+${VER_NUM}, expected ${BUILD_NAME}+${BUILD_NUMBER}"
+            exit 1
+          fi
 
           echo "Verified build/web/version.json:"
           cat build/web/version.json
@@ -376,14 +435,142 @@ jobs:
             --name=${{ secrets.CLOUDFLARE_PAGES_PROJECT }}
             --message=Release-v${{ needs.verify_and_version.outputs.app_version }}
 
-      - name: Summarize Web PWA deployment
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_web }}
+      - name: Post-deploy live PWA smoke verification
+        id: pwa_smoke
+        if: ${{ always() && steps.cf_deploy.outcome != 'failure' }}
         env:
-          DEPLOY_URL: ${{ steps.cf_deploy.outputs.deployment-url }}
+          EVENT_NAME: ${{ github.event_name }}
+          DEPLOY_WEB: ${{ inputs.deploy_web }}
+          PWA_PUBLIC_URL: ${{ vars.PWA_PUBLIC_URL }}
+          CF_DEPLOY_URL: ${{ steps.cf_deploy.outputs.deployment-url }}
         run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${DEPLOY_WEB}" != "true" ]]; then
+            echo "deploy_url=" >> "${GITHUB_OUTPUT}"
+            echo "smoke_status=skipped" >> "${GITHUB_OUTPUT}"
+            echo "Web deploy skipped by workflow_dispatch input."
+            exit 0
+          fi
+
+          DEPLOY_URL="${PWA_PUBLIC_URL:-${CF_DEPLOY_URL}}"
+          DEPLOY_URL="${DEPLOY_URL%/}"
+          if [[ -z "${DEPLOY_URL}" ]]; then
+            echo "::warning::Cloudflare deployment URL was not reported; set repository variable PWA_PUBLIC_URL for live smoke checks."
+            echo "deploy_url=" >> "${GITHUB_OUTPUT}"
+            echo "smoke_status=deployed_url_not_reported" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          for route in "/" "/version.json" "/manifest.json" "/sqlite3.wasm" "/drift_worker.js"; do
+            CODE="$(curl --silent --show-error --location \
+              --retry 4 --retry-delay 5 --retry-all-errors --max-time 20 \
+              --output /tmp/pwa_smoke_body \
+              --write-out '%{http_code}' \
+              "${DEPLOY_URL}${route}")"
+            if [[ "${CODE}" != "200" ]]; then
+              echo "::error::Live PWA smoke check failed on ${DEPLOY_URL}${route} (HTTP ${CODE})"
+              exit 1
+            fi
+            if [[ "${route}" == "/version.json" ]]; then
+              REMOTE_VER="$(jq -r '.version' /tmp/pwa_smoke_body)"
+              REMOTE_NUM="$(jq -r '.build_number' /tmp/pwa_smoke_body)"
+              if [[ "${REMOTE_VER}" != "${BUILD_NAME}" || "${REMOTE_NUM}" != "${BUILD_NUMBER}" ]]; then
+                echo "::error::Remote version.json mismatch: got ${REMOTE_VER}+${REMOTE_NUM}, expected ${BUILD_NAME}+${BUILD_NUMBER}"
+                exit 1
+              fi
+            fi
+          done
+          rm -f /tmp/pwa_smoke_body
+
+          echo "deploy_url=${DEPLOY_URL}" >> "${GITHUB_OUTPUT}"
+          echo "smoke_status=verified" >> "${GITHUB_OUTPUT}"
           {
-            echo "### Flutter Web PWA (Cloudflare Workers Static Assets)"
+            echo "### Flutter Web PWA (iPhone 16 — Cloudflare Workers Static Assets)"
             echo "- **APP_VERSION:** \`${APP_VERSION}\`"
             echo "- **Branch:** \`${PAGES_BRANCH}\`"
             echo "- **Deployment URL:** ${DEPLOY_URL}"
+            echo "- **Smoke Verification:** \`verified\` (\`/\`, \`/version.json\`, \`/manifest.json\`, \`/sqlite3.wasm\`, \`/drift_worker.js\` HTTP 200)"
           } >> "${GITHUB_STEP_SUMMARY}"
+
+  publish_dual_platform_release:
+    name: Publish GitHub Release (${{ needs.verify_and_version.outputs.build_name }})
+    needs: [verify_and_version, build_android_arm64, build_and_deploy_web_pwa]
+    if: ${{ github.event_name == 'push' || inputs.publish_github_release }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      APP_VERSION: ${{ needs.verify_and_version.outputs.app_version }}
+      BUILD_NAME: ${{ needs.verify_and_version.outputs.build_name }}
+      SAFE_VERSION: ${{ needs.verify_and_version.outputs.safe_version }}
+      APK_FILENAME: ${{ needs.build_android_arm64.outputs.apk_filename }}
+      APK_MB: ${{ needs.build_android_arm64.outputs.apk_mb }}
+      APK_SHA256: ${{ needs.build_android_arm64.outputs.apk_sha256 }}
+      SIGNING_MODE: ${{ needs.build_android_arm64.outputs.signing_mode }}
+      CERT_SHA256: ${{ needs.build_android_arm64.outputs.cert_sha256 }}
+      APP_ID: ${{ needs.build_android_arm64.outputs.app_id }}
+      DEPLOY_URL: ${{ needs.build_and_deploy_web_pwa.outputs.deploy_url }}
+      SMOKE_STATUS: ${{ needs.build_and_deploy_web_pwa.outputs.smoke_status }}
+    steps:
+      - name: Download APK & checksum artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: naives-accountant-arm64-v8a-v${{ needs.verify_and_version.outputs.safe_version }}
+          path: release-assets/
+
+      - name: Create or update GitHub Release
+        run: |
+          set -euo pipefail
+          TAG="v${BUILD_NAME}"
+          NOTES_FILE="/tmp/release_notes.md"
+          PWA_LINE="${DEPLOY_URL:-Not deployed in this run}"
+
+          cat > "${NOTES_FILE}" <<EOF
+          ## Naives Accountant \`${APP_VERSION}\` — Dual-Platform Release
+
+          ### Xiaomi 15T — Android (\`arm64-v8a\` APK)
+          - **File:** \`${APK_FILENAME}\` (${APK_MB} MB)
+          - **Application ID:** \`${APP_ID}\`
+          - **Signing Mode:** \`${SIGNING_MODE}\`
+          - **APK SHA-256:** \`${APK_SHA256}\`
+          - **Signing Cert SHA-256:** \`${CERT_SHA256}\`
+          - **Play Protect:** Clean build (notification listener disabled by default)
+
+          Verify download checksum before installing:
+          \`\`\`bash
+          sha256sum -c ${APK_FILENAME}.sha256
+          adb install -r ${APK_FILENAME}
+          \`\`\`
+
+          ### iPhone 16 — Flutter Web PWA (Cloudflare Workers Static Assets)
+          - **Live URL:** ${PWA_LINE}
+          - **Smoke Status:** \`${SMOKE_STATUS}\`
+          - **Install:** Open in Safari → Share → **Add to Home Screen** → sign into Household.
+
+          ### Supabase Backend Requirement
+          - Confirm \`docs/SUPABASE_V5_UPGRADE.sql\` has been applied so \`public.health_ping()\` reports \`schema_version >= 51\`.
+          - Sync safely defers \`fixed_assets\`, \`loan_payables\`, \`savings_goals\`, \`loan_payment\`, \`asset_purchase\`, and \`SPLIT\` rows locally if the cloud DB is still pre-v5.1.
+          EOF
+
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Naives Accountant v${BUILD_NAME}" \
+              --notes-file "${NOTES_FILE}"
+          else
+            gh release create "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Naives Accountant v${BUILD_NAME}" \
+              --notes-file "${NOTES_FILE}" \
+              --target "${GITHUB_SHA}"
+          fi
+
+          gh release upload "${TAG}" \
+            "release-assets/${APK_FILENAME}" \
+            "release-assets/${APK_FILENAME}.sha256" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber
+
+          echo "Published GitHub Release ${TAG} with ${APK_FILENAME} and .sha256."

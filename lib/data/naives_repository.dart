@@ -1992,6 +1992,10 @@ class NaivesRepository {
               (existing?['owner_user_id'] as String?) ??
               _ownerUserId,
         );
+        final linkedTxId = actRow['linked_tx_id'] as String?;
+        if (linkedTxId != null && linkedTxId.isNotEmpty) {
+          await _softDeleteLinkedTxInTxn(linkedTxId);
+        }
       }
     });
   }
@@ -2120,12 +2124,14 @@ class NaivesRepository {
       var linkedTxId = activity.linkedTxId ??
           (existingAct?['linked_tx_id'] as String?);
       final targetRdnId = rdnAccountId ?? h?.rdnAccountId;
-      if (syncRdnCash &&
+      LedgerTransaction? builtRdnTx;
+      final wantsRdnLeg = syncRdnCash &&
           h != null &&
           targetRdnId != null &&
           targetRdnId.isNotEmpty &&
-          activity.activityType != PortfolioActivityType.split) {
-        final rdnTx = await _buildRdnCashTransaction(
+          activity.activityType != PortfolioActivityType.split;
+      if (wantsRdnLeg) {
+        builtRdnTx = await _buildRdnCashTransaction(
           holding: h,
           activity: activity,
           rdnAccountId: targetRdnId,
@@ -2133,7 +2139,8 @@ class NaivesRepository {
           liveUsdIdr: liveUsdIdr,
           nowTs: nowTs,
         );
-        if (rdnTx != null) {
+        if (builtRdnTx != null) {
+          final rdnTx = builtRdnTx;
           final existingTx = await getRawEntityRow('transactions', rdnTx.id);
           final txMs = _nextCausalUtcMs(
             (existingTx?['updated_at_ms'] as num?)?.toInt(),
@@ -2161,18 +2168,21 @@ class NaivesRepository {
             entityTable: 'transactions',
             entityId: txStamped.id,
             opType: PendingOpType.upsert,
-            payload: txStamped.toDbMap(),
+            payload: txStamped.toJsonMap(),
             updatedAtMs: txMs,
             householdId: txStamped.householdId,
             ownerUserId: txStamped.ownerUserId,
           );
           linkedTxId = txStamped.id;
         }
-      } else if (!syncRdnCash &&
-          existingAct != null &&
+      }
+      if (existingAct != null &&
           linkedTxId != null &&
-          linkedTxId.isNotEmpty) {
-        // User unchecked RDN sync while editing — soft-delete the old RDN cash leg.
+          linkedTxId.isNotEmpty &&
+          (!syncRdnCash ||
+              activity.activityType == PortfolioActivityType.split ||
+              builtRdnTx == null)) {
+        // User unchecked RDN sync, converted to SPLIT, or leg became 0 — soft-delete old RDN leg.
         await _softDeleteLinkedTxInTxn(linkedTxId);
         linkedTxId = null;
       }
@@ -2321,19 +2331,22 @@ class NaivesRepository {
 
     switch (activity.activityType) {
       case PortfolioActivityType.buy:
+        final totalFeeTax = feeIdr + taxIdr;
+        if (grossIdr <= 0 && totalFeeTax <= 0) return null;
         final catId = await _resolveExistingCategoryIdInTxn('transfer', 'fees');
         return LedgerTransaction(
           id: txId,
           txDate: activity.activityDate,
           txType: TxType.assetPurchase,
           accountId: rdnAccountId,
-          amountIdr: grossIdr,
-          feeIdr: feeIdr + taxIdr,
+          amountIdr: grossIdr > 0 ? grossIdr : totalFeeTax,
+          feeIdr: grossIdr > 0 ? totalFeeTax : 0,
           categoryId: catId,
           merchant: 'BUY ${holding.symbol}',
           note: activity.note.isNotEmpty
               ? activity.note
               : 'Portfolio buy ${activity.quantity} ${holding.symbol}',
+          refNo: 'RDN_PORTFOLIO_BUY_${activity.id}',
           source: TxSource.manual,
           createdAt: nowTs,
           updatedAt: nowTs,
@@ -2354,7 +2367,7 @@ class NaivesRepository {
           categoryId: catId,
           merchant: 'SELL ${holding.symbol}',
           note: '[+] Trade proceeds (${activity.quantity} ${holding.symbol})${activity.note.isNotEmpty ? ' • ${activity.note}' : ''}',
-          refNo: 'RECON_POS_${activity.id}',
+          refNo: 'RECON_POS_PORTFOLIO_SELL_${activity.id}',
           isUntraced: false,
           source: TxSource.manual,
           createdAt: nowTs,
@@ -2377,6 +2390,7 @@ class NaivesRepository {
           note: activity.note.isNotEmpty
               ? activity.note
               : 'Dividend/coupon ${holding.symbol} (net of tax/fee)',
+          refNo: 'RDN_PORTFOLIO_DIV_${activity.id}',
           source: TxSource.manual,
           createdAt: nowTs,
           updatedAt: nowTs,
@@ -2394,11 +2408,12 @@ class NaivesRepository {
           txDate: activity.activityDate,
           txType: TxType.assetPurchase,
           accountId: rdnAccountId,
-          amountIdr: 0,
-          feeIdr: amt,
+          amountIdr: amt,
+          feeIdr: 0,
           categoryId: catId,
           merchant: '${activity.activityType.dbValue} ${holding.symbol}',
           note: activity.note,
+          refNo: 'RDN_PORTFOLIO_${activity.activityType.dbValue}_${activity.id}',
           source: TxSource.manual,
           createdAt: nowTs,
           updatedAt: nowTs,
@@ -3602,7 +3617,7 @@ class NaivesRepository {
           merchant: 'Pool Checkpoint Drift',
           note: '${isPos ? '[+]' : '[-]'} ${note.isEmpty ? '30s pooled cash checkpoint' : note}'
               .trim(),
-          refNo: isPos ? 'POOL_RECON_POS' : 'POOL_RECON_NEG',
+          refNo: isPos ? 'RECON_POS_POOL' : 'RECON_NEG_POOL',
           source: TxSource.reconciliation,
           isUntraced: true,
           isReconciled: true,

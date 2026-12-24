@@ -420,6 +420,28 @@ class _HouseholdSyncCardState extends State<HouseholdSyncCard> {
                         ),
                       ),
                     ),
+                  ] else if (st.needsV51SqlUpgrade) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: c.ochreBg,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: c.ochre.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Text(
+                        'Schema upgrade recommended: Live Supabase is on v${st.cloudSchemaVersion} (pre-v5.1). '
+                        'Fixed Assets, Loans, Savings Goals, loan_payment, asset_purchase, and SPLIT rows stay safely queued locally until you run docs/SUPABASE_V5_UPGRADE.sql in Supabase SQL Editor, then tap Sync Now.',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: c.ochre,
+                          fontWeight: FontWeight.w600,
+                          height: 1.3,
+                        ),
+                      ),
+                    ),
                   ] else if (st.syncLastError != null) ...[
                     const SizedBox(height: 4),
                     Text(

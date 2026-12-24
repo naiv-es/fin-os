@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../domain/idr_formatters.dart';
@@ -76,6 +78,7 @@ class _FixedAssetCrudBodyState extends State<_FixedAssetCrudBody> {
   late final TextEditingController _monthlyCtrl;
   late final TextEditingController _tenorCtrl;
   late final TextEditingController _dueCtrl;
+  late final TextEditingController _aprCtrl;
 
   @override
   void initState() {
@@ -118,6 +121,7 @@ class _FixedAssetCrudBodyState extends State<_FixedAssetCrudBody> {
     _monthlyCtrl = TextEditingController();
     _tenorCtrl = TextEditingController(text: '36');
     _dueCtrl = TextEditingController(text: '10');
+    _aprCtrl = TextEditingController();
   }
 
   @override
@@ -133,6 +137,7 @@ class _FixedAssetCrudBodyState extends State<_FixedAssetCrudBody> {
     _monthlyCtrl.dispose();
     _tenorCtrl.dispose();
     _dueCtrl.dispose();
+    _aprCtrl.dispose();
     super.dispose();
   }
 
@@ -151,7 +156,7 @@ class _FixedAssetCrudBodyState extends State<_FixedAssetCrudBody> {
         .toList();
     final purchasePrice = IdrFormatters.readFormattedInt(_priceCtrl.text);
     final dpAmount = IdrFormatters.readFormattedInt(_dpCtrl.text);
-    final autoLoanPrincipal = (purchasePrice - dpAmount).clamp(0, 1 << 60);
+    final autoLoanPrincipal = math.max(0, purchasePrice - dpAmount);
     final linkedLoanBal = ed != null
         ? (widget.store.computed.fixedAssetPositions[ed.id]?.linkedLoanPrincipalIdr ?? 0)
         : 0;
@@ -572,6 +577,17 @@ class _FixedAssetCrudBodyState extends State<_FixedAssetCrudBody> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: _aprCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: 'Loan APR % (optional)',
+                          hintText: 'e.g. 6.5 (auto-splits P+I on payment)',
+                        ),
+                      ),
                     ],
 
                     const SizedBox(height: 8),
@@ -730,12 +746,16 @@ class _FixedAssetCrudBodyState extends State<_FixedAssetCrudBody> {
 
       // Financed with Loan + DP
       final dp = IdrFormatters.readFormattedInt(_dpCtrl.text);
-      final principal = (asset.purchasePriceIdr - dp).clamp(0, 1 << 60);
+      final principal = math.max(0, asset.purchasePriceIdr - dp);
       if (principal <= 0) {
         setState(() => _saving = false);
         widget.onToast('Loan principal must be > 0 (or use Cash/CC tab)');
         return;
       }
+      final aprPct = double.tryParse(_aprCtrl.text.trim().replaceAll(',', '.'));
+      final aprBps = aprPct != null && aprPct >= 0
+          ? (aprPct * 100).round().clamp(0, 10000)
+          : 0;
       final loan = LoanPayable(
         id: UuidV7.generate(),
         name: '$name Loan',
@@ -744,6 +764,7 @@ class _FixedAssetCrudBodyState extends State<_FixedAssetCrudBody> {
         maturityTier: MaturityTier.longTerm,
         initialPrincipalIdr: principal,
         monthlyPaymentIdr: IdrFormatters.readFormattedInt(_monthlyCtrl.text),
+        interestRateBps: aprBps,
         totalMonths: (int.tryParse(_tenorCtrl.text.trim()) ?? 36).clamp(1, 600),
         dueDay: (int.tryParse(_dueCtrl.text.trim()) ?? 10).clamp(1, 31),
         startDate: _purchaseDate,

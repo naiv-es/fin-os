@@ -47,6 +47,8 @@ class _ToolsTabState extends State<ToolsTab> {
         'Date,Description,Amount,Ref\n22/12/2026,"PLANET BAN, Ceger","-Rp 35.000,00",REF276482\n22/12/2026,"Fore Coffee Bintaro","-Rp 29.000,00",REF991122',
   );
   String _csvAccId = 'cc_bri';
+  int? _sptTaxYearOverride;
+  int? _sptFxOverride;
 
   @override
   void dispose() {
@@ -333,10 +335,18 @@ class _ToolsTabState extends State<ToolsTab> {
         // Historical 31 Dec Coretax SPT (PER-11/PJ/2025) Export
         Builder(
           builder: (ctx) {
-            final currentYear =
+            final baseYear =
                 int.tryParse(st.selectedYm.length >= 4 ? st.selectedYm.substring(0, 4) : '') ??
                     st.clock.nowWib().year;
-            final spt = st.buildCoretaxSptReport(taxYear: currentYear);
+            final yearOptions = [baseYear - 2, baseYear - 1, baseYear];
+            final activeTaxYear = yearOptions.contains(_sptTaxYearOverride)
+                ? _sptTaxYearOverride!
+                : baseYear;
+            final effectiveFx = _sptFxOverride ?? st.settings.usdIdr;
+            final spt = st.buildCoretaxSptReport(
+              taxYear: activeTaxYear,
+              yearEndUsdIdr: effectiveFx,
+            );
             return NaivesSemanticCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -345,7 +355,7 @@ class _ToolsTabState extends State<ToolsTab> {
                     children: [
                       Expanded(
                         child: Text(
-                          'Coretax SPT 31 Dec $currentYear',
+                          'Coretax SPT 31 Dec $activeTaxYear',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -361,7 +371,7 @@ class _ToolsTabState extends State<ToolsTab> {
                             ClipboardData(text: spt.csvContent),
                           );
                           widget.onToast(
-                            'Copied PER-11/PJ/2025 Coretax $currentYear CSV!',
+                            'Copied PER-11/PJ/2025 Coretax $activeTaxYear CSV!',
                           );
                         },
                         child: Text(
@@ -379,7 +389,7 @@ class _ToolsTabState extends State<ToolsTab> {
                             ClipboardData(text: spt.markdownContent),
                           );
                           widget.onToast(
-                            'Copied Coretax $currentYear Markdown summary!',
+                            'Copied Coretax $activeTaxYear Markdown summary!',
                           );
                         },
                         child: Text(
@@ -393,8 +403,62 @@ class _ToolsTabState extends State<ToolsTab> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Container(
+                        height: 30,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        decoration: BoxDecoration(
+                          color: c.elevated,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: c.border),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<int>(
+                            value: activeTaxYear,
+                            isDense: true,
+                            style: NaivesTheme.tabular(
+                              ctx,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: c.ink,
+                            ),
+                            items: yearOptions
+                                .map(
+                                  (y) => DropdownMenuItem(
+                                    value: y,
+                                    child: Text('Tax Year $y'),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (y) {
+                              if (y != null) {
+                                setState(() => _sptTaxYearOverride = y);
+                              }
+                            },
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: () => _showSptFxDialog(ctx, effectiveFx),
+                        child: NaivesPill(
+                          text:
+                              '31 Dec FX ${IdrFormatters.formatInt(effectiveFx)} ✎',
+                          color: _sptFxOverride != null ? c.sage : c.indigo,
+                          background: _sptFxOverride != null
+                              ? c.sageBg
+                              : c.indigoBg,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
                   Text(
-                    'PER-11/PJ/2025 Lampiran L-1 • Historical txDate <= $currentYear-12-31',
+                    'PER-11/PJ/2025 Lampiran L-1 • Verify 31 Dec closing market prices & Kurs Tengah BI before Coretax upload.',
                     style: TextStyle(fontSize: 10, color: c.ink2),
                   ),
                   const SizedBox(height: 6),
@@ -406,7 +470,7 @@ class _ToolsTabState extends State<ToolsTab> {
                     ),
                   ),
                   _SptRow(
-                    'Harta: Nilai Saat Ini (31 Des $currentYear)',
+                    'Harta: Nilai Saat Ini (31 Des $activeTaxYear)',
                     IdrFormatters.formatRp(
                       spt.totalNilaiSaatIniIdr,
                       masked: masked,
@@ -1441,31 +1505,87 @@ class _ToolsTabState extends State<ToolsTab> {
     );
   }
 
+  Future<void> _showSptFxDialog(BuildContext context, int currentFx) async {
+    final fxCtrl = TextEditingController(
+      text: IdrFormatters.formatInt(currentFx),
+    );
+    try {
+      final result = await showDialog<int?>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: const Text('31 Dec Kurs Tengah BI (USD/IDR)'),
+          content: TextField(
+            controller: fxCtrl,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'USD / IDR Rate',
+              hintText: 'e.g. 16.200',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(-1),
+              child: const Text('Use Live FX'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final v = IdrFormatters.readFormattedInt(fxCtrl.text);
+                Navigator.of(dCtx).pop(v > 0 ? v : null);
+              },
+              child: const Text('Apply'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || result == null) return;
+      if (result == -1) {
+        setState(() => _sptFxOverride = null);
+        widget.onToast('Reset SPT FX rate to live USD/IDR');
+      } else {
+        setState(() => _sptFxOverride = result);
+        widget.onToast(
+          'Set 31 Dec SPT FX override: ${IdrFormatters.formatRp(result)}',
+        );
+      }
+    } finally {
+      fxCtrl.dispose();
+    }
+  }
+
   Future<void> _showBackupDialog(BuildContext context) async {
     final passCtrl = TextEditingController();
-    final pass = await showDialog<String>(
-      context: context,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Encrypted .naives.enc Backup'),
-        content: TextField(
-          controller: passCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(
-            labelText: 'Backup Passphrase (>= 6 chars)',
+    String? pass;
+    try {
+      pass = await showDialog<String>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: const Text('Encrypted .naives.enc Backup'),
+          content: TextField(
+            controller: passCtrl,
+            obscureText: true,
+            decoration: const InputDecoration(
+              labelText: 'Backup Passphrase (>= 6 chars)',
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dCtx).pop(passCtrl.text),
+              child: const Text('Encrypt & Copy'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dCtx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(dCtx).pop(passCtrl.text),
-            child: const Text('Encrypt & Copy'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      passCtrl.dispose();
+    }
     if (pass == null || pass.trim().length < 6) return;
     final enc = await widget.store.exportEncryptedBackup(pass);
     await Clipboard.setData(ClipboardData(text: enc));
@@ -1477,43 +1597,53 @@ class _ToolsTabState extends State<ToolsTab> {
   Future<void> _showRestoreDialog(BuildContext context) async {
     final envCtrl = TextEditingController();
     final passCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Restore .naives.enc Backup'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: envCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Paste Encrypted JSON Envelope',
+    bool? ok;
+    String rawEnv = '';
+    String rawPass = '';
+    try {
+      ok = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: const Text('Restore .naives.enc Backup'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: envCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Paste Encrypted JSON Envelope',
+                ),
               ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: passCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Passphrase'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(false),
+              child: const Text('Cancel'),
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: passCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'Passphrase'),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dCtx).pop(true),
+              child: const Text('Decrypt & Restore'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dCtx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(dCtx).pop(true),
-            child: const Text('Decrypt & Restore'),
-          ),
-        ],
-      ),
-    );
+      );
+      rawEnv = envCtrl.text;
+      rawPass = passCtrl.text;
+    } finally {
+      envCtrl.dispose();
+      passCtrl.dispose();
+    }
     if (ok != true) return;
     try {
-      await widget.store.restoreEncryptedBackup(envCtrl.text, passCtrl.text);
+      await widget.store.restoreEncryptedBackup(rawEnv, rawPass);
       widget.onToast('Restored books cleanly from encrypted backup!');
     } catch (e) {
       widget.onToast('Restore failed: $e');
@@ -1528,75 +1658,80 @@ class _ToolsTabState extends State<ToolsTab> {
     final modelCtrl = TextEditingController(text: st.settings.ocrModel);
     var provider = st.settings.ocrProvider;
 
-    await showDialog<void>(
-      context: context,
-      builder: (dCtx) => StatefulBuilder(
-        builder: (dCtx, setState) => AlertDialog(
-          title: const Text('BYOK Vision OCR (OS Keystore)'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
-                  initialValue: provider,
-                  decoration: const InputDecoration(labelText: 'Provider'),
-                  items: const [
-                    DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
-                    DropdownMenuItem(
-                      value: 'openrouter',
-                      child: Text('OpenRouter / OpenAI-Compatible'),
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (dCtx) => StatefulBuilder(
+          builder: (dCtx, setState) => AlertDialog(
+            title: const Text('BYOK Vision OCR (OS Keystore)'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: provider,
+                    decoration: const InputDecoration(labelText: 'Provider'),
+                    items: const [
+                      DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
+                      DropdownMenuItem(
+                        value: 'openrouter',
+                        child: Text('OpenRouter / OpenAI-Compatible'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => provider = v);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: modelCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Model ID',
+                      hintText: NaivesOcrService.defaultModel,
                     ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => provider = v);
-                  },
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: modelCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Model ID',
-                    hintText: NaivesOcrService.defaultModel,
                   ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: keyCtrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'API Key (Stored in Keystore only)',
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: keyCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'API Key (Stored in Keystore only)',
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dCtx).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  await st.security.saveOcrApiKey(keyCtrl.text);
+                  await st.updateSettings(st.settings.copyWith(
+                    ocrProvider: provider,
+                    ocrModel: modelCtrl.text.trim().isEmpty
+                        ? NaivesOcrService.defaultModel
+                        : modelCtrl.text.trim(),
+                    ocrBaseUrl: provider == 'gemini'
+                        ? 'https://generativelanguage.googleapis.com/v1beta'
+                        : 'https://openrouter.ai/api/v1',
+                  ));
+                  if (dCtx.mounted) Navigator.of(dCtx).pop();
+                  widget.onToast('Saved BYOK OCR settings to OS Keystore');
+                },
+                child: const Text('Save'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dCtx).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                await st.security.saveOcrApiKey(keyCtrl.text);
-                await st.updateSettings(st.settings.copyWith(
-                  ocrProvider: provider,
-                  ocrModel: modelCtrl.text.trim().isEmpty
-                      ? NaivesOcrService.defaultModel
-                      : modelCtrl.text.trim(),
-                  ocrBaseUrl: provider == 'gemini'
-                      ? 'https://generativelanguage.googleapis.com/v1beta'
-                      : 'https://openrouter.ai/api/v1',
-                ));
-                if (dCtx.mounted) Navigator.of(dCtx).pop();
-                widget.onToast('Saved BYOK OCR settings to OS Keystore');
-              },
-              child: const Text('Save'),
-            ),
-          ],
         ),
-      ),
-    );
+      );
+    } finally {
+      keyCtrl.dispose();
+      modelCtrl.dispose();
+    }
   }
 }
 

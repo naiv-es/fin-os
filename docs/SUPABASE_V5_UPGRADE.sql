@@ -375,6 +375,7 @@ returns jsonb
 language sql
 security definer
 stable
+set search_path = public, extensions
 as $$
   select jsonb_build_object(
     'ok', true,

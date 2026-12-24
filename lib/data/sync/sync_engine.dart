@@ -781,16 +781,37 @@ class SyncEngine {
         continue;
       }
 
+      Map<String, Object?> preDecoded = const {};
+      try {
+        preDecoded =
+            Map<String, Object?>.from(jsonDecode(op.payloadJson) as Map);
+      } catch (_) {}
+      final preLocal = await repository.getRawEntityRow(
+        op.entityTable,
+        op.entityId,
+      );
+      if (needsV51SqlUpgrade) {
+        final txType =
+            (preDecoded['tx_type'] ?? preLocal?['tx_type'])?.toString();
+        final actType = (preDecoded['activity_type'] ??
+                preLocal?['activity_type'])
+            ?.toString();
+        if ((op.entityTable == 'transactions' &&
+                (txType == 'loan_payment' || txType == 'asset_purchase')) ||
+            (op.entityTable == 'portfolio_activities' && actType == 'SPLIT')) {
+          // Leave pending until SUPABASE_V5_UPGRADE.sql widens CHECK constraints.
+          continue;
+        }
+      }
+
       await repository.markPendingOpStatus(op.opId, PendingOpStatus.inFlight);
       Map<String, Object?> mergedLocal = const {};
       try {
-        final decoded =
-            Map<String, Object?>.from(jsonDecode(op.payloadJson) as Map);
+        final decoded = preDecoded.isNotEmpty
+            ? preDecoded
+            : Map<String, Object?>.from(jsonDecode(op.payloadJson) as Map);
 
-        final fullLocal = await repository.getRawEntityRow(
-          op.entityTable,
-          op.entityId,
-        );
+        final fullLocal = preLocal;
         if (op.opType == PendingOpType.delete && fullLocal == null) {
           await repository.markPendingOpStatus(op.opId, PendingOpStatus.synced);
           continue;
