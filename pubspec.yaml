@@ -83,6 +83,9 @@ flutter:
     - assets/mascot/marshella/
     - assets/mascot/marshella/stickers/
     - assets/mascot/marshella/icons/
+    - assets/mascot/household/
+    - assets/mascot/household/stickers/
+    - assets/mascot/household/icons/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

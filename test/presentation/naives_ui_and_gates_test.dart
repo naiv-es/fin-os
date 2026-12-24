@@ -41,12 +41,14 @@ void main() {
   }
 
   group('Gate 4 & Gate 5 — Mascot, Responsive Layouts, CRUD Undo & Asset Budget', () {
-    test('Gate 5 Asset Budget: Vian & Marshella runtime assets stay within budget', () {
+    test('Gate 5 Asset Budget: Vian, Marshella & Household runtime assets stay within budget', () {
       final dir = Directory('assets/mascot');
       expect(dir.existsSync(), isTrue);
       var vianBytes = 0;
       var marshellaWebpBytes = 0;
       var marshellaRuntimeBytes = 0;
+      var householdWebpBytes = 0;
+      var householdRuntimeBytes = 0;
       for (final entity in dir.listSync(recursive: true)) {
         if (entity is! File) continue;
         final path = entity.path.replaceAll('\\', '/');
@@ -57,6 +59,13 @@ void main() {
             marshellaRuntimeBytes += len;
           } else if (path.endsWith('.svg')) {
             marshellaRuntimeBytes += len;
+          }
+        } else if (path.startsWith('assets/mascot/household/')) {
+          if (path.endsWith('.webp')) {
+            householdWebpBytes += len;
+            householdRuntimeBytes += len;
+          } else if (path.endsWith('.svg')) {
+            householdRuntimeBytes += len;
           }
         } else {
           vianBytes += len;
@@ -78,6 +87,17 @@ void main() {
         marshellaRuntimeBytes,
         lessThan(250 * 1024),
         reason: 'Marshella WebP+SVG runtime footprint must be < 250 KB, got $marshellaRuntimeBytes bytes',
+      );
+      expect(householdWebpBytes, greaterThan(0));
+      expect(
+        householdWebpBytes,
+        lessThan(220 * 1024),
+        reason: 'Household WebP runtime payload must be < 220 KB, got $householdWebpBytes bytes',
+      );
+      expect(
+        householdRuntimeBytes,
+        lessThan(280 * 1024),
+        reason: 'Household WebP+SVG runtime footprint must be < 280 KB, got $householdRuntimeBytes bytes',
       );
     });
 
@@ -101,7 +121,7 @@ void main() {
         identityOverride: HouseholdIdentity.vianAndroid,
       );
       await vianStore.init(includeDemoData: false, startWithSplash: false);
-      expect(vianStore.activeMascotPersona, MascotPersona.vian); // household
+      expect(vianStore.activeMascotPersona, MascotPersona.household); // household
       vianStore.setLens(HouseholdLens.me);
       expect(vianStore.activeMascotPersona, MascotPersona.vian);
       vianStore.setLens(HouseholdLens.partner);
@@ -116,7 +136,7 @@ void main() {
         identityOverride: HouseholdIdentity.shellaWeb,
       );
       await shellaStore.init(includeDemoData: false, startWithSplash: false);
-      expect(shellaStore.activeMascotPersona, MascotPersona.marshella); // household
+      expect(shellaStore.activeMascotPersona, MascotPersona.household); // household
       shellaStore.setLens(HouseholdLens.me);
       expect(shellaStore.activeMascotPersona, MascotPersona.marshella);
       shellaStore.setLens(HouseholdLens.partner);

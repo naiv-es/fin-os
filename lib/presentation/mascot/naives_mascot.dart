@@ -1,14 +1,23 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:material_ui/material_ui.dart';
 
 enum MascotPersona {
   vian,
-  marshella;
+  marshella,
+  household;
 
-  /// Resolves persona cleanly from active user/lens key ('vian' | 'marshella' | 'shella').
+  /// Resolves persona cleanly from active user/lens key
+  /// (`'vian'` | `'marshella'` | `'shella'` | `'partner'` | `'household'` | `'family'` | `'consolidated'`).
   static MascotPersona fromUserKey(String? key) {
     final norm = (key ?? '').trim().toLowerCase();
-    if (norm.contains('marshella') || norm.contains('shella') || norm == 'partner') {
+    if (norm.contains('household') ||
+        norm.contains('family') ||
+        norm == 'consolidated') {
+      return MascotPersona.household;
+    }
+    if (norm.contains('marshella') ||
+        norm.contains('shella') ||
+        norm == 'partner') {
       return MascotPersona.marshella;
     }
     return MascotPersona.vian;
@@ -28,7 +37,7 @@ enum MascotMood {
   final String slug;
 }
 
-/// Unified dual-persona LINE-sticker mascot widget (Vian + Marshella).
+/// Unified tri-persona LINE-sticker mascot widget (Vian, Marshella, & Household Duo).
 /// 100% backwards-compatible: defaults to [MascotPersona.vian].
 class NaivesMascot extends StatefulWidget {
   const NaivesMascot({
@@ -46,9 +55,11 @@ class NaivesMascot extends StatefulWidget {
   final bool enableFloat;
   final bool preferLineSticker;
 
-  String get _baseDir => persona == MascotPersona.marshella
-      ? 'assets/mascot/marshella'
-      : 'assets/mascot';
+  String get _baseDir => switch (persona) {
+        MascotPersona.vian => 'assets/mascot',
+        MascotPersona.marshella => 'assets/mascot/marshella',
+        MascotPersona.household => 'assets/mascot/household',
+      };
 
   String? get _stickerWebpPath => mood == MascotMood.appIcon
       ? null
@@ -105,7 +116,8 @@ class _NaivesMascotState extends State<NaivesMascot>
       width: widget.size,
       height: widget.size,
       fit: BoxFit.contain,
-      semanticsLabel: 'Naives Accountant ${widget.persona.name} - ${widget.mood.slug}',
+      semanticsLabel:
+          'Naives Accountant ${widget.persona.name} - ${widget.mood.slug}',
     );
 
     final webpPath = widget._stickerWebpPath;
@@ -144,7 +156,8 @@ class _NaivesMascotState extends State<NaivesMascot>
   }
 }
 
-/// Animated 3D floating Splash Hero for Vian or Marshella (GPU-composited 120Hz safe).
+/// Animated 3D floating Splash Hero for Vian, Marshella, or Household Duo
+/// (GPU-composited 120Hz safe with SVG fallback & reduceMotion support).
 class NaivesSplashHero extends StatefulWidget {
   const NaivesSplashHero({
     super.key,
@@ -155,9 +168,13 @@ class NaivesSplashHero extends StatefulWidget {
   final MascotPersona persona;
   final double size;
 
-  String get _assetPath => persona == MascotPersona.marshella
-      ? 'assets/mascot/marshella/marshella_3d_floating.webp'
-      : 'assets/mascot/naives_3d_floating.webp';
+  String get _assetPath => switch (persona) {
+        MascotPersona.vian => 'assets/mascot/naives_3d_floating.webp',
+        MascotPersona.marshella =>
+          'assets/mascot/marshella/marshella_3d_floating.webp',
+        MascotPersona.household =>
+          'assets/mascot/household/household_3d_floating.webp',
+      };
 
   @override
   State<NaivesSplashHero> createState() => _NaivesSplashHeroState();
@@ -187,9 +204,13 @@ class _NaivesSplashHeroState extends State<NaivesSplashHero>
     super.dispose();
   }
 
-  String get _svgFallbackPath => widget.persona == MascotPersona.marshella
-      ? 'assets/mascot/marshella/mascot_overview_calm.svg'
-      : 'assets/mascot/mascot_overview_calm.svg';
+  String get _svgFallbackPath => switch (widget.persona) {
+        MascotPersona.vian => 'assets/mascot/mascot_overview_calm.svg',
+        MascotPersona.marshella =>
+          'assets/mascot/marshella/mascot_overview_calm.svg',
+        MascotPersona.household =>
+          'assets/mascot/household/mascot_overview_calm.svg',
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -222,6 +243,61 @@ class _NaivesSplashHeroState extends State<NaivesSplashHero>
             child: child,
           );
         },
+      ),
+    );
+  }
+}
+
+/// Compact avatar for the Tokyo Kakeibo 34x34dp header lens dropdown pill.
+class NaivesLensAvatar extends StatelessWidget {
+  const NaivesLensAvatar({
+    super.key,
+    required this.persona,
+    this.size = 34,
+  });
+
+  final MascotPersona persona;
+  final double size;
+
+  String? get _rasterAvatarPath => switch (persona) {
+        MascotPersona.household =>
+          'assets/mascot/household/icons/household_avatar_128.png',
+        MascotPersona.marshella =>
+          'assets/mascot/marshella/icons/icon-192.png',
+        MascotPersona.vian => null,
+      };
+
+  String get _svgPath => switch (persona) {
+        MascotPersona.vian => 'assets/mascot/mascot_app_icon.svg',
+        MascotPersona.marshella => 'assets/mascot/marshella/mascot_app_icon.svg',
+        MascotPersona.household => 'assets/mascot/household/mascot_app_icon.svg',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final svg = SvgPicture.asset(
+      _svgPath,
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      semanticsLabel: 'Naives Accountant ${persona.name} avatar',
+    );
+    final raster = _rasterAvatarPath;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(size * 0.28),
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: raster != null
+            ? Image.asset(
+                raster,
+                width: size,
+                height: size,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => svg,
+              )
+            : svg,
       ),
     );
   }
