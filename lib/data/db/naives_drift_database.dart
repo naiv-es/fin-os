@@ -58,6 +58,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
           await _ensureSpouseTransferCheckConstraint();
           await _ensureV4SyncAndAuditColumns();
           await _ensureV51BalanceSheetAndPortfolioSchema();
+          await _repairDanglingForeignKeyTargets();
           // Safe on both Native and Web Wasm. Native WAL is set inside
           // NativeDatabase.setup so Web OPFS/IndexedDB never executes WAL pragma.
           await customStatement('PRAGMA foreign_keys = ON');
@@ -137,15 +138,11 @@ class NaivesDriftDatabase extends GeneratedDatabase {
     if (!needsTxRebuild && !needsRrRebuild) return;
 
     await customStatement('PRAGMA foreign_keys = OFF');
+    await customStatement('PRAGMA legacy_alter_table = ON');
     try {
       await transaction(() async {
         if (needsTxRebuild) {
-          await customStatement(
-            'ALTER TABLE transactions RENAME TO _transactions_old_4c',
-          );
-          final oldColsInfo = await queryMaps(
-            'PRAGMA table_info(_transactions_old_4c)',
-          );
+          final oldColsInfo = await queryMaps('PRAGMA table_info(transactions)');
           final oldCols = oldColsInfo.map((r) => r['name'] as String).toSet();
           final isLockedSelect =
               oldCols.contains('is_locked') ? 'is_locked' : '0';
@@ -166,8 +163,9 @@ class NaivesDriftDatabase extends GeneratedDatabase {
               ? 'updated_by_name'
               : "''";
 
+          await customStatement('DROP TABLE IF EXISTS _rebuild_transactions');
           await customStatement('''
-            CREATE TABLE transactions (
+            CREATE TABLE _rebuild_transactions (
               id TEXT PRIMARY KEY,
               tx_date TEXT NOT NULL,
               tx_type TEXT NOT NULL CHECK (
@@ -212,7 +210,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
             )
           ''');
           await customStatement('''
-            INSERT INTO transactions (
+            INSERT INTO _rebuild_transactions (
               id, tx_date, tx_type, account_id, to_account_id, amount_idr, fee_idr,
               category_id, merchant, note, ref_no, source, source_hash,
               linked_cicilan_id, installment_no, owner_scope, is_untraced,
@@ -229,9 +227,12 @@ class NaivesDriftDatabase extends GeneratedDatabase {
               owner_user_id, visibility, updated_at_ms, deleted_at_ms,
               $serverMsSelect, $syncSeqSelect, $createdByIdSelect, $createdByNameSelect,
               $updatedByIdSelect, $updatedByNameSelect
-            FROM _transactions_old_4c
+            FROM transactions
           ''');
-          await customStatement('DROP TABLE _transactions_old_4c');
+          await customStatement('DROP TABLE transactions');
+          await customStatement(
+            'ALTER TABLE _rebuild_transactions RENAME TO transactions',
+          );
           await customStatement(
             'CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(tx_date DESC)',
           );
@@ -253,15 +254,13 @@ class NaivesDriftDatabase extends GeneratedDatabase {
           await customStatement(
             'CREATE INDEX IF NOT EXISTS idx_tx_sync ON transactions(household_id, updated_at_ms)',
           );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS idx_transactions_server_sync ON transactions(household_id, server_updated_at_ms, sync_seq)',
+          );
         }
 
         if (needsRrRebuild) {
-          await customStatement(
-            'ALTER TABLE recurring_rules RENAME TO _recurring_rules_old_4c',
-          );
-          final oldRrInfo = await queryMaps(
-            'PRAGMA table_info(_recurring_rules_old_4c)',
-          );
+          final oldRrInfo = await queryMaps('PRAGMA table_info(recurring_rules)');
           final oldRrCols = oldRrInfo.map((r) => r['name'] as String).toSet();
           final rrServerMs = oldRrCols.contains('server_updated_at_ms')
               ? 'server_updated_at_ms'
@@ -280,8 +279,9 @@ class NaivesDriftDatabase extends GeneratedDatabase {
               ? 'updated_by_name'
               : "''";
 
+          await customStatement('DROP TABLE IF EXISTS _rebuild_recurring_rules');
           await customStatement('''
-            CREATE TABLE recurring_rules (
+            CREATE TABLE _rebuild_recurring_rules (
               id TEXT PRIMARY KEY,
               title TEXT NOT NULL,
               tx_type TEXT NOT NULL CHECK (tx_type IN ('expense', 'income', 'transfer', 'spouse_transfer')),
@@ -307,7 +307,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
             )
           ''');
           await customStatement('''
-            INSERT INTO recurring_rules (
+            INSERT INTO _rebuild_recurring_rules (
               id, title, tx_type, account_id, to_account_id, amount_idr,
               category_id, day_of_month, owner_scope, last_posted_ym, is_active,
               household_id, owner_user_id, visibility, updated_at_ms, deleted_at_ms,
@@ -320,12 +320,19 @@ class NaivesDriftDatabase extends GeneratedDatabase {
               household_id, owner_user_id, visibility, updated_at_ms, deleted_at_ms,
               $rrServerMs, $rrSyncSeq, $rrCreatedById, $rrCreatedByName,
               $rrUpdatedById, $rrUpdatedByName
-            FROM _recurring_rules_old_4c
+            FROM recurring_rules
           ''');
-          await customStatement('DROP TABLE _recurring_rules_old_4c');
+          await customStatement('DROP TABLE recurring_rules');
+          await customStatement(
+            'ALTER TABLE _rebuild_recurring_rules RENAME TO recurring_rules',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS idx_recurring_rules_server_sync ON recurring_rules(household_id, server_updated_at_ms, sync_seq)',
+          );
         }
       });
     } finally {
+      await customStatement('PRAGMA legacy_alter_table = OFF');
       await customStatement('PRAGMA foreign_keys = ON');
     }
   }
@@ -512,20 +519,18 @@ class NaivesDriftDatabase extends GeneratedDatabase {
 
     if (needsTxRebuild || needsPaRebuild) {
       await customStatement('PRAGMA foreign_keys = OFF');
+      await customStatement('PRAGMA legacy_alter_table = ON');
       try {
         await transaction(() async {
           if (needsTxRebuild) {
-            await customStatement(
-              'ALTER TABLE transactions RENAME TO _transactions_old_v51',
-            );
-            final oldInfo =
-                await queryMaps('PRAGMA table_info(_transactions_old_v51)');
+            final oldInfo = await queryMaps('PRAGMA table_info(transactions)');
             final oldCols = oldInfo.map((r) => r['name'] as String).toSet();
             String sel(String col, String fallback) =>
                 oldCols.contains(col) ? col : fallback;
 
+            await customStatement('DROP TABLE IF EXISTS _rebuild_transactions');
             await customStatement('''
-              CREATE TABLE transactions (
+              CREATE TABLE _rebuild_transactions (
                 id TEXT PRIMARY KEY,
                 tx_date TEXT NOT NULL,
                 tx_type TEXT NOT NULL CHECK (
@@ -575,7 +580,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
               )
             ''');
             await customStatement('''
-              INSERT INTO transactions (
+              INSERT INTO _rebuild_transactions (
                 id, tx_date, tx_type, account_id, to_account_id, amount_idr, fee_idr,
                 category_id, merchant, note, ref_no, source, source_hash,
                 linked_cicilan_id, installment_no, payment_source_tag, linked_loan_id,
@@ -603,9 +608,12 @@ class NaivesDriftDatabase extends GeneratedDatabase {
                 ${sel('created_by_name', "''")},
                 ${sel('updated_by_user_id', 'NULL')},
                 ${sel('updated_by_name', "''")}
-              FROM _transactions_old_v51
+              FROM transactions
             ''');
-            await customStatement('DROP TABLE _transactions_old_v51');
+            await customStatement('DROP TABLE transactions');
+            await customStatement(
+              'ALTER TABLE _rebuild_transactions RENAME TO transactions',
+            );
             await customStatement(
               'CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(tx_date DESC)',
             );
@@ -633,18 +641,17 @@ class NaivesDriftDatabase extends GeneratedDatabase {
           }
 
           if (needsPaRebuild) {
-            await customStatement(
-              'ALTER TABLE portfolio_activities RENAME TO _portfolio_activities_old_v51',
-            );
-            final oldInfo = await queryMaps(
-              'PRAGMA table_info(_portfolio_activities_old_v51)',
-            );
+            final oldInfo =
+                await queryMaps('PRAGMA table_info(portfolio_activities)');
             final oldCols = oldInfo.map((r) => r['name'] as String).toSet();
             String sel(String col, String fallback) =>
                 oldCols.contains(col) ? col : fallback;
 
+            await customStatement(
+              'DROP TABLE IF EXISTS _rebuild_portfolio_activities',
+            );
             await customStatement('''
-              CREATE TABLE portfolio_activities (
+              CREATE TABLE _rebuild_portfolio_activities (
                 id TEXT PRIMARY KEY,
                 holding_id TEXT NOT NULL REFERENCES portfolio_holdings(id) ON DELETE CASCADE,
                 activity_date TEXT NOT NULL,
@@ -671,7 +678,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
               )
             ''');
             await customStatement('''
-              INSERT INTO portfolio_activities (
+              INSERT INTO _rebuild_portfolio_activities (
                 id, holding_id, activity_date, activity_type, quantity,
                 unit_price_native, fee_native, tax_native, fx_rate, linked_tx_id,
                 note, created_at, household_id, owner_user_id, visibility,
@@ -693,9 +700,12 @@ class NaivesDriftDatabase extends GeneratedDatabase {
                 ${sel('created_by_name', "''")},
                 ${sel('updated_by_user_id', 'NULL')},
                 ${sel('updated_by_name', "''")}
-              FROM _portfolio_activities_old_v51
+              FROM portfolio_activities
             ''');
-            await customStatement('DROP TABLE _portfolio_activities_old_v51');
+            await customStatement('DROP TABLE portfolio_activities');
+            await customStatement(
+              'ALTER TABLE _rebuild_portfolio_activities RENAME TO portfolio_activities',
+            );
             await customStatement(
               'CREATE INDEX IF NOT EXISTS idx_port_act_holding ON portfolio_activities(holding_id, activity_date DESC)',
             );
@@ -705,6 +715,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
           }
         });
       } finally {
+        await customStatement('PRAGMA legacy_alter_table = OFF');
         await customStatement('PRAGMA foreign_keys = ON');
       }
     } else {
@@ -772,6 +783,294 @@ class NaivesDriftDatabase extends GeneratedDatabase {
       await customStatement(
         'CREATE INDEX IF NOT EXISTS idx_${tbl}_server_sync ON $tbl(household_id, server_updated_at_ms, sync_seq)',
       );
+    }
+  }
+
+  /// Self-heals existing live databases damaged by earlier SQLite 3.26+ table
+  /// renames (`ALTER TABLE transactions RENAME TO _transactions_old_4c|_v51`),
+  /// which rewrote child FK targets in `sqlite_master` to missing `_old_*`
+  /// tables. Preserves 100% of rows verbatim.
+  Future<void> _repairDanglingForeignKeyTargets() async {
+    final tableRows = await queryMaps(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL",
+    );
+    final existingTables = <String>{
+      for (final r in tableRows) r['name'] as String,
+    };
+    final tableSqlByName = <String, String>{
+      for (final r in tableRows) r['name'] as String: (r['sql'] as String? ?? ''),
+    };
+
+    final poisonedTables = <String>{};
+    for (final name in existingTables) {
+      if (name.startsWith('sqlite_')) continue;
+      final ddl = tableSqlByName[name] ?? '';
+      if (ddl.contains('_transactions_old_') ||
+          ddl.contains('_recurring_rules_old_') ||
+          ddl.contains('_portfolio_activities_old_')) {
+        poisonedTables.add(name);
+        continue;
+      }
+      final fks = await queryMaps('PRAGMA foreign_key_list($name)');
+      for (final fk in fks) {
+        final target = (fk['table'] as String? ?? '').trim();
+        if (target.isNotEmpty &&
+            (target.startsWith('_') || !existingTables.contains(target))) {
+          poisonedTables.add(name);
+          break;
+        }
+      }
+    }
+
+    const strayToCanonical = <String, String>{
+      '_transactions_old_4c': 'transactions',
+      '_transactions_old_v51': 'transactions',
+      '_recurring_rules_old_4c': 'recurring_rules',
+      '_portfolio_activities_old_v51': 'portfolio_activities',
+      '_rebuild_transactions': 'transactions',
+      '_rebuild_recurring_rules': 'recurring_rules',
+      '_rebuild_portfolio_activities': 'portfolio_activities',
+      '_heal_transaction_splits': 'transaction_splits',
+      '_heal_reconciliation_logs': 'reconciliation_logs',
+      '_heal_portfolio_activities': 'portfolio_activities',
+    };
+    final strayTablesToDrop = <String>[
+      for (final e in strayToCanonical.entries)
+        if (existingTables.contains(e.key) && existingTables.contains(e.value))
+          e.key,
+    ];
+
+    final needsSplitsHeal = poisonedTables.contains('transaction_splits');
+    final needsReconHeal = poisonedTables.contains('reconciliation_logs');
+    final needsPaHeal = poisonedTables.contains('portfolio_activities');
+
+    if (!needsSplitsHeal &&
+        !needsReconHeal &&
+        !needsPaHeal &&
+        strayTablesToDrop.isEmpty) {
+      return;
+    }
+
+    await customStatement('PRAGMA foreign_keys = OFF');
+    await customStatement('PRAGMA legacy_alter_table = ON');
+    try {
+      await transaction(() async {
+        if (needsSplitsHeal) {
+          final info = await queryMaps('PRAGMA table_info(transaction_splits)');
+          final cols = info.map((r) => r['name'] as String).toSet();
+          String sel(String col, String fallback) =>
+              cols.contains(col) ? col : fallback;
+
+          await customStatement(
+            'DROP TABLE IF EXISTS _heal_transaction_splits',
+          );
+          await customStatement('''
+            CREATE TABLE _heal_transaction_splits (
+              id TEXT PRIMARY KEY,
+              transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+              account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+              amount_idr INTEGER NOT NULL CHECK (amount_idr > 0),
+              category_id TEXT DEFAULT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+              household_id TEXT DEFAULT NULL,
+              owner_user_id TEXT DEFAULT NULL,
+              visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+              updated_at_ms INTEGER NOT NULL DEFAULT 0,
+              deleted_at_ms INTEGER DEFAULT NULL,
+              server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+              sync_seq INTEGER NOT NULL DEFAULT 0,
+              created_by_user_id TEXT DEFAULT NULL,
+              created_by_name TEXT NOT NULL DEFAULT '',
+              updated_by_user_id TEXT DEFAULT NULL,
+              updated_by_name TEXT NOT NULL DEFAULT ''
+            )
+          ''');
+          await customStatement('''
+            INSERT INTO _heal_transaction_splits (
+              id, transaction_id, account_id, amount_idr, category_id,
+              household_id, owner_user_id, visibility, updated_at_ms,
+              deleted_at_ms, server_updated_at_ms, sync_seq,
+              created_by_user_id, created_by_name,
+              updated_by_user_id, updated_by_name
+            )
+            SELECT
+              id, transaction_id, account_id, amount_idr,
+              ${sel('category_id', 'NULL')},
+              ${sel('household_id', 'NULL')},
+              ${sel('owner_user_id', 'NULL')},
+              ${sel('visibility', "'shared'")},
+              ${sel('updated_at_ms', '0')},
+              ${sel('deleted_at_ms', 'NULL')},
+              ${sel('server_updated_at_ms', '0')},
+              ${sel('sync_seq', '0')},
+              ${sel('created_by_user_id', 'NULL')},
+              ${sel('created_by_name', "''")},
+              ${sel('updated_by_user_id', 'NULL')},
+              ${sel('updated_by_name', "''")}
+            FROM transaction_splits
+          ''');
+          await customStatement('DROP TABLE transaction_splits');
+          await customStatement(
+            'ALTER TABLE _heal_transaction_splits RENAME TO transaction_splits',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS idx_splits_tx ON transaction_splits(transaction_id)',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS idx_transaction_splits_server_sync ON transaction_splits(household_id, server_updated_at_ms, sync_seq)',
+          );
+        }
+
+        if (needsReconHeal) {
+          final info = await queryMaps('PRAGMA table_info(reconciliation_logs)');
+          final cols = info.map((r) => r['name'] as String).toSet();
+          String sel(String col, String fallback) =>
+              cols.contains(col) ? col : fallback;
+
+          await customStatement(
+            'DROP TABLE IF EXISTS _heal_reconciliation_logs',
+          );
+          await customStatement('''
+            CREATE TABLE _heal_reconciliation_logs (
+              id TEXT PRIMARY KEY,
+              account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+              checked_at TEXT NOT NULL,
+              book_balance_idr INTEGER NOT NULL,
+              actual_balance_idr INTEGER NOT NULL,
+              drift_idr INTEGER NOT NULL,
+              adjustment_tx_id TEXT DEFAULT NULL REFERENCES transactions(id) ON DELETE SET NULL,
+              note TEXT DEFAULT '',
+              household_id TEXT DEFAULT NULL,
+              owner_user_id TEXT DEFAULT NULL,
+              visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+              updated_at_ms INTEGER NOT NULL DEFAULT 0,
+              deleted_at_ms INTEGER DEFAULT NULL,
+              server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+              sync_seq INTEGER NOT NULL DEFAULT 0,
+              created_by_user_id TEXT DEFAULT NULL,
+              created_by_name TEXT NOT NULL DEFAULT '',
+              updated_by_user_id TEXT DEFAULT NULL,
+              updated_by_name TEXT NOT NULL DEFAULT ''
+            )
+          ''');
+          await customStatement('''
+            INSERT INTO _heal_reconciliation_logs (
+              id, account_id, checked_at, book_balance_idr, actual_balance_idr,
+              drift_idr, adjustment_tx_id, note, household_id, owner_user_id,
+              visibility, updated_at_ms, deleted_at_ms, server_updated_at_ms,
+              sync_seq, created_by_user_id, created_by_name,
+              updated_by_user_id, updated_by_name
+            )
+            SELECT
+              id, account_id, checked_at, book_balance_idr, actual_balance_idr,
+              drift_idr, adjustment_tx_id, ${sel('note', "''")},
+              ${sel('household_id', 'NULL')},
+              ${sel('owner_user_id', 'NULL')},
+              ${sel('visibility', "'shared'")},
+              ${sel('updated_at_ms', '0')},
+              ${sel('deleted_at_ms', 'NULL')},
+              ${sel('server_updated_at_ms', '0')},
+              ${sel('sync_seq', '0')},
+              ${sel('created_by_user_id', 'NULL')},
+              ${sel('created_by_name', "''")},
+              ${sel('updated_by_user_id', 'NULL')},
+              ${sel('updated_by_name', "''")}
+            FROM reconciliation_logs
+          ''');
+          await customStatement('DROP TABLE reconciliation_logs');
+          await customStatement(
+            'ALTER TABLE _heal_reconciliation_logs RENAME TO reconciliation_logs',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS idx_reconciliation_logs_server_sync ON reconciliation_logs(household_id, server_updated_at_ms, sync_seq)',
+          );
+        }
+
+        if (needsPaHeal) {
+          final info =
+              await queryMaps('PRAGMA table_info(portfolio_activities)');
+          final cols = info.map((r) => r['name'] as String).toSet();
+          String sel(String col, String fallback) =>
+              cols.contains(col) ? col : fallback;
+
+          await customStatement(
+            'DROP TABLE IF EXISTS _heal_portfolio_activities',
+          );
+          await customStatement('''
+            CREATE TABLE _heal_portfolio_activities (
+              id TEXT PRIMARY KEY,
+              holding_id TEXT NOT NULL REFERENCES portfolio_holdings(id) ON DELETE CASCADE,
+              activity_date TEXT NOT NULL,
+              activity_type TEXT NOT NULL CHECK (activity_type IN ('BUY', 'SELL', 'DIVIDEND', 'FEE', 'TAX', 'SPLIT')),
+              quantity REAL NOT NULL DEFAULT 0,
+              unit_price_native REAL NOT NULL DEFAULT 0,
+              fee_native REAL NOT NULL DEFAULT 0,
+              tax_native REAL NOT NULL DEFAULT 0,
+              fx_rate INTEGER NOT NULL DEFAULT 1,
+              linked_tx_id TEXT DEFAULT NULL REFERENCES transactions(id) ON DELETE SET NULL,
+              note TEXT DEFAULT '',
+              created_at TEXT NOT NULL,
+              household_id TEXT DEFAULT NULL,
+              owner_user_id TEXT DEFAULT NULL,
+              visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+              updated_at_ms INTEGER NOT NULL DEFAULT 0,
+              deleted_at_ms INTEGER DEFAULT NULL,
+              server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+              sync_seq INTEGER NOT NULL DEFAULT 0,
+              created_by_user_id TEXT DEFAULT NULL,
+              created_by_name TEXT NOT NULL DEFAULT '',
+              updated_by_user_id TEXT DEFAULT NULL,
+              updated_by_name TEXT NOT NULL DEFAULT ''
+            )
+          ''');
+          await customStatement('''
+            INSERT INTO _heal_portfolio_activities (
+              id, holding_id, activity_date, activity_type, quantity,
+              unit_price_native, fee_native, tax_native, fx_rate, linked_tx_id,
+              note, created_at, household_id, owner_user_id, visibility,
+              updated_at_ms, deleted_at_ms, server_updated_at_ms, sync_seq,
+              created_by_user_id, created_by_name, updated_by_user_id,
+              updated_by_name
+            )
+            SELECT
+              id, holding_id, activity_date, activity_type, quantity,
+              unit_price_native, fee_native,
+              ${sel('tax_native', '0')},
+              fx_rate,
+              ${sel('linked_tx_id', 'NULL')},
+              ${sel('note', "''")},
+              created_at,
+              ${sel('household_id', 'NULL')},
+              ${sel('owner_user_id', 'NULL')},
+              ${sel('visibility', "'shared'")},
+              ${sel('updated_at_ms', '0')},
+              ${sel('deleted_at_ms', 'NULL')},
+              ${sel('server_updated_at_ms', '0')},
+              ${sel('sync_seq', '0')},
+              ${sel('created_by_user_id', 'NULL')},
+              ${sel('created_by_name', "''")},
+              ${sel('updated_by_user_id', 'NULL')},
+              ${sel('updated_by_name', "''")}
+            FROM portfolio_activities
+          ''');
+          await customStatement('DROP TABLE portfolio_activities');
+          await customStatement(
+            'ALTER TABLE _heal_portfolio_activities RENAME TO portfolio_activities',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS idx_port_act_holding ON portfolio_activities(holding_id, activity_date DESC)',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS idx_portfolio_activities_server_sync ON portfolio_activities(household_id, server_updated_at_ms, sync_seq)',
+          );
+        }
+
+        for (final stray in strayTablesToDrop) {
+          await customStatement('DROP TABLE IF EXISTS $stray');
+        }
+      });
+    } finally {
+      await customStatement('PRAGMA legacy_alter_table = OFF');
+      await customStatement('PRAGMA foreign_keys = ON');
     }
   }
 

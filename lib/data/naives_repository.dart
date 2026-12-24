@@ -290,6 +290,52 @@ class NaivesRepository {
     return Map<String, Object?>.from(rows.first);
   }
 
+  static const Map<String, List<({String col, String parentTable, bool nullable})>>
+      _localFkSpecs = {
+    'accounts': [
+      (col: 'default_funding_account_id', parentTable: 'accounts', nullable: true),
+    ],
+    'loan_payables': [
+      (col: 'linked_asset_id', parentTable: 'fixed_assets', nullable: true),
+    ],
+    'savings_goals': [
+      (col: 'linked_account_id', parentTable: 'accounts', nullable: true),
+    ],
+    'cicilan_plans': [
+      (col: 'category_id', parentTable: 'categories', nullable: false),
+      (col: 'cc_account_id', parentTable: 'accounts', nullable: false),
+    ],
+    'transactions': [
+      (col: 'category_id', parentTable: 'categories', nullable: false),
+      (col: 'account_id', parentTable: 'accounts', nullable: false),
+      (col: 'to_account_id', parentTable: 'accounts', nullable: true),
+      (col: 'linked_cicilan_id', parentTable: 'cicilan_plans', nullable: true),
+      (col: 'linked_loan_id', parentTable: 'loan_payables', nullable: true),
+      (col: 'linked_asset_id', parentTable: 'fixed_assets', nullable: true),
+    ],
+    'transaction_splits': [
+      (col: 'transaction_id', parentTable: 'transactions', nullable: false),
+      (col: 'account_id', parentTable: 'accounts', nullable: false),
+      (col: 'category_id', parentTable: 'categories', nullable: true),
+    ],
+    'recurring_rules': [
+      (col: 'category_id', parentTable: 'categories', nullable: false),
+      (col: 'account_id', parentTable: 'accounts', nullable: false),
+      (col: 'to_account_id', parentTable: 'accounts', nullable: true),
+    ],
+    'portfolio_holdings': [
+      (col: 'rdn_account_id', parentTable: 'accounts', nullable: true),
+    ],
+    'portfolio_activities': [
+      (col: 'holding_id', parentTable: 'portfolio_holdings', nullable: false),
+      (col: 'linked_tx_id', parentTable: 'transactions', nullable: true),
+    ],
+    'reconciliation_logs': [
+      (col: 'account_id', parentTable: 'accounts', nullable: false),
+      (col: 'adjustment_tx_id', parentTable: 'transactions', nullable: true),
+    ],
+  };
+
   /// Applies an incoming remote row (or tombstone) into local Drift SQLite using
   /// client-side RLS defense-in-depth + deterministic LWW, WITHOUT enqueueing an echo op.
   ///
@@ -443,6 +489,37 @@ class NaivesRepository {
               sanitized['created_by_name'].toString().isEmpty) &&
           (existing['created_by_name']?.toString().isNotEmpty ?? false)) {
         sanitized['created_by_name'] = existing['created_by_name'];
+      }
+
+      // Enforce local FK resilience before upsert: null out missing optional FKs
+      // (e.g., partner's private linked tx) and defer child rows whose required
+      // parent hasn't arrived yet (out-of-order Realtime events).
+      final fkSpecs = _localFkSpecs[table];
+      if (fkSpecs != null && fkSpecs.isNotEmpty) {
+        for (final spec in fkSpecs) {
+          final rawRef = sanitized[spec.col];
+          final refId = rawRef?.toString() ?? '';
+          if (refId.isEmpty) {
+            if (!spec.nullable) {
+              applied = false;
+              return;
+            }
+            continue;
+          }
+          if (table == spec.parentTable && refId == keyStr) {
+            continue;
+          }
+          final parentExists =
+              await getRawEntityRow(spec.parentTable, refId) != null;
+          if (!parentExists) {
+            if (spec.nullable) {
+              sanitized[spec.col] = null;
+            } else {
+              applied = false;
+              return;
+            }
+          }
+        }
       }
 
       await driftDb.upsertRow(table, keyCol, keyVal, sanitized);

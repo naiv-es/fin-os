@@ -541,7 +541,11 @@ class SyncEngine {
     )
         .listen(
       (event) async {
-        await handleRealtimeEvent(event);
+        try {
+          await handleRealtimeEvent(event);
+        } catch (e) {
+          debugPrint('Realtime apply error (${event.table}): $e');
+        }
       },
       onError: (Object err) {
         _realtimeDropped = true;
