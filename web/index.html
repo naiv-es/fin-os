@@ -8,18 +8,19 @@
   <meta name="description" content="naives accountant — Vian &amp; Shella Household Two-Ledger Finance PWA">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 
-  <!-- Theme colors for Sumi Night / Washi Daylight status bars (v5.0 Tokyo Kakeibo) -->
-  <meta name="theme-color" content="#0C0E11" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#F7F3E9" media="(prefers-color-scheme: light)">
+  <!-- Dynamic theme color synced with in-app Sumi Dark / Washi Light theme -->
+  <meta name="theme-color" id="meta-theme-color" content="#15181E">
 
   <!-- Preconnect to Google Fonts so Shippori Mincho & Plus Jakarta Sans render crisply on Web -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 
-  <!-- iPhone Safari Standalone PWA meta tags & icons -->
+  <!-- iPhone Safari Standalone PWA meta tags & icons.
+       Note: apple-mobile-web-app-status-bar-style="black-translucent" is intentionally
+       omitted because Apple deprecated it and iOS 26/27 Home Screen PWAs suffer a ~60pt
+       bottom chin gap + top blur when installed with black-translucent (WebKit #313800/#317153). -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="naives accountant">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -29,6 +30,48 @@
   <link rel="manifest" href="manifest.json">
 
   <title>naives accountant</title>
+  <script>
+    (function () {
+      var THEME_KEY = 'naives_theme_mode';
+      function applyWebTheme(isDark) {
+        var dark = isDark !== false;
+        var root = document.documentElement;
+        var barColor = dark ? '#15181E' : '#FFFEFB';
+        root.setAttribute('data-theme', dark ? 'dark' : 'light');
+        root.style.colorScheme = dark ? 'dark' : 'light';
+        root.style.backgroundColor = barColor;
+        if (document.body) {
+          document.body.style.backgroundColor = barColor;
+        }
+        var meta = document.getElementById('meta-theme-color');
+        if (meta) {
+          meta.setAttribute('content', barColor);
+        }
+        try {
+          window.localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light');
+        } catch (_) {}
+      }
+
+      window.__naivesSetWebTheme = applyWebTheme;
+
+      var ua = (navigator.userAgent || '').toLowerCase();
+      var isIos = /iphone|ipad|ipod/.test(ua);
+      var isStandalone =
+        Boolean(navigator.standalone) ||
+        (window.matchMedia &&
+          window.matchMedia('(display-mode: standalone)').matches);
+      if (isIos && isStandalone) {
+        document.documentElement.classList.add('ios-standalone');
+      }
+
+      var saved = null;
+      try {
+        saved = window.localStorage.getItem(THEME_KEY);
+      } catch (_) {}
+      // Default to Sumi Dark to match NaivesColors.sumiDark regardless of iOS Light Mode.
+      applyWebTheme(saved !== 'light');
+    })();
+  </script>
   <style>
     :root {
       --sat: env(safe-area-inset-top);
@@ -36,32 +79,53 @@
       --sab: env(safe-area-inset-bottom);
       --sal: env(safe-area-inset-left);
       --bg: #0C0E11;
+      --bar: #15181E;
       --ink: #F4F0E8;
       --muted: #9BA1AD;
       --accent: #4DA889;
       --seal: #E56B57;
+      color-scheme: dark;
     }
-    @media (prefers-color-scheme: light) {
-      :root {
-        --bg: #F7F3E9;
-        --ink: #181A1D;
-        --muted: #5A5F68;
-        --accent: #24594C;
-        --seal: #C84A32;
-      }
+    html[data-theme="light"] {
+      --bg: #F7F3E9;
+      --bar: #FFFEFB;
+      --ink: #181A1D;
+      --muted: #5A5F68;
+      --accent: #24594C;
+      --seal: #C84A32;
+      color-scheme: light;
     }
     html, body {
       margin: 0;
       padding: 0;
-      background: var(--bg);
+      background-color: var(--bar);
       color: var(--ink);
       width: 100%;
       height: 100%;
+      height: 100dvh;
       overflow: hidden;
       overscroll-behavior: none;
       -webkit-text-size-adjust: 100%;
       -webkit-tap-highlight-color: transparent;
       font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    /* iOS 26/27 standalone PWA status bar color sampling strip (WebKit fixedContainerEdges).
+       Height > 10px & full-width opaque fixed element without backdrop-filter tells iOS
+       to tint the status bar with --bar and suppress the frosted top blur, while sitting
+       in the empty top padding of the 56dp header with pointer-events: none. */
+    #ios-status-bar-tint {
+      display: none;
+    }
+    html.ios-standalone #ios-status-bar-tint {
+      display: block;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 11px;
+      background-color: var(--bar);
+      pointer-events: none;
+      z-index: 9998;
     }
     /* Prevent iOS Safari automatic viewport zoom on focused inputs (< 16px triggers zoom). */
     input,
@@ -126,12 +190,18 @@
   </style>
 </head>
 <body>
+  <div id="ios-status-bar-tint" aria-hidden="true"></div>
   <div id="boot-loader" aria-live="polite">
     <div class="boot-seal">印</div>
     <div class="boot-title">naives<span>accountant</span></div>
     <div class="boot-sub">Opening your ledger…</div>
   </div>
   <script>
+    if (window.__naivesSetWebTheme) {
+      window.__naivesSetWebTheme(
+        document.documentElement.getAttribute('data-theme') !== 'light'
+      );
+    }
     window.addEventListener('flutter-first-frame', function () {
       var el = document.getElementById('boot-loader');
       if (el) {

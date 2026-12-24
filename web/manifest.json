@@ -6,7 +6,7 @@
     "display": "standalone",
     "display_override": ["standalone", "minimal-ui"],
     "background_color": "#0C0E11",
-    "theme_color": "#0C0E11",
+    "theme_color": "#15181E",
     "description": "naives accountant — Local-First Household Cashflow & Wealth PWA (Xiaomi 15T + iPhone 16)",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,

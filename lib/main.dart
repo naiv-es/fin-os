@@ -8,6 +8,7 @@ import 'data/sync/supabase_config.dart';
 import 'presentation/screens/naives_shell.dart';
 import 'presentation/state/naives_store.dart';
 import 'presentation/theme/naives_theme.dart';
+import 'presentation/theme/web_theme_sync.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -15,7 +16,7 @@ Future<void> main() async {
   runApp(const NaivesAccountantApp());
 }
 
-/// Naives Accountant v5.4.2 — Production Application Entrypoint.
+/// Naives Accountant v5.4.3 — Production Application Entrypoint.
 class NaivesAccountantApp extends StatefulWidget {
   const NaivesAccountantApp({
     super.key,
@@ -33,6 +34,7 @@ class NaivesAccountantApp extends StatefulWidget {
 class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
   late NaivesStore _store;
   late bool _ownsStore;
+  bool? _lastSyncedWebTheme;
 
   @override
   void initState() {
@@ -75,6 +77,10 @@ class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
       listenable: _store,
       builder: (context, _) {
         final isSumiDark = !_store.ready || _store.settings.isSumiDark;
+        if (kIsWeb && _lastSyncedWebTheme != isSumiDark) {
+          _lastSyncedWebTheme = isSumiDark;
+          syncWebTheme(isSumiDark);
+        }
         return MaterialApp(
           title: 'naives accountant',
           debugShowCheckedModeBanner: false,

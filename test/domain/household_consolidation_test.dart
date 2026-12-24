@@ -566,14 +566,18 @@ void main() {
         () {
       final indexHtml = File('web/index.html').readAsStringSync();
       expect(indexHtml, contains('name="apple-mobile-web-app-capable" content="yes"'));
+      // Deprecated black-translucent must NOT be set on iOS 26/27 (causes ~60pt bottom chin gap).
       expect(
         indexHtml,
-        contains('name="apple-mobile-web-app-status-bar-style" content="black-translucent"'),
+        isNot(contains('name="apple-mobile-web-app-status-bar-style"')),
       );
       expect(indexHtml, contains('viewport-fit=cover'));
       expect(indexHtml, contains('rel="apple-touch-icon"'));
       expect(indexHtml, contains('icons/apple-touch-icon.png'));
       expect(indexHtml, contains('font-size: 16px !important'));
+      expect(indexHtml, contains('__naivesSetWebTheme'));
+      expect(indexHtml, contains('id="ios-status-bar-tint"'));
+      expect(indexHtml, contains('height: 100dvh;'));
 
       final manifest =
           jsonDecode(File('web/manifest.json').readAsStringSync())
@@ -581,6 +585,7 @@ void main() {
       expect(manifest['name'], 'naives accountant');
       expect(manifest['display'], 'standalone');
       expect(manifest['background_color'], '#0C0E11');
+      expect(manifest['theme_color'], '#15181E');
 
       for (final iconPath in const [
         'web/icons/apple-touch-icon.png',
