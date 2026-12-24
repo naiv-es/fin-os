@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'idr_formatters.dart';
 import 'models.dart';
+import 'portfolio_engine.dart';
 import 'wib_clock.dart';
 
 /// Per-account computed position.
@@ -225,6 +226,7 @@ class LedgerComputation {
     this.spouseTransferOutIdr = 0,
     this.spouseTransferInIdr = 0,
     this.eliminatedSpouseTransferIdr = 0,
+    this.portfolioSummary,
   });
 
   final String periodYm;
@@ -246,6 +248,7 @@ class LedgerComputation {
   final int flipClearingBalanceIdr;
   final int maxCcUtilizationPct;
   final List<HoldingValuation> holdingValuations;
+  final PortfolioSummary? portfolioSummary;
   final int holdingsMarketValueIdr;
   final int costBasisFrozenIdr;
   final int marketPnlIdr;
@@ -484,6 +487,7 @@ class NaivesLedgerEngine {
     required String periodYm,
     HouseholdLens lens = HouseholdLens.household,
     String? currentUserId,
+    String? asOfDateIso,
   }) {
     final settings = snapshot.settings;
     final resolvedUserId = currentUserId ?? settings.ownerUserId;
@@ -818,7 +822,22 @@ class NaivesLedgerEngine {
     final fixedAssets = legacyFixedAssets + fixedAssetsV5;
     final netFixedAssetEquity = legacyFixedAssets + positiveFixedAssetEquity;
 
-    // 3. Portfolio valuation separating Market P&L vs FX P&L via frozen trade_fx_rate.
+    // 3. Event-sourced Portfolio Replay separating Market P&L, FX P&L, Realized P&L, Dividends, Fees, Taxes & XIRR.
+    final resolvedAsOfDate = asOfDateIso ?? '$periodYm-28';
+    final rdnAccounts = visibleAccounts
+        .where((a) => !a.isArchived && a.accountType == AccountType.rdn)
+        .toList();
+    final portfolioSummary = PortfolioReplayEngine.summarize(
+      holdings: visibleHoldings,
+      activities: snapshot.activities,
+      liveUsdIdr: settings.usdIdr,
+      asOfDateIso: resolvedAsOfDate,
+      rdnAccounts: rdnAccounts,
+      rdnBalancesById: {
+        for (final a in rdnAccounts) a.id: positions[a.id]?.balanceIdr ?? 0,
+      },
+    );
+
     final holdingValuations = <HoldingValuation>[];
     var holdingsMv = 0;
     var costIdrFrozen = 0;
@@ -832,42 +851,37 @@ class NaivesLedgerEngine {
     }
 
     for (final h in visibleHoldings) {
-      final curRate = h.currency == Currency.usd ? settings.usdIdr : 1;
-      final trRate = h.currency == Currency.usd
-          ? (h.tradeFxRate > 0 ? h.tradeFxRate : settings.usdIdr)
-          : 1;
-
-      final mv = (h.quantity * h.currentPriceNative * curRate).round();
-      final cbFrozen = (h.quantity * h.avgCostNative * trRate).round();
-      final mPnl =
-          (h.quantity * (h.currentPriceNative - h.avgCostNative) * curRate)
-              .round();
-      final fPnl = (h.quantity * h.avgCostNative * (curRate - trRate)).round();
-      final nativeRet = h.avgCostNative > 0
-          ? ((h.currentPriceNative - h.avgCostNative) / h.avgCostNative) * 100.0
-          : 0.0;
+      final res = portfolioSummary.holdingResults[h.id]!;
+      final syncedHolding = res.isEventSourced
+          ? h.copyWith(
+              quantity: res.quantity,
+              avgCostNative: res.avgCostNative,
+              tradeFxRate: res.tradeFxRate,
+            )
+          : h;
 
       holdingValuations.add(HoldingValuation(
-        holding: h,
-        marketValueIdr: mv,
-        costBasisFrozenIdr: cbFrozen,
-        marketPnlIdr: mPnl,
-        fxPnlIdr: fPnl,
-        totalPnlIdr: mv - cbFrozen,
-        nativeReturnPct: nativeRet,
+        holding: syncedHolding,
+        marketValueIdr: res.marketValueIdr,
+        costBasisFrozenIdr: res.costBasisFrozenIdr,
+        marketPnlIdr: res.unrealizedMarketPnlIdr,
+        fxPnlIdr: res.unrealizedFxPnlIdr,
+        totalPnlIdr: res.marketValueIdr - res.costBasisFrozenIdr,
+        nativeReturnPct: res.nativeReturnPct,
       ));
 
-      holdingsMv += mv;
-      costIdrFrozen += cbFrozen;
-      marketPnl += mPnl;
-      fxPnl += fPnl;
+      holdingsMv += res.marketValueIdr;
+      costIdrFrozen += res.costBasisFrozenIdr;
+      marketPnl += res.unrealizedMarketPnlIdr;
+      fxPnl += res.unrealizedFxPnlIdr;
 
       if (h.currency == Currency.usd) {
-        usdExposure += mv;
+        usdExposure += res.marketValueIdr;
       } else {
-        idrExposure += mv;
+        idrExposure += res.marketValueIdr;
       }
-      alloc[h.assetClass.dbValue] = (alloc[h.assetClass.dbValue] ?? 0) + mv;
+      alloc[h.assetClass.dbValue] =
+          (alloc[h.assetClass.dbValue] ?? 0) + res.marketValueIdr;
     }
 
     final portfolioTotal = holdingsMv + rdnCash;
@@ -1120,6 +1134,7 @@ class NaivesLedgerEngine {
       flipClearingBalanceIdr: flipBal,
       maxCcUtilizationPct: maxCcUtil,
       holdingValuations: holdingValuations,
+      portfolioSummary: portfolioSummary,
       holdingsMarketValueIdr: holdingsMv,
       costBasisFrozenIdr: costIdrFrozen,
       marketPnlIdr: marketPnl,

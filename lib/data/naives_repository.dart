@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 
 import '../domain/csv_dedupe_engine.dart';
 import '../domain/models.dart';
+import '../domain/portfolio_engine.dart';
 import '../domain/seed_data.dart';
 import '../domain/sync_rules.dart';
 import '../domain/uuid_v7.dart';
@@ -2036,13 +2037,20 @@ class NaivesRepository {
     });
   }
 
-  /// Atomically inserts a portfolio activity and recalculates the parent holding's
-  /// quantity, weighted average cost, and frozen USD/IDR trade FX rate in ONE DB transaction.
-  Future<void> recordPortfolioActivityAndUpdateHolding({
+  /// Atomically inserts or updates a portfolio activity, optionally synthesizes a
+  /// baseline opening `BUY` if the holding has zero prior activities (preventing
+  /// legacy position loss), optionally syncs the linked RDN cash account, and
+  /// deterministically replays the parent holding in ONE DB transaction.
+  Future<PortfolioActivity> recordPortfolioActivityAndUpdateHolding({
     required PortfolioActivity activity,
     required int liveUsdIdr,
+    bool syncRdnCash = false,
+    String? rdnAccountId,
   }) async {
     final nowTs = clock.nowIsoTimestamp();
+    final todayIso = clock.todayIso();
+    late PortfolioActivity savedAct;
+
     await driftDb.transaction(() async {
       final existingAct =
           await getRawEntityRow('portfolio_activities', activity.id);
@@ -2051,20 +2059,144 @@ class NaivesRepository {
         [activity.holdingId],
       );
       final h = hRows.isNotEmpty ? PortfolioHolding.fromMap(hRows.first) : null;
+
+      // Legacy migration guardrail: if adding the FIRST activity to a pre-existing
+      // holding with quantity > 0, synthesize one baseline opening BUY so prior
+      // shares and frozen cost basis remain exact (Rp 0 diff).
+      if (h != null &&
+          existingAct == null &&
+          h.quantity > 0 &&
+          activity.id != 'opening_${h.id}') {
+        final priorActs = await driftDb.queryMaps(
+          'SELECT id FROM portfolio_activities WHERE holding_id = ? AND deleted_at_ms IS NULL LIMIT 1',
+          [h.id],
+        );
+        if (priorActs.isEmpty) {
+          final openingDate = activity.activityDate.compareTo('2020-01-01') > 0
+              ? (h.updatedAt.length >= 10 &&
+                      h.updatedAt.substring(0, 10).compareTo(activity.activityDate) <= 0
+                  ? h.updatedAt.substring(0, 10)
+                  : activity.activityDate)
+              : '2020-01-01';
+          final opening = PortfolioReplayEngine.synthesizeOpeningBuy(
+            h,
+            fallbackDateIso: openingDate,
+            createdAtIso: '2020-01-01T00:00:00+07:00',
+          );
+          final openMs = _nextCausalUtcMs(h.updatedAtMs);
+          final openStamped = opening.copyWith(
+            householdId: h.householdId ?? _householdId,
+            ownerUserId: h.ownerUserId ?? _ownerUserId,
+            createdByUserId: h.createdByUserId ?? _ownerUserId,
+            createdByName: h.createdByName.isNotEmpty
+                ? h.createdByName
+                : _actorDisplayName,
+            updatedByUserId: _ownerUserId ?? h.updatedByUserId,
+            updatedByName: _actorDisplayName.isNotEmpty
+                ? _actorDisplayName
+                : h.createdByName,
+            updatedAtMs: openMs,
+            clearDeletedAtMs: true,
+          );
+          await driftDb.upsertRow(
+            'portfolio_activities',
+            'id',
+            openStamped.id,
+            openStamped.toMap(),
+          );
+          await _enqueuePendingOp(
+            entityTable: 'portfolio_activities',
+            entityId: openStamped.id,
+            opType: PendingOpType.upsert,
+            payload: openStamped.toMap(),
+            updatedAtMs: openMs,
+            householdId: openStamped.householdId,
+            ownerUserId: openStamped.ownerUserId,
+          );
+        }
+      }
+
+      // Optional atomic RDN cash leg.
+      var linkedTxId = activity.linkedTxId ??
+          (existingAct?['linked_tx_id'] as String?);
+      final targetRdnId = rdnAccountId ?? h?.rdnAccountId;
+      if (syncRdnCash &&
+          h != null &&
+          targetRdnId != null &&
+          targetRdnId.isNotEmpty &&
+          activity.activityType != PortfolioActivityType.split) {
+        final rdnTx = await _buildRdnCashTransaction(
+          holding: h,
+          activity: activity,
+          rdnAccountId: targetRdnId,
+          existingTxId: linkedTxId,
+          liveUsdIdr: liveUsdIdr,
+          nowTs: nowTs,
+        );
+        if (rdnTx != null) {
+          final existingTx = await getRawEntityRow('transactions', rdnTx.id);
+          final txMs = _nextCausalUtcMs(
+            (existingTx?['updated_at_ms'] as num?)?.toInt(),
+          );
+          final txStamped = rdnTx.copyWith(
+            householdId:
+                (existingTx?['household_id'] as String?) ?? h.householdId ?? _householdId,
+            ownerUserId:
+                (existingTx?['owner_user_id'] as String?) ?? h.ownerUserId ?? _ownerUserId,
+            createdByUserId:
+                (existingTx?['created_by_user_id'] as String?) ?? _ownerUserId,
+            createdByName:
+                ((existingTx?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+                    ? (existingTx!['created_by_name'] as String).trim()
+                    : _actorDisplayName,
+            updatedByUserId: _ownerUserId ?? rdnTx.updatedByUserId,
+            updatedByName: _actorDisplayName.isNotEmpty
+                ? _actorDisplayName
+                : rdnTx.createdByName,
+            updatedAtMs: txMs,
+            clearDeletedAtMs: true,
+          );
+          await driftDb.upsertRow('transactions', 'id', txStamped.id, txStamped.toDbMap());
+          await _enqueuePendingOp(
+            entityTable: 'transactions',
+            entityId: txStamped.id,
+            opType: PendingOpType.upsert,
+            payload: txStamped.toDbMap(),
+            updatedAtMs: txMs,
+            householdId: txStamped.householdId,
+            ownerUserId: txStamped.ownerUserId,
+          );
+          linkedTxId = txStamped.id;
+        }
+      } else if (!syncRdnCash &&
+          existingAct != null &&
+          linkedTxId != null &&
+          linkedTxId.isNotEmpty) {
+        // User unchecked RDN sync while editing — soft-delete the old RDN cash leg.
+        await _softDeleteLinkedTxInTxn(linkedTxId);
+        linkedTxId = null;
+      }
+
       final actMs = _nextCausalUtcMs(
         (existingAct?['updated_at_ms'] as num?)?.toInt(),
       );
-      final holdingMs = _nextCausalUtcMs(
-        math.max(h?.updatedAtMs ?? 0, actMs),
-      );
-
-      final actStamped = activity.copyWith(
-        householdId: activity.householdId ?? _householdId,
-        ownerUserId: activity.ownerUserId ?? _ownerUserId,
-        createdByUserId: activity.createdByUserId ?? _ownerUserId,
-        createdByName: activity.createdByName.isNotEmpty
-            ? activity.createdByName
-            : _actorDisplayName,
+      savedAct = activity.copyWith(
+        linkedTxId: linkedTxId,
+        clearLinkedTxId: linkedTxId == null,
+        householdId:
+            (existingAct?['household_id'] as String?) ?? activity.householdId ?? _householdId,
+        ownerUserId:
+            (existingAct?['owner_user_id'] as String?) ?? activity.ownerUserId ?? _ownerUserId,
+        createdByUserId:
+            (existingAct?['created_by_user_id'] as String?) ??
+                activity.createdByUserId ??
+                _ownerUserId,
+        createdByName:
+            ((existingAct?['created_by_name'] as String?)?.trim().isNotEmpty ?? false)
+                ? (existingAct!['created_by_name'] as String).trim()
+                : (activity.createdByName.trim().isNotEmpty
+                    ? activity.createdByName.trim()
+                    : _actorDisplayName),
         updatedByUserId: _ownerUserId ?? activity.updatedByUserId,
         updatedByName: _actorDisplayName.isNotEmpty
             ? _actorDisplayName
@@ -2075,75 +2207,235 @@ class NaivesRepository {
       await driftDb.upsertRow(
         'portfolio_activities',
         'id',
-        actStamped.id,
-        actStamped.toMap(),
+        savedAct.id,
+        savedAct.toMap(),
       );
       await _enqueuePendingOp(
         entityTable: 'portfolio_activities',
-        entityId: actStamped.id,
+        entityId: savedAct.id,
         opType: PendingOpType.upsert,
-        payload: actStamped.toMap(),
+        payload: savedAct.toMap(),
         updatedAtMs: actMs,
-        householdId: actStamped.householdId,
-        ownerUserId: actStamped.ownerUserId,
+        householdId: savedAct.householdId,
+        ownerUserId: savedAct.ownerUserId,
       );
 
-      if (h == null) return;
-      var qty = h.quantity;
-      var avg = h.avgCostNative;
-      var tradeFx = h.tradeFxRate;
-      if (activity.activityType == PortfolioActivityType.buy &&
-          activity.quantity > 0) {
-        final prevCostNative = qty * avg;
-        final newCostNative =
-            (activity.quantity * activity.unitPriceNative) + activity.feeNative;
-        final nextQty = qty + activity.quantity;
-        if (h.currency == Currency.usd && nextQty > 0) {
-          final prevCostIdr = prevCostNative * tradeFx;
-          final addCostIdr =
-              newCostNative * (activity.fxRate > 0 ? activity.fxRate : liveUsdIdr);
-          final totalNative = prevCostNative + newCostNative;
-          if (totalNative > 0) {
-            tradeFx = ((prevCostIdr + addCostIdr) / totalNative).round();
-          }
-        }
-        qty = nextQty;
-        avg = nextQty > 0 ? (prevCostNative + newCostNative) / nextQty : avg;
-      } else if (activity.activityType == PortfolioActivityType.sell &&
-          activity.quantity > 0) {
-        qty = (qty - activity.quantity).clamp(0.0, double.infinity);
-        if (qty == 0) {
-          avg = 0;
-        }
+      if (h != null) {
+        await _replayAndPersistHoldingInTxn(
+          holding: h,
+          liveUsdIdr: liveUsdIdr,
+          asOfDateIso: todayIso,
+          nowTs: nowTs,
+          minCausalMs: actMs,
+          overrideRdnAccountId: (syncRdnCash && targetRdnId != null && targetRdnId.isNotEmpty)
+              ? targetRdnId
+              : null,
+        );
       }
-
-      final updatedHolding = h.copyWith(
-        quantity: qty,
-        avgCostNative: avg,
-        tradeFxRate: tradeFx,
-        updatedAt: nowTs,
-        updatedByUserId: _ownerUserId ?? h.updatedByUserId,
-        updatedByName: _actorDisplayName.isNotEmpty
-            ? _actorDisplayName
-            : h.updatedByName,
-        updatedAtMs: holdingMs,
-      );
-      await driftDb.upsertRow(
-        'portfolio_holdings',
-        'id',
-        updatedHolding.id,
-        updatedHolding.toMap(),
-      );
-      await _enqueuePendingOp(
-        entityTable: 'portfolio_holdings',
-        entityId: updatedHolding.id,
-        opType: PendingOpType.upsert,
-        payload: updatedHolding.toMap(),
-        updatedAtMs: holdingMs,
-        householdId: updatedHolding.householdId,
-        ownerUserId: updatedHolding.ownerUserId,
-      );
     });
+
+    return savedAct;
+  }
+
+  Future<void> _replayAndPersistHoldingInTxn({
+    required PortfolioHolding holding,
+    required int liveUsdIdr,
+    required String asOfDateIso,
+    required String nowTs,
+    required int minCausalMs,
+    String? overrideRdnAccountId,
+  }) async {
+    final acts = (await driftDb.queryMaps(
+      'SELECT * FROM portfolio_activities WHERE holding_id = ? AND deleted_at_ms IS NULL',
+      [holding.id],
+    ))
+        .map(PortfolioActivity.fromMap)
+        .toList();
+    final replay = PortfolioReplayEngine.replayHolding(
+      holding: holding,
+      allActivities: acts,
+      liveUsdIdr: liveUsdIdr,
+      asOfDateIso: asOfDateIso,
+    );
+    final holdingMs = _nextCausalUtcMs(math.max(holding.updatedAtMs, minCausalMs));
+    final updatedHolding = holding.copyWith(
+      quantity: replay.quantity,
+      avgCostNative: replay.avgCostNative,
+      tradeFxRate: replay.tradeFxRate,
+      rdnAccountId: overrideRdnAccountId ?? holding.rdnAccountId,
+      updatedAt: nowTs,
+      updatedByUserId: _ownerUserId ?? holding.updatedByUserId,
+      updatedByName: _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : holding.updatedByName,
+      updatedAtMs: holdingMs,
+    );
+    await driftDb.upsertRow(
+      'portfolio_holdings',
+      'id',
+      updatedHolding.id,
+      updatedHolding.toMap(),
+    );
+    await _enqueuePendingOp(
+      entityTable: 'portfolio_holdings',
+      entityId: updatedHolding.id,
+      opType: PendingOpType.upsert,
+      payload: updatedHolding.toMap(),
+      updatedAtMs: holdingMs,
+      householdId: updatedHolding.householdId,
+      ownerUserId: updatedHolding.ownerUserId,
+    );
+  }
+
+  Future<String> _resolveExistingCategoryIdInTxn(String preferred, String fallback) async {
+    final hit = await getRawEntityRow('categories', preferred);
+    if (hit != null && hit['deleted_at_ms'] == null) return preferred;
+    final fb = await getRawEntityRow('categories', fallback);
+    if (fb != null && fb['deleted_at_ms'] == null) return fallback;
+    final any = await driftDb.queryMaps(
+      'SELECT id FROM categories WHERE deleted_at_ms IS NULL LIMIT 1',
+    );
+    return any.isNotEmpty ? (any.first['id'] as String) : preferred;
+  }
+
+  Future<LedgerTransaction?> _buildRdnCashTransaction({
+    required PortfolioHolding holding,
+    required PortfolioActivity activity,
+    required String rdnAccountId,
+    String? existingTxId,
+    required int liveUsdIdr,
+    required String nowTs,
+  }) async {
+    final fx = holding.currency == Currency.usd
+        ? (activity.fxRate > 0 ? activity.fxRate : liveUsdIdr)
+        : 1;
+    final txId = (existingTxId != null && existingTxId.isNotEmpty)
+        ? existingTxId
+        : UuidV7.generate();
+    final grossNative = activity.quantity > 0
+        ? activity.quantity * activity.unitPriceNative
+        : activity.unitPriceNative;
+    final feeIdr = (activity.feeNative * fx).round();
+    final taxIdr = (activity.taxNative * fx).round();
+    final grossIdr = (grossNative * fx).round();
+
+    switch (activity.activityType) {
+      case PortfolioActivityType.buy:
+        final catId = await _resolveExistingCategoryIdInTxn('transfer', 'fees');
+        return LedgerTransaction(
+          id: txId,
+          txDate: activity.activityDate,
+          txType: TxType.assetPurchase,
+          accountId: rdnAccountId,
+          amountIdr: grossIdr,
+          feeIdr: feeIdr + taxIdr,
+          categoryId: catId,
+          merchant: 'BUY ${holding.symbol}',
+          note: activity.note.isNotEmpty
+              ? activity.note
+              : 'Portfolio buy ${activity.quantity} ${holding.symbol}',
+          source: TxSource.manual,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          visibility: holding.visibility,
+        );
+      case PortfolioActivityType.sell:
+        final netProceedsIdr = math.max(0, grossIdr - feeIdr - taxIdr);
+        if (netProceedsIdr <= 0) return null;
+        final catId = await _resolveExistingCategoryIdInTxn('transfer', 'income');
+        // Uses RECON_POS_ prefix + '[+]' note so reconciliationSignedDeltaIdr is ALWAYS +netProceedsIdr.
+        return LedgerTransaction(
+          id: txId,
+          txDate: activity.activityDate,
+          txType: TxType.reconciliationAdj,
+          accountId: rdnAccountId,
+          amountIdr: netProceedsIdr,
+          feeIdr: 0,
+          categoryId: catId,
+          merchant: 'SELL ${holding.symbol}',
+          note: '[+] Trade proceeds (${activity.quantity} ${holding.symbol})${activity.note.isNotEmpty ? ' • ${activity.note}' : ''}',
+          refNo: 'RECON_POS_${activity.id}',
+          isUntraced: false,
+          source: TxSource.manual,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          visibility: holding.visibility,
+        );
+      case PortfolioActivityType.dividend:
+        final netDivIdr = math.max(0, grossIdr - feeIdr - taxIdr);
+        if (netDivIdr <= 0) return null;
+        final catId = await _resolveExistingCategoryIdInTxn('income', 'transfer');
+        return LedgerTransaction(
+          id: txId,
+          txDate: activity.activityDate,
+          txType: TxType.dividend,
+          accountId: rdnAccountId,
+          amountIdr: netDivIdr,
+          feeIdr: 0,
+          categoryId: catId,
+          merchant: 'DIV ${holding.symbol}',
+          note: activity.note.isNotEmpty
+              ? activity.note
+              : 'Dividend/coupon ${holding.symbol} (net of tax/fee)',
+          source: TxSource.manual,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          visibility: holding.visibility,
+        );
+      case PortfolioActivityType.fee:
+      case PortfolioActivityType.tax:
+        final amt = activity.activityType == PortfolioActivityType.fee
+            ? (activity.feeNative > 0 ? (activity.feeNative * fx).round() : grossIdr)
+            : (activity.taxNative > 0 ? (activity.taxNative * fx).round() : grossIdr);
+        if (amt <= 0) return null;
+        final catId = await _resolveExistingCategoryIdInTxn('fees', 'transfer');
+        return LedgerTransaction(
+          id: txId,
+          txDate: activity.activityDate,
+          txType: TxType.assetPurchase,
+          accountId: rdnAccountId,
+          amountIdr: 0,
+          feeIdr: amt,
+          categoryId: catId,
+          merchant: '${activity.activityType.dbValue} ${holding.symbol}',
+          note: activity.note,
+          source: TxSource.manual,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          visibility: holding.visibility,
+        );
+      case PortfolioActivityType.split:
+        return null;
+    }
+  }
+
+  Future<void> _softDeleteLinkedTxInTxn(String txId) async {
+    final existing = await getRawEntityRow('transactions', txId);
+    if (existing == null || existing['deleted_at_ms'] != null) return;
+    final txMs = _nextCausalUtcMs((existing['updated_at_ms'] as num?)?.toInt());
+    final updBy = _ownerUserId ?? (existing['updated_by_user_id'] as String?);
+    final updName = _actorDisplayName.isNotEmpty
+        ? _actorDisplayName
+        : ((existing['updated_by_name'] as String?) ?? '');
+    await driftDb.executeUpdate(
+      'UPDATE transactions SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+      [txMs, txMs, updBy, updName, txId],
+    );
+    await _enqueuePendingOp(
+      entityTable: 'transactions',
+      entityId: txId,
+      opType: PendingOpType.delete,
+      payload: {
+        'id': txId,
+        'deleted_at_ms': txMs,
+        'updated_at_ms': txMs,
+        'updated_by_user_id': updBy,
+        'updated_by_name': updName,
+      },
+      updatedAtMs: txMs,
+      householdId: (existing['household_id'] as String?) ?? _householdId,
+      ownerUserId: (existing['owner_user_id'] as String?) ?? _ownerUserId,
+    );
   }
 
   Future<void> deletePortfolioActivity(String activityId) async {
@@ -2174,6 +2466,117 @@ class NaivesRepository {
         ownerUserId: (existing?['owner_user_id'] as String?) ?? _ownerUserId,
       );
     });
+  }
+
+  /// Soft-deletes a trade activity (plus its linked RDN transaction if any)
+  /// and atomically replays the parent holding deterministically.
+  Future<void> deletePortfolioActivityAndReplay({
+    required String activityId,
+    required int liveUsdIdr,
+  }) async {
+    final nowTs = clock.nowIsoTimestamp();
+    final todayIso = clock.todayIso();
+    await driftDb.transaction(() async {
+      final existing = await getRawEntityRow('portfolio_activities', activityId);
+      if (existing == null) return;
+      final holdingId = existing['holding_id'] as String?;
+      final linkedTxId = existing['linked_tx_id'] as String?;
+      final nowMs = _nextCausalUtcMs((existing['updated_at_ms'] as num?)?.toInt());
+      final updBy = _ownerUserId ?? (existing['updated_by_user_id'] as String?);
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : ((existing['updated_by_name'] as String?) ?? '');
+
+      await driftDb.executeUpdate(
+        'UPDATE portfolio_activities SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_user_id = ?, updated_by_name = ? WHERE id = ?',
+        [nowMs, nowMs, updBy, updName, activityId],
+      );
+      await _enqueuePendingOp(
+        entityTable: 'portfolio_activities',
+        entityId: activityId,
+        opType: PendingOpType.delete,
+        payload: {
+          'id': activityId,
+          'holding_id': holdingId,
+          'deleted_at_ms': nowMs,
+          'updated_at_ms': nowMs,
+          'updated_by_user_id': updBy,
+          'updated_by_name': updName,
+        },
+        updatedAtMs: nowMs,
+        householdId: (existing['household_id'] as String?) ?? _householdId,
+        ownerUserId: (existing['owner_user_id'] as String?) ?? _ownerUserId,
+      );
+
+      if (linkedTxId != null && linkedTxId.isNotEmpty) {
+        await _softDeleteLinkedTxInTxn(linkedTxId);
+      }
+
+      if (holdingId != null && holdingId.isNotEmpty) {
+        final hRows = await driftDb.queryMaps(
+          'SELECT * FROM portfolio_holdings WHERE id = ? AND deleted_at_ms IS NULL LIMIT 1',
+          [holdingId],
+        );
+        if (hRows.isNotEmpty) {
+          final h = PortfolioHolding.fromMap(hRows.first);
+          await _replayAndPersistHoldingInTxn(
+            holding: h,
+            liveUsdIdr: liveUsdIdr,
+            asOfDateIso: todayIso,
+            nowTs: nowTs,
+            minCausalMs: nowMs,
+          );
+        }
+      }
+    });
+  }
+
+  /// Batch-updates live market prices and stamps `last_price_updated_at` in ONE atomic transaction.
+  Future<int> batchUpdateHoldingPrices({
+    required Map<String, double> pricesByHoldingId,
+    required String asOfDateIso,
+  }) async {
+    if (pricesByHoldingId.isEmpty) return 0;
+    final nowTs = clock.nowIsoTimestamp();
+    var updatedCount = 0;
+
+    await driftDb.transaction(() async {
+      for (final entry in pricesByHoldingId.entries) {
+        if (entry.value < 0 || !entry.value.isFinite) continue;
+        final existing = await getRawEntityRow('portfolio_holdings', entry.key);
+        if (existing == null || existing['deleted_at_ms'] != null) continue;
+        final h = PortfolioHolding.fromMap(existing);
+        final causalMs = _nextCausalUtcMs(h.updatedAtMs);
+        final updated = h.copyWith(
+          currentPriceNative: entry.value,
+          lastPriceUpdatedAt: asOfDateIso,
+          updatedAt: nowTs,
+          updatedByUserId: _ownerUserId ?? h.updatedByUserId,
+          updatedByName: _actorDisplayName.isNotEmpty
+              ? _actorDisplayName
+              : h.updatedByName,
+          updatedAtMs: causalMs,
+        );
+        await driftDb.upsertRow(
+          'portfolio_holdings',
+          'id',
+          updated.id,
+          updated.toMap(),
+        );
+        await _enqueuePendingOp(
+          entityTable: 'portfolio_holdings',
+          entityId: updated.id,
+          opType: PendingOpType.upsert,
+          payload: updated.toMap(),
+          updatedAtMs: causalMs,
+          householdId: updated.householdId,
+          ownerUserId: updated.ownerUserId,
+        );
+        updatedCount++;
+      }
+    });
+
+    return updatedCount;
   }
 
   // --- RECONCILIATION CHECKPOINT & AUDITED DRIFT PLUG ---
