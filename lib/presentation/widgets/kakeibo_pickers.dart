@@ -67,6 +67,7 @@ class AccountDropdownField extends StatelessWidget {
     }
     final match = accounts.where((a) => a.id == selectedId);
     if (match.isEmpty) return '🏦';
+    if (match.first.isPoolMaster) return '💧';
     return kakeiboAccountEmoticon(match.first.accountType);
   }
 
@@ -351,9 +352,16 @@ class _GroupedAccountPickerSheetState extends State<_GroupedAccountPickerSheet> 
                             builder: (_) {
                               final pos = widget.positions[a.id];
                               final isCc = a.accountType == AccountType.cc;
+                              final poolTag = a.isPoolMaster
+                                  ? ' • Pool Master'
+                                  : a.accountType.isLiquid
+                                      ? (a.isInCashPool
+                                          ? ' • In Pool'
+                                          : ' • Reserve')
+                                      : '';
                               final subtitle = isCc && pos != null
                                   ? '${a.institution} • Avail ${IdrFormatters.formatCompactRp(pos.availableLimitIdr, masked: widget.masked)}'
-                                  : a.institution;
+                                  : '${a.institution}$poolTag';
                               final valueText = pos != null
                                   ? IdrFormatters.formatRp(
                                       pos.balanceIdr,
@@ -361,7 +369,9 @@ class _GroupedAccountPickerSheetState extends State<_GroupedAccountPickerSheet> 
                                     )
                                   : '';
                               return _AccountSheetRow(
-                                emoticon: kakeiboAccountEmoticon(a.accountType),
+                                emoticon: a.isPoolMaster
+                                    ? '💧'
+                                    : kakeiboAccountEmoticon(a.accountType),
                                 name: a.name,
                                 subtitle: subtitle,
                                 valueText: valueText,
@@ -1201,3 +1211,307 @@ class _SheetHandle extends StatelessWidget {
     );
   }
 }
+
+/// Reusable tactile picker for pooled-cash payment source tags (`myBCA`, `BRImo`,
+/// `Krom`, `Livin'`, `GoPay`, `Cash`, or custom). Works in both Quick Record
+/// (`allowAllOption: false`) and Ledger filters (`allowAllOption: true`).
+class PaymentSourceTagDropdownField extends StatelessWidget {
+  const PaymentSourceTagDropdownField({
+    super.key,
+    required this.tags,
+    required this.selectedTag,
+    required this.onSelected,
+    this.allowAllOption = false,
+    this.compact = false,
+    this.label,
+    this.height = 40,
+  });
+
+  final List<String> tags;
+  final String? selectedTag;
+  final ValueChanged<String?> onSelected;
+  final bool allowAllOption;
+  final bool compact;
+  final String? label;
+  final double height;
+
+  String _displayText() {
+    if (allowAllOption) {
+      if (selectedTag == null || selectedTag!.isEmpty || selectedTag == 'all') {
+        return 'All Sources';
+      }
+      return selectedTag!;
+    }
+    if (selectedTag == null || selectedTag!.isEmpty) {
+      return 'Source: Any';
+    }
+    return 'Source: $selectedTag';
+  }
+
+  Future<void> _openSheet(BuildContext context) async {
+    HapticFeedback.selectionClick();
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _PaymentSourceTagSheet(
+        tags: tags,
+        selectedTag: selectedTag,
+        allowAllOption: allowAllOption,
+      ),
+    );
+    if (picked == null) return;
+    if (picked == '__CLEAR__') {
+      onSelected(allowAllOption ? 'all' : null);
+    } else {
+      onSelected(picked);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final isActive = selectedTag != null &&
+        selectedTag!.isNotEmpty &&
+        selectedTag != 'all';
+
+    if (allowAllOption) {
+      return KakeiboPressScale(
+        onTap: () => _openSheet(context),
+        scale: 0.98,
+        child: Container(
+          height: height,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: c.inputBg,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(
+              color: isActive ? c.sage : c.borderStrong,
+            ),
+          ),
+          child: Row(
+            children: [
+              const Text('🏷', style: TextStyle(fontSize: 14)),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (label != null)
+                      Text(
+                        label!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 9,
+                          fontWeight: FontWeight.w600,
+                          color: c.ink3,
+                        ),
+                      ),
+                    Text(
+                      _displayText(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: isActive ? c.sage : c.ink,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 18,
+                color: c.ink2,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return KakeiboPressScale(
+      onTap: () => _openSheet(context),
+      scale: 0.96,
+      child: Container(
+        height: compact ? 30 : height,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: isActive ? c.sageBg : c.elevated,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: isActive ? c.sage : c.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                _displayText(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: NaivesTypography.uiText(
+                  context,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: isActive ? c.sage : c.ink2,
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 14,
+              color: isActive ? c.sage : c.ink2,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PaymentSourceTagSheet extends StatefulWidget {
+  const _PaymentSourceTagSheet({
+    required this.tags,
+    required this.selectedTag,
+    required this.allowAllOption,
+  });
+
+  final List<String> tags;
+  final String? selectedTag;
+  final bool allowAllOption;
+
+  @override
+  State<_PaymentSourceTagSheet> createState() => _PaymentSourceTagSheetState();
+}
+
+class _PaymentSourceTagSheetState extends State<_PaymentSourceTagSheet> {
+  final _customCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _customCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final isClear = widget.selectedTag == null ||
+        widget.selectedTag!.isEmpty ||
+        widget.selectedTag == 'all';
+    return SafeArea(
+      top: false,
+      child: Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.72,
+        ),
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border(top: BorderSide(color: c.borderStrong)),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          12,
+          16,
+          16 + MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const _SheetHandle(),
+            Text(
+              widget.allowAllOption
+                  ? 'Filter by Source Rail'
+                  : 'Payment Source Tag',
+              style: NaivesTypography.display(
+                context,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              widget.allowAllOption
+                  ? 'Show pooled entries tagged with a specific bank or e-wallet.'
+                  : 'Optional note for which bank/wallet paid (no extra account needed).',
+              style: NaivesTypography.uiText(
+                context,
+                fontSize: 11.5,
+                color: c.ink2,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ChoiceChip(
+                  label: Text(
+                    widget.allowAllOption ? 'All Sources' : 'None / Any',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  selected: isClear,
+                  onSelected: (_) => Navigator.of(context).pop('__CLEAR__'),
+                ),
+                for (final tag in widget.tags)
+                  ChoiceChip(
+                    label: Text(
+                      tag,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    selected: widget.selectedTag == tag,
+                    onSelected: (_) => Navigator.of(context).pop(tag),
+                  ),
+              ],
+            ),
+            if (!widget.allowAllOption) ...[
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _customCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Custom tag (e.g. DANA, Jenius)',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () {
+                      final custom = _customCtrl.text.trim();
+                      if (custom.isNotEmpty) {
+                        Navigator.of(context).pop(custom);
+                      }
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: c.sage,
+                      foregroundColor: c.onPrimary,
+                    ),
+                    child: const Text('Use'),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+

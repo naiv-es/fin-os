@@ -17,7 +17,8 @@ import '../widgets/kakeibo_pickers.dart';
 typedef ToastCallback = void Function(String message, {VoidCallback? onUndo});
 
 /// Opens the < 3-second Quick Record / Edit bottom sheet with built-in calculator numpad (`000` key),
-/// exact CC `Pay Bill` card routing, `+ Split Tender` leg, `Bank Fee`, Scope toggle, and BYOK OCR.
+/// Main Cash Pool default + Source Tag pill, exact CC & Loan `Pay Bill` routing with P+I split,
+/// `+ Split Tender` leg, `Bank Fee`, Scope toggle, RDN Withdraw, Dividend/Yield, and BYOK OCR.
 Future<void> showQuickRecordSheet(
   BuildContext context, {
   required NaivesStore store,
@@ -25,6 +26,7 @@ Future<void> showQuickRecordSheet(
   TxType presetType = TxType.expense,
   LedgerTransaction? editing,
   String? targetCcId,
+  String? targetLoanId,
 }) {
   if (editing != null) {
     final ym = editing.txDate.length >= 7
@@ -46,6 +48,7 @@ Future<void> showQuickRecordSheet(
       presetType: presetType,
       editing: editing,
       targetCcId: targetCcId,
+      targetLoanId: targetLoanId,
     ),
   );
 }
@@ -57,6 +60,7 @@ class _QuickRecordSheetBody extends StatefulWidget {
     required this.presetType,
     this.editing,
     this.targetCcId,
+    this.targetLoanId,
   });
 
   final NaivesStore store;
@@ -64,6 +68,7 @@ class _QuickRecordSheetBody extends StatefulWidget {
   final TxType presetType;
   final LedgerTransaction? editing;
   final String? targetCcId;
+  final String? targetLoanId;
 
   @override
   State<_QuickRecordSheetBody> createState() => _QuickRecordSheetBodyState();
@@ -74,6 +79,8 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   late String _expr;
   late String _fromAccId;
   String? _toAccId;
+  String? _loanId;
+  String? _sourceTag;
   late String _catId;
   late String _dateIso;
   late OwnerScope _scope;
@@ -86,15 +93,21 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   late final TextEditingController _noteCtrl;
   late final TextEditingController _feeCtrl;
   late final TextEditingController _split2AmtCtrl;
+  late final TextEditingController _principalCtrl;
+  late final TextEditingController _interestCtrl;
 
-  static const _modes = [
-    (TxType.expense, 'Spend'),
-    (TxType.income, 'Income'),
-    (TxType.transfer, 'Transfer'),
-    (TxType.spouseTransfer, 'Spouse'),
-    (TxType.ccPayment, 'CC Pay'),
-    (TxType.investmentFunding, 'Invest RDN'),
-  ];
+  static const _supportedModes = <TxType>{
+    TxType.expense,
+    TxType.income,
+    TxType.dividend,
+    TxType.p2pYield,
+    TxType.transfer,
+    TxType.spouseTransfer,
+    TxType.ccPayment,
+    TxType.investmentFunding,
+    TxType.rdnWithdrawal,
+    TxType.loanPayment,
+  };
 
   @override
   void initState() {
@@ -104,12 +117,19 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     final accounts = st.snapshot.accounts.where((a) => !a.isArchived).toList();
     final cNow = st.computed;
 
-    _mode = ed?.txType ?? widget.presetType;
-    if (!_modes.any((m) => m.$1 == _mode) && ed == null) {
+    _mode = ed?.txType ??
+        (widget.targetLoanId != null ? TxType.loanPayment : widget.presetType);
+    if (!_supportedModes.contains(_mode) && ed == null) {
       _mode = TxType.expense;
     }
 
-    // Exact CC card routing: NEVER hardcode 'bca'!
+    final activeLoans =
+        st.visibleLoanPayables.where((l) => !l.isPaidOff).toList();
+    _loanId = ed?.linkedLoanId ??
+        widget.targetLoanId ??
+        (activeLoans.isNotEmpty ? activeLoans.first.id : null);
+
+    // Exact CC / RDN / Bank destination routing.
     final defaultTo = widget.targetCcId ??
         (_mode == TxType.ccPayment
             ? _firstOfType(accounts, AccountType.cc)
@@ -118,30 +138,76 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 : _firstOfType(accounts, AccountType.bank));
     _toAccId = ed?.toAccountId ?? defaultTo;
 
+    final poolMasterId = st.activePoolMaster?.id;
+    final lastUsed = st.lastUsedAccountForMode(_mode);
+    final validLastUsed = (lastUsed != null &&
+            accounts.any((a) => a.id == lastUsed))
+        ? lastUsed
+        : null;
+    final firstPooled = st.visiblePooledAccounts.isNotEmpty
+        ? st.visiblePooledAccounts.first.id
+        : null;
+
     if (ed != null) {
       _fromAccId = ed.accountId;
     } else if (_mode == TxType.ccPayment && _toAccId != null) {
       final cc = st.accountById(_toAccId!);
       _fromAccId = cc?.defaultFundingAccountId ??
+          validLastUsed ??
+          poolMasterId ??
           _firstOfType(accounts, AccountType.bank) ??
           accounts.first.id;
-    } else if (_mode == TxType.expense) {
-      _fromAccId = _firstOfIdOrType(accounts, 'cc_bri', AccountType.bank);
-    } else if (_mode == TxType.income) {
-      _fromAccId = _firstOfIdOrType(accounts, 'mandiri', AccountType.bank);
+    } else if (_mode == TxType.rdnWithdrawal) {
+      _fromAccId = _firstOfType(accounts, AccountType.rdn) ??
+          _firstOfType(accounts, AccountType.bank) ??
+          accounts.first.id;
+      _toAccId = poolMasterId ??
+          firstPooled ??
+          _firstOfType(accounts, AccountType.bank);
+    } else if (_mode == TxType.loanPayment) {
+      _fromAccId = validLastUsed ??
+          poolMasterId ??
+          firstPooled ??
+          _firstOfType(accounts, AccountType.bank) ??
+          accounts.first.id;
+    } else if (_mode == TxType.expense || _mode.isInflow) {
+      _fromAccId = validLastUsed ??
+          poolMasterId ??
+          firstPooled ??
+          _firstOfType(accounts, AccountType.bank) ??
+          accounts.first.id;
     } else {
-      _fromAccId = _firstOfIdOrType(accounts, 'krom', AccountType.bank);
+      _fromAccId = validLastUsed ??
+          firstPooled ??
+          _firstOfType(accounts, AccountType.bank) ??
+          accounts.first.id;
     }
 
+    int initPrincipal = ed?.principalIdr ?? 0;
+    int initInterest = ed?.interestIdr ?? 0;
     if (ed != null) {
       _expr = ed.amountIdr.toString();
     } else if (_mode == TxType.ccPayment && widget.targetCcId != null) {
       final stmt = cNow.positions[widget.targetCcId!]?.statementDebtIdr ?? 0;
       _expr = stmt > 0 ? stmt.toString() : '';
+    } else if (_mode == TxType.loanPayment && _loanId != null) {
+      final loanPos = cNow.loanPositions[_loanId!];
+      final loan = loanPos?.loan;
+      final suggested = loan != null
+          ? (loan.monthlyPaymentIdr > 0
+              ? (loan.monthlyPaymentIdr < loanPos!.remainingPrincipalIdr
+                  ? loan.monthlyPaymentIdr
+                  : loanPos.remainingPrincipalIdr)
+              : loanPos!.remainingPrincipalIdr)
+          : 0;
+      _expr = suggested > 0 ? suggested.toString() : '';
+      initPrincipal = suggested;
+      initInterest = 0;
     } else {
       _expr = '';
     }
 
+    _sourceTag = ed?.paymentSourceTag;
     _catId = ed?.categoryId ??
         CsvDedupeEngine.autoCategorize(
           merchant: '',
@@ -152,10 +218,15 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     _scope = ed?.ownerScope ?? OwnerScope.personal;
     _visibility = ed?.visibility ?? RecordVisibility.shared;
 
+    final selectedLoan = _loanId != null
+        ? st.visibleLoanPayables.where((l) => l.id == _loanId).firstOrNull
+        : null;
     final initMerch = ed?.merchant ??
         (_mode == TxType.ccPayment && widget.targetCcId != null
             ? 'Pay ${st.accountById(widget.targetCcId!)?.name ?? 'CC'}'
-            : '');
+            : _mode == TxType.loanPayment && selectedLoan != null
+                ? 'Pay ${selectedLoan.name}'
+                : '');
     _merchCtrl = TextEditingController(text: initMerch);
     _noteCtrl = TextEditingController(text: ed?.note ?? '');
     _feeCtrl = TextEditingController(
@@ -163,11 +234,23 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
           ? IdrFormatters.formatInt(ed.feeIdr)
           : '',
     );
+    _principalCtrl = TextEditingController(
+      text: initPrincipal > 0 ? IdrFormatters.formatInt(initPrincipal) : '',
+    );
+    _interestCtrl = TextEditingController(
+      text: initInterest > 0 ? IdrFormatters.formatInt(initInterest) : '',
+    );
 
     _useSplit = ed != null && ed.splits.length > 1;
+    final splitFallback = accounts
+            .where((a) => a.id != _fromAccId && a.accountType.isLiquid)
+            .firstOrNull
+            ?.id ??
+        _firstOfType(accounts, AccountType.ewallet) ??
+        accounts.first.id;
     _split2AccId = (ed != null && ed.splits.length > 1)
         ? ed.splits.first.accountId
-        : _firstOfIdOrType(accounts, 'gplay', AccountType.ewallet);
+        : splitFallback;
     _split2AmtCtrl = TextEditingController(
       text: (ed != null && ed.splits.length > 1)
           ? IdrFormatters.formatInt(ed.splits.first.amountIdr)
@@ -181,6 +264,8 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     _noteCtrl.dispose();
     _feeCtrl.dispose();
     _split2AmtCtrl.dispose();
+    _principalCtrl.dispose();
+    _interestCtrl.dispose();
     super.dispose();
   }
 
@@ -191,13 +276,6 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     return list.isNotEmpty ? list.first.id : null;
   }
 
-  String _firstOfIdOrType(List<Account> list, String id, AccountType fallback) {
-    for (final a in list) {
-      if (a.id == id) return a.id;
-    }
-    return _firstOfType(list, fallback) ?? list.first.id;
-  }
-
   bool get _needsTo =>
       _mode == TxType.transfer ||
       _mode == TxType.spouseTransfer ||
@@ -205,16 +283,28 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       _mode == TxType.investmentFunding ||
       _mode == TxType.rdnWithdrawal;
 
+  bool get _supportsFee => _needsTo || _mode == TxType.loanPayment;
+
+  bool get _supportsSourceTag =>
+      _mode == TxType.expense ||
+      _mode.isInflow ||
+      _mode == TxType.loanPayment;
+
   List<Account> _fromList() {
     final active = widget.store.snapshot.accounts
         .where((a) => !a.isArchived && a.accountType != AccountType.fixedAsset)
         .toList();
-    if (_mode == TxType.ccPayment) {
+    if (_mode == TxType.ccPayment || _mode == TxType.loanPayment) {
       return active
           .where((a) =>
               a.accountType == AccountType.bank ||
-              a.accountType == AccountType.ewallet)
+              a.accountType == AccountType.ewallet ||
+              a.accountType == AccountType.cash)
           .toList();
+    }
+    if (_mode == TxType.rdnWithdrawal) {
+      final rdn = active.where((a) => a.accountType == AccountType.rdn).toList();
+      return rdn.isNotEmpty ? rdn : active;
     }
     return active.where((a) => a.accountType != AccountType.loan).toList();
   }
@@ -228,6 +318,11 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     }
     if (_mode == TxType.investmentFunding) {
       return active.where((a) => a.accountType == AccountType.rdn).toList();
+    }
+    if (_mode == TxType.rdnWithdrawal) {
+      return active
+          .where((a) => a.accountType.isLiquid && a.id != _fromAccId)
+          .toList();
     }
     return active.where((a) => a.id != _fromAccId).toList();
   }
@@ -346,9 +441,57 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       }
     }
 
-    final feeIdr = _needsTo
+    final feeIdr = _supportsFee
         ? IdrFormatters.readFormattedInt(_feeCtrl.text)
         : 0;
+
+    // Loan Payment: delegate to atomic repository method with Principal + Interest split.
+    if (_mode == TxType.loanPayment && widget.editing == null) {
+      final activeLoans = widget.store.visibleLoanPayables
+          .where((l) => !l.isPaidOff)
+          .toList();
+      final targetId = (_loanId != null &&
+              activeLoans.any((l) => l.id == _loanId))
+          ? _loanId
+          : (activeLoans.isNotEmpty ? activeLoans.first.id : null);
+      if (targetId == null) {
+        widget.onToast('Add a Loan / Payable first in Cash & Payables.');
+        return;
+      }
+      final interest = IdrFormatters.readFormattedInt(_interestCtrl.text);
+      final rawPrincipal = IdrFormatters.readFormattedInt(_principalCtrl.text);
+      final principal = rawPrincipal > 0 ? rawPrincipal : (amt - interest);
+      if (principal < 0 || interest < 0 || principal + interest != amt) {
+        widget.onToast(
+          'Principal (${IdrFormatters.formatRp(principal)}) + Interest (${IdrFormatters.formatRp(interest)}) must equal ${IdrFormatters.formatRp(amt)}.',
+        );
+        return;
+      }
+      final loan = activeLoans.firstWhere((l) => l.id == targetId);
+      final tx = await widget.store.recordLoanPayment(
+        loanId: targetId,
+        fromAccountId: _fromAccId,
+        amountIdr: amt,
+        principalIdr: principal,
+        interestIdr: interest,
+        feeIdr: feeIdr,
+        txDate: _dateIso,
+        merchant: _merchCtrl.text.trim().isNotEmpty
+            ? _merchCtrl.text.trim()
+            : 'Pay ${loan.name}',
+        note: _noteCtrl.text.trim(),
+        paymentSourceTag: _sourceTag,
+        visibility: _visibility,
+      );
+      widget.store.rememberAccountForMode(_mode, _fromAccId);
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      widget.onToast(
+        'Paid ${loan.name} (${IdrFormatters.formatRp(amt)})',
+        onUndo: () => widget.store.deleteTransaction(tx),
+      );
+      return;
+    }
 
     final nowTs = widget.store.clock.nowIsoTimestamp();
     final txId = widget.editing?.id ?? UuidV7.generate();
@@ -388,14 +531,28 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 ? 'Pay CC'
                 : _mode == TxType.spouseTransfer
                     ? 'Spouse Transfer'
-                    : 'Transfer')
-            : catObj.name);
+                    : _mode == TxType.rdnWithdrawal
+                        ? 'RDN Withdrawal'
+                        : _mode == TxType.investmentFunding
+                            ? 'Fund RDN'
+                            : 'Transfer')
+            : _mode == TxType.dividend
+                ? 'Dividend'
+                : _mode == TxType.p2pYield
+                    ? 'P2P Yield'
+                    : catObj.name);
 
     final compactId = txId.replaceAll('-', '');
     final refSuffix = compactId.length >= 10
         ? compactId.substring(compactId.length - 10).toUpperCase()
         : compactId.toUpperCase();
     final actorName = widget.store.effectiveActorName;
+    final loanPrincipal = _mode == TxType.loanPayment
+        ? IdrFormatters.readFormattedInt(_principalCtrl.text)
+        : (widget.editing?.principalIdr ?? 0);
+    final loanInterest = _mode == TxType.loanPayment
+        ? IdrFormatters.readFormattedInt(_interestCtrl.text)
+        : (widget.editing?.interestIdr ?? 0);
     final entry = LedgerTransaction(
       id: txId,
       txDate: _dateIso,
@@ -412,6 +569,12 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       sourceHash: widget.editing?.sourceHash,
       linkedCicilanId: widget.editing?.linkedCicilanId,
       installmentNo: widget.editing?.installmentNo,
+      linkedLoanId:
+          _mode == TxType.loanPayment ? _loanId : widget.editing?.linkedLoanId,
+      linkedAssetId: widget.editing?.linkedAssetId,
+      paymentSourceTag: _supportsSourceTag ? _sourceTag : null,
+      principalIdr: loanPrincipal,
+      interestIdr: loanInterest,
       ownerScope: _scope,
       isUntraced: widget.editing?.isUntraced ?? false,
       isReconciled: widget.editing?.isReconciled ?? false,
@@ -429,6 +592,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
 
     final prevBackup = widget.editing;
     await widget.store.saveTransaction(entry);
+    widget.store.rememberAccountForMode(_mode, _fromAccId);
     if (!mounted) return;
     Navigator.of(context).pop();
     if (prevBackup != null) {
@@ -458,9 +622,9 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
 
   int _modeSlotIndex() {
     if (_mode == TxType.expense) return 0;
-    if (_mode == TxType.income) return 1;
-    if (_mode == TxType.ccPayment) return 3;
-    return 2; // transfer | spouseTransfer | investmentFunding
+    if (_mode.isInflow) return 1; // income | dividend | p2pYield
+    if (_mode == TxType.ccPayment || _mode == TxType.loanPayment) return 3;
+    return 2; // transfer | spouseTransfer | investmentFunding | rdnWithdrawal
   }
 
   void _selectMode(TxType next) {
@@ -472,28 +636,70 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         txType: _mode,
         categories: widget.store.snapshot.categories,
       );
+      final active =
+          widget.store.snapshot.accounts.where((a) => !a.isArchived).toList();
+      final poolMasterId = widget.store.activePoolMaster?.id;
+      final firstPooled = widget.store.visiblePooledAccounts.isNotEmpty
+          ? widget.store.visiblePooledAccounts.first.id
+          : null;
+      final remembered = widget.store.lastUsedAccountForMode(_mode);
+      final validRemembered =
+          (remembered != null && active.any((a) => a.id == remembered))
+              ? remembered
+              : null;
+
       if (_mode == TxType.ccPayment) {
-        _toAccId = widget.targetCcId ??
-            _firstOfType(widget.store.snapshot.accounts, AccountType.cc);
+        _toAccId = widget.targetCcId ?? _firstOfType(active, AccountType.cc);
         final cc =
             _toAccId != null ? widget.store.accountById(_toAccId!) : null;
         final fundId = cc?.defaultFundingAccountId;
-        if (fundId != null &&
-            widget.store.snapshot.accounts
-                .any((a) => a.id == fundId && !a.isArchived)) {
+        if (fundId != null && active.any((a) => a.id == fundId)) {
           _fromAccId = fundId;
         }
+      } else if (_mode == TxType.loanPayment) {
+        final activeLoans = widget.store.visibleLoanPayables
+            .where((l) => !l.isPaidOff)
+            .toList();
+        _loanId ??= activeLoans.isNotEmpty ? activeLoans.first.id : null;
+        _fromAccId = validRemembered ??
+            poolMasterId ??
+            firstPooled ??
+            _firstOfType(active, AccountType.bank) ??
+            _fromAccId;
+        if (_loanId != null) {
+          final pos = widget.store.computed.loanPositions[_loanId!];
+          final loan = pos?.loan;
+          if (loan != null && _expr.isEmpty) {
+            final suggested = loan.monthlyPaymentIdr > 0
+                ? (loan.monthlyPaymentIdr < pos!.remainingPrincipalIdr
+                    ? loan.monthlyPaymentIdr
+                    : pos.remainingPrincipalIdr)
+                : pos!.remainingPrincipalIdr;
+            if (suggested > 0) {
+              _expr = suggested.toString();
+              _principalCtrl.text = IdrFormatters.formatInt(suggested);
+              _interestCtrl.text = '';
+            }
+          }
+        }
       } else if (_mode == TxType.investmentFunding) {
-        _fromAccId = _firstOfIdOrType(
-          widget.store.snapshot.accounts,
-          'krom',
-          AccountType.bank,
-        );
-        _toAccId = _firstOfIdOrType(
-          widget.store.snapshot.accounts,
-          'rdn_bca',
-          AccountType.rdn,
-        );
+        _fromAccId = validRemembered ??
+            poolMasterId ??
+            firstPooled ??
+            _firstOfType(active, AccountType.bank) ??
+            _fromAccId;
+        _toAccId = _firstOfType(active, AccountType.rdn) ?? _toAccId;
+      } else if (_mode == TxType.rdnWithdrawal) {
+        _fromAccId = _firstOfType(active, AccountType.rdn) ?? _fromAccId;
+        _toAccId = poolMasterId ??
+            firstPooled ??
+            _firstOfType(active, AccountType.bank);
+      } else if (_mode == TxType.expense || _mode.isInflow) {
+        _fromAccId = validRemembered ??
+            poolMasterId ??
+            firstPooled ??
+            _firstOfType(active, AccountType.bank) ??
+            _fromAccId;
       }
     });
   }
@@ -511,12 +717,33 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         !toList.any((a) => a.id == _toAccId)) {
       _toAccId = toList.first.id;
     }
-    final cats = widget.store.snapshot.categories
+    if (fromList.isNotEmpty && !fromList.any((a) => a.id == _fromAccId)) {
+      _fromAccId = fromList.first.id;
+    }
+
+    // Strict CategoryGroup filtering (expense vs income).
+    final allUsableCats = widget.store.snapshot.categories
         .where((cat) =>
             !cat.isArchived &&
             cat.id != 'transfer' &&
             cat.id != 'reconcile')
         .toList();
+    final groupFiltered = _mode.isInflow
+        ? allUsableCats
+            .where((cat) => cat.categoryGroup == CategoryGroup.income)
+            .toList()
+        : allUsableCats
+            .where((cat) => cat.categoryGroup == CategoryGroup.expense)
+            .toList();
+    final cats = groupFiltered.isNotEmpty ? groupFiltered : allUsableCats;
+    if (!_needsTo &&
+        _mode != TxType.loanPayment &&
+        cats.isNotEmpty &&
+        !cats.any((cat) => cat.id == _catId)) {
+      _catId = cats.first.id;
+    }
+    final activeLoans =
+        widget.store.visibleLoanPayables.where((l) => !l.isPaidOff).toList();
     final split2List = widget.store.snapshot.accounts
         .where((a) =>
             !a.isArchived &&
@@ -666,19 +893,61 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
 
               // Fixed equal-width 4-slot sliding mode bar (ZERO horizontal scroll!)
               NaivesSegmentBar(
-                labels: const ['Spend', 'Income', 'Move', 'CC Pay'],
+                labels: const ['Spend', 'Income', 'Move', 'Pay'],
                 selectedIndex: modeSlot,
                 accentColor: amtColor,
                 height: 34,
                 onChanged: (idx) {
                   if (idx == 0) _selectMode(TxType.expense);
-                  if (idx == 1) _selectMode(TxType.income);
+                  if (idx == 1) {
+                    if (!_mode.isInflow) _selectMode(TxType.income);
+                  }
                   if (idx == 2) {
                     if (!isMoveGroup) _selectMode(TxType.transfer);
                   }
-                  if (idx == 3) _selectMode(TxType.ccPayment);
+                  if (idx == 3) {
+                    if (_mode != TxType.ccPayment &&
+                        _mode != TxType.loanPayment) {
+                      _selectMode(TxType.ccPayment);
+                    }
+                  }
                 },
               ),
+
+              if (_mode.isInflow) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final sub in const [
+                      (TxType.income, 'Income'),
+                      (TxType.dividend, 'Dividend'),
+                      (TxType.p2pYield, 'P2P Yield'),
+                    ])
+                      ChoiceChip(
+                        label: Text(
+                          sub.$2,
+                          style: NaivesTypography.uiText(
+                            context,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: _mode == sub.$1 ? c.sage : c.ink2,
+                          ),
+                        ),
+                        selected: _mode == sub.$1,
+                        selectedColor: c.sageBg,
+                        backgroundColor: c.elevated,
+                        side: BorderSide(
+                          color: _mode == sub.$1 ? c.sage : c.border,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        onSelected: (_) => _selectMode(sub.$1),
+                      ),
+                  ],
+                ),
+              ],
 
               if (isMoveGroup) ...[
                 const SizedBox(height: 8),
@@ -690,6 +959,42 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                       (TxType.transfer, 'Transfer'),
                       (TxType.spouseTransfer, 'Spouse'),
                       (TxType.investmentFunding, 'Invest RDN'),
+                      (TxType.rdnWithdrawal, 'RDN Withdraw'),
+                    ])
+                      ChoiceChip(
+                        label: Text(
+                          sub.$2,
+                          style: NaivesTypography.uiText(
+                            context,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: _mode == sub.$1 ? c.indigo : c.ink2,
+                          ),
+                        ),
+                        selected: _mode == sub.$1,
+                        selectedColor: c.indigoBg,
+                        backgroundColor: c.elevated,
+                        side: BorderSide(
+                          color: _mode == sub.$1 ? c.indigo : c.border,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        onSelected: (_) => _selectMode(sub.$1),
+                      ),
+                  ],
+                ),
+              ],
+
+              if (modeSlot == 3 &&
+                  (activeLoans.isNotEmpty || _mode == TxType.loanPayment)) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final sub in const [
+                      (TxType.ccPayment, 'Credit Card'),
+                      (TxType.loanPayment, 'Loan / Payable'),
                     ])
                       ChoiceChip(
                         label: Text(
@@ -809,6 +1114,102 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                             }
                           });
                         },
+                      ),
+                    ),
+                  ],
+                ),
+              ] else if (_mode == TxType.loanPayment) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: AccountDropdownField(
+                        accounts: fromList,
+                        selectedId: _fromAccId,
+                        positions: positions,
+                        masked: masked,
+                        label: 'From Account',
+                        compact: true,
+                        onSelected: (id) => setState(() => _fromAccId = id),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      child: Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 16,
+                        color: c.ink2,
+                      ),
+                    ),
+                    Expanded(
+                      child: Container(
+                        height: 48,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: c.inputBg,
+                          borderRadius: BorderRadius.circular(13),
+                          border: Border.all(color: c.borderStrong),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            isExpanded: true,
+                            value: activeLoans.any((l) => l.id == _loanId)
+                                ? _loanId
+                                : (activeLoans.isNotEmpty
+                                    ? activeLoans.first.id
+                                    : null),
+                            hint: Text(
+                              'No active loans',
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 11.5,
+                                color: c.ink3,
+                              ),
+                            ),
+                            items: activeLoans
+                                .map((l) => DropdownMenuItem(
+                                      value: l.id,
+                                      child: Text(
+                                        l.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: NaivesTypography.uiText(
+                                          context,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ))
+                                .toList(),
+                            onChanged: (id) {
+                              if (id == null) return;
+                              setState(() {
+                                _loanId = id;
+                                final pos =
+                                    widget.store.computed.loanPositions[id];
+                                final loan = pos?.loan;
+                                if (loan != null) {
+                                  final suggested =
+                                      loan.monthlyPaymentIdr > 0
+                                          ? (loan.monthlyPaymentIdr <
+                                                  pos!.remainingPrincipalIdr
+                                              ? loan.monthlyPaymentIdr
+                                              : pos.remainingPrincipalIdr)
+                                          : pos!.remainingPrincipalIdr;
+                                  if (suggested > 0) {
+                                    _expr = suggested.toString();
+                                    _principalCtrl.text =
+                                        IdrFormatters.formatInt(suggested);
+                                    _interestCtrl.text = '';
+                                  }
+                                  if (_merchCtrl.text.trim().isEmpty ||
+                                      _merchCtrl.text.startsWith('Pay ')) {
+                                    _merchCtrl.text = 'Pay ${loan.name}';
+                                  }
+                                }
+                              });
+                            },
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -938,7 +1339,14 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       onPressed: () => setState(() => _useSplit = !_useSplit),
                     ),
-                  if (!_needsTo)
+                  if (_supportsSourceTag)
+                    PaymentSourceTagDropdownField(
+                      tags: widget.store.availablePaymentSourceTags,
+                      selectedTag: _sourceTag,
+                      compact: true,
+                      onSelected: (tag) => setState(() => _sourceTag = tag),
+                    ),
+                  if (!_needsTo && _mode != TxType.loanPayment)
                     ActionChip(
                       label: Text(
                         'Scope: ${_scope.dbValue}',
@@ -1035,7 +1443,66 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 ),
               ],
 
-              if (_needsTo) ...[
+              if (_mode == TxType.loanPayment) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: c.elevated,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: c.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _principalCtrl,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [IdrThousandsInputFormatter()],
+                          decoration: const InputDecoration(
+                            labelText: 'Principal (Rp)',
+                            isDense: true,
+                          ),
+                          onChanged: (txt) {
+                            final p = IdrFormatters.readFormattedInt(txt);
+                            final total =
+                                IdrFormatters.evalCalculatorExpression(_expr);
+                            if (total >= p && p >= 0) {
+                              _interestCtrl.text = total - p > 0
+                                  ? IdrFormatters.formatInt(total - p)
+                                  : '';
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _interestCtrl,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [IdrThousandsInputFormatter()],
+                          decoration: const InputDecoration(
+                            labelText: 'Interest (Rp)',
+                            isDense: true,
+                          ),
+                          onChanged: (txt) {
+                            final i = IdrFormatters.readFormattedInt(txt);
+                            final total =
+                                IdrFormatters.evalCalculatorExpression(_expr);
+                            if (total >= i && i >= 0) {
+                              _principalCtrl.text = total - i > 0
+                                  ? IdrFormatters.formatInt(total - i)
+                                  : '';
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              if (_supportsFee) ...[
                 const SizedBox(height: 8),
                 TextField(
                   controller: _feeCtrl,

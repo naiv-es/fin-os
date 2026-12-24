@@ -2617,9 +2617,17 @@ class NaivesRepository {
         : (cleaned.length > 24 ? cleaned.substring(0, 24) : cleaned);
     final poolId = 'cash_pool_$suffix';
 
+    const poolAnchorDate = '2020-01-01';
     final existingById = await getRawEntityRow('accounts', poolId);
     if (existingById != null && existingById['deleted_at_ms'] == null) {
-      return Account.fromMap(existingById);
+      final acc = Account.fromMap(existingById);
+      if (acc.openingBalanceIdr == 0 &&
+          acc.openingBalanceDate.compareTo(poolAnchorDate) > 0) {
+        final healed = acc.copyWith(openingBalanceDate: poolAnchorDate);
+        await upsertAccount(healed);
+        return healed;
+      }
+      return acc;
     }
 
     final existingMasters = await driftDb.queryMaps(
@@ -2632,7 +2640,14 @@ class NaivesRepository {
           rowOwner == null ||
           rowOwner.isEmpty ||
           rowOwner == effectiveOwner) {
-        return Account.fromMap(row);
+        final acc = Account.fromMap(row);
+        if (acc.openingBalanceIdr == 0 &&
+            acc.openingBalanceDate.compareTo(poolAnchorDate) > 0) {
+          final healed = acc.copyWith(openingBalanceDate: poolAnchorDate);
+          await upsertAccount(healed);
+          return healed;
+        }
+        return acc;
       }
     }
 
@@ -2643,7 +2658,7 @@ class NaivesRepository {
       institution: 'Pooled Cash',
       accountType: AccountType.cash,
       openingBalanceIdr: 0,
-      openingBalanceDate: clock.todayIso(),
+      openingBalanceDate: poolAnchorDate,
       ownerScope: OwnerScope.personal,
       isInCashPool: true,
       isPoolMaster: true,
@@ -3144,4 +3159,139 @@ class NaivesRepository {
       );
     });
   }
+
+  /// Atomic 30-second Main Cash Pool checkpoint reconciliation.
+  /// Stamps `last_reconciled_at` + `last_reconciled_balance_idr` across all
+  /// pooled accounts in [actualBalancesByAccountId], and posts ONE audited
+  /// `reconciliation_adj` drift transaction on [poolMaster] when total drift != 0.
+  Future<LedgerTransaction?> recordPoolCheckpoint({
+    required Account poolMaster,
+    required int bookTotalPoolIdr,
+    required int actualTotalPoolIdr,
+    Map<String, int> actualBalancesByAccountId = const {},
+    String note = '',
+  }) async {
+    final nowTs = clock.nowIsoTimestamp();
+    final today = clock.todayIso();
+    final drift = actualTotalPoolIdr - bookTotalPoolIdr;
+    LedgerTransaction? adjTx;
+
+    await driftDb.transaction(() async {
+      final masterRaw = await getRawEntityRow('accounts', poolMaster.id);
+      final masterMs = _nextCausalUtcMs(
+        (masterRaw?['updated_at_ms'] as num?)?.toInt() ?? poolMaster.updatedAtMs,
+      );
+      final updBy =
+          _ownerUserId ?? poolMaster.updatedByUserId ?? poolMaster.ownerUserId;
+      final updName = _actorDisplayName.isNotEmpty
+          ? _actorDisplayName
+          : poolMaster.updatedByName;
+
+      if (drift != 0) {
+        final isPos = drift > 0;
+        final tx = LedgerTransaction(
+          id: UuidV7.generate(timestampMs: masterMs),
+          txDate: today,
+          txType: TxType.reconciliationAdj,
+          accountId: poolMaster.id,
+          amountIdr: drift.abs(),
+          categoryId: 'reconcile',
+          merchant: 'Pool Checkpoint Drift',
+          note: '${isPos ? '[+]' : '[-]'} ${note.isEmpty ? '30s pooled cash checkpoint' : note}'
+              .trim(),
+          refNo: isPos ? 'POOL_RECON_POS' : 'POOL_RECON_NEG',
+          source: TxSource.reconciliation,
+          isUntraced: true,
+          isReconciled: true,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          householdId: poolMaster.householdId ?? _householdId,
+          ownerUserId: _ownerUserId ?? poolMaster.ownerUserId,
+          visibility: poolMaster.visibility,
+          createdByUserId: _ownerUserId ?? poolMaster.ownerUserId,
+          createdByName: _actorDisplayName,
+          updatedByUserId: _ownerUserId ?? poolMaster.ownerUserId,
+          updatedByName: _actorDisplayName,
+          updatedAtMs: masterMs,
+        );
+        await driftDb.insertIgnoreRow('transactions', tx.toDbMap());
+        await _enqueuePendingOp(
+          entityTable: 'transactions',
+          entityId: tx.id,
+          opType: PendingOpType.upsert,
+          payload: tx.toJsonMap(),
+          updatedAtMs: masterMs,
+          householdId: tx.householdId,
+          ownerUserId: tx.ownerUserId,
+        );
+        adjTx = tx;
+      }
+
+      // Stamp last reconciled checkpoint on every pooled account included in the check.
+      final targetIds = <String>{
+        poolMaster.id,
+        ...actualBalancesByAccountId.keys,
+      };
+      for (final accId in targetIds) {
+        final raw = await getRawEntityRow('accounts', accId);
+        if (raw == null || raw['deleted_at_ms'] != null) continue;
+        final acc = Account.fromMap(raw);
+        final accMs = _nextCausalUtcMs(acc.updatedAtMs);
+        final stampBal = actualBalancesByAccountId.containsKey(accId)
+            ? actualBalancesByAccountId[accId]
+            : (accId == poolMaster.id ? actualTotalPoolIdr : acc.lastReconciledBalanceIdr);
+        final updatedAcc = acc.copyWith(
+          lastReconciledAt: today,
+          lastReconciledBalanceIdr: stampBal,
+          updatedAt: nowTs,
+          updatedAtMs: accMs,
+          updatedByUserId: _ownerUserId ?? acc.updatedByUserId ?? acc.ownerUserId,
+          updatedByName:
+              _actorDisplayName.isNotEmpty ? _actorDisplayName : acc.updatedByName,
+        );
+        await driftDb.upsertRow('accounts', 'id', accId, updatedAcc.toMap());
+        await _enqueuePendingOp(
+          entityTable: 'accounts',
+          entityId: accId,
+          opType: PendingOpType.upsert,
+          payload: updatedAcc.toMap(),
+          updatedAtMs: accMs,
+          householdId: updatedAcc.householdId,
+          ownerUserId: updatedAcc.ownerUserId,
+        );
+      }
+
+      final rlog = ReconciliationLog(
+        id: UuidV7.generate(timestampMs: masterMs),
+        accountId: poolMaster.id,
+        checkedAt: nowTs,
+        bookBalanceIdr: bookTotalPoolIdr,
+        actualBalanceIdr: actualTotalPoolIdr,
+        driftIdr: drift,
+        adjustmentTxId: adjTx?.id,
+        note: note.isEmpty ? '30s pooled cash checkpoint' : note,
+        householdId: poolMaster.householdId ?? _householdId,
+        ownerUserId: _ownerUserId ?? poolMaster.ownerUserId,
+        visibility: poolMaster.visibility,
+        createdByUserId: _ownerUserId ?? poolMaster.ownerUserId,
+        createdByName: _actorDisplayName,
+        updatedByUserId: updBy,
+        updatedByName: updName,
+        updatedAtMs: masterMs,
+      );
+      await driftDb.upsertRow('reconciliation_logs', 'id', rlog.id, rlog.toMap());
+      await _enqueuePendingOp(
+        entityTable: 'reconciliation_logs',
+        entityId: rlog.id,
+        opType: PendingOpType.upsert,
+        payload: rlog.toMap(),
+        updatedAtMs: masterMs,
+        householdId: rlog.householdId,
+        ownerUserId: rlog.ownerUserId,
+      );
+    });
+
+    return adjTx;
+  }
 }
+

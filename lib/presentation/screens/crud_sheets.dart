@@ -129,6 +129,7 @@ Future<void> showAccountCrudSheet(
     text: (editing?.dueDay ?? 5).toString(),
   );
   var type = editing?.accountType ?? AccountType.bank;
+  var isInCashPool = editing?.isInCashPool ?? type.isLiquid;
   var openDate = editing?.openingBalanceDate ?? store.clock.todayIso();
   var fundAccId = editing?.defaultFundingAccountId;
   var visibility = editing?.visibility ?? RecordVisibility.shared;
@@ -208,7 +209,16 @@ Future<void> showAccountCrudSheet(
                                   ))
                               .toList(),
                           onChanged: (v) {
-                            if (v != null) setState(() => type = v);
+                            if (v != null) {
+                              setState(() {
+                                type = v;
+                                if (!v.isLiquid) {
+                                  isInCashPool = false;
+                                } else if (editing == null) {
+                                  isInCashPool = true;
+                                }
+                              });
+                            }
                           },
                         ),
                       ),
@@ -261,25 +271,56 @@ Future<void> showAccountCrudSheet(
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Row(
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
                         'Visibility:',
                         style: TextStyle(fontSize: 11.5, color: c.ink2),
                       ),
-                      const SizedBox(width: 8),
                       for (final v in RecordVisibility.values)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ChoiceChip(
-                            label: Text(v.label, style: const TextStyle(fontSize: 11)),
-                            selected: visibility == v,
-                            onSelected: (_) => setState(() => visibility = v),
-                            visualDensity: VisualDensity.compact,
+                        ChoiceChip(
+                          label: Text(
+                            v.label,
+                            style: const TextStyle(fontSize: 11),
                           ),
+                          selected: visibility == v,
+                          onSelected: (_) => setState(() => visibility = v),
+                          visualDensity: VisualDensity.compact,
                         ),
                     ],
                   ),
+                  if (type.isLiquid) ...[
+                    const SizedBox(height: 6),
+                    Material(
+                      type: MaterialType.transparency,
+                      child: SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(
+                          'Include in Main Cash Pool',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.ink,
+                          ),
+                        ),
+                        subtitle: Text(
+                          (editing?.isPoolMaster ?? false)
+                              ? 'Primary pool master account'
+                              : 'Turn off for protected reserves (emergency / sinking fund).',
+                          style: TextStyle(fontSize: 10.5, color: c.ink2),
+                        ),
+                        value: (editing?.isPoolMaster ?? false) || isInCashPool,
+                        activeThumbColor: c.sage,
+                        onChanged: (editing?.isPoolMaster ?? false)
+                            ? null
+                            : (v) => setState(() => isInCashPool = v),
+                      ),
+                    ),
+                  ],
                   if (type == AccountType.cc) ...[
                     const SizedBox(height: 8),
                     Row(
@@ -420,6 +461,9 @@ Future<void> showAccountCrudSheet(
                               lastReconciledBalanceIdr:
                                   editing?.lastReconciledBalanceIdr,
                               isArchived: editing?.isArchived ?? false,
+                              isInCashPool: (editing?.isPoolMaster ?? false) ||
+                                  (type.isLiquid && isInCashPool),
+                              isPoolMaster: editing?.isPoolMaster ?? false,
                               sortOrder: editing?.sortOrder ?? 50,
                               createdAt: editing?.createdAt ?? nowTs,
                               updatedAt: nowTs,
