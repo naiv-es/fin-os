@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,6 +13,7 @@ import '../state/naives_store.dart';
 import '../theme/kakeibo_canvas.dart';
 import '../theme/naives_theme.dart';
 import '../theme/naives_typography.dart';
+import '../theme/web_safe_area.dart';
 import '../widgets/kakeibo_pickers.dart';
 import '../widgets/naives_wordmark.dart';
 import 'cash_tab.dart';
@@ -20,10 +25,10 @@ import 'reconcile_sheet.dart';
 import 'splash_screen.dart';
 import 'tools_tab.dart';
 
-/// Main Naives Accountant v5.0 "Tokyo Kakeibo" Shell:
+/// Main Naives Accountant v5.5 "Tokyo Kakeibo" Shell:
 /// - `KakeiboCanvas` with Washi dot-grid + kozo grain / Sumi lens-tinted ambient wash
-/// - Fixed `56dp` header: persona avatar + `LensDropdownPill` | `USD` FX pill + `44x44` Eye + Theme
-/// - 5-slot ergonomic bottom dock with sliding top indicator & `48dp` center `+` button
+/// - Fixed `56dp` header extending edge-to-edge behind Dynamic Island (`barBg`)
+/// - 5-slot ergonomic bottom dock extending edge-to-edge behind Home Indicator (`barBg`)
 class NaivesShell extends StatefulWidget {
   const NaivesShell({super.key, required this.store});
 
@@ -34,21 +39,50 @@ class NaivesShell extends StatefulWidget {
 }
 
 class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
+  WebSafeAreaInsets _webInsets = readWebSafeAreaInsets();
+  final List<Timer> _webInsetTimers = [];
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (kIsWeb) {
+      for (final ms in const [300, 900]) {
+        _webInsetTimers.add(
+          Timer(Duration(milliseconds: ms), _refreshWebInsets),
+        );
+      }
+    }
   }
 
   @override
   void dispose() {
+    for (final t in _webInsetTimers) {
+      t.cancel();
+    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _refreshWebInsets() {
+    if (!kIsWeb || !mounted) return;
+    final next = readWebSafeAreaInsets();
+    if (next != _webInsets) {
+      setState(() => _webInsets = next);
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (kIsWeb) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _refreshWebInsets());
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (kIsWeb) _refreshWebInsets();
       widget.store.onAppResumed();
     }
   }
@@ -77,6 +111,14 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
     String? targetCcId,
     String? targetLoanId,
   }) {
+    if (widget.store.isReadOnlyPartnerView && editing == null) {
+      _showToast(widget.store.partnerReadOnlyMessage);
+      return;
+    }
+    if (editing != null && !widget.store.canEditTransaction(editing)) {
+      _showToast(widget.store.partnerReadOnlyMessage);
+      return;
+    }
     showQuickRecordSheet(
       context,
       store: widget.store,
@@ -220,6 +262,10 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                 presetType: presetType,
                 targetCcId: targetCcId,
               ),
+              onOpenLoanPayment: (loanId) => _openQuickRecord(
+                presetType: TxType.loanPayment,
+                targetLoanId: loanId,
+              ),
             ),
           1 => CashTab(
               store: st,
@@ -235,91 +281,98 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
             ),
         };
 
+        final mediaPad = MediaQuery.paddingOf(context);
+        final effectiveTop = math.max(mediaPad.top, _webInsets.top);
+        var effectiveBottom = math.max(mediaPad.bottom, _webInsets.bottom);
+        if (_webInsets.isIosStandalone &&
+            effectiveBottom == 0 &&
+            _webInsets.screenH >= 800) {
+          effectiveBottom = 20.0;
+        }
+
         return Scaffold(
           backgroundColor: c.canvas,
           body: KakeiboCanvas(
             ambientTint: lensAccent,
             child: Column(
               children: [
-                // Fixed 56dp Minimalist Header
+                // Fixed 56dp Minimalist Header (background extends behind Dynamic Island)
                 Container(
                   color: c.barBg,
-                  child: SafeArea(
-                    bottom: false,
-                    child: Container(
-                      height: 56,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        border: Border(bottom: BorderSide(color: c.border)),
-                      ),
-                      child: Row(
-                        children: [
-                          GestureDetector(
-                            onTap: st.openSplash,
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: Container(
-                                width: 34,
-                                height: 34,
-                                decoration: BoxDecoration(
-                                  color: c.elevated,
-                                  border: Border.all(
-                                    color: lensAccent.withValues(alpha: 0.55),
-                                  ),
-                                  borderRadius: BorderRadius.circular(10),
+                  padding: EdgeInsets.only(top: effectiveTop),
+                  child: Container(
+                    height: 56,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      border: Border(bottom: BorderSide(color: c.border)),
+                    ),
+                    child: Row(
+                      children: [
+                        GestureDetector(
+                          onTap: st.openSplash,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: c.elevated,
+                                border: Border.all(
+                                  color: lensAccent.withValues(alpha: 0.55),
                                 ),
-                                child: NaivesLensAvatar(
-                                  persona: st.activeMascotPersona,
-                                  size: 34,
-                                ),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: NaivesLensAvatar(
+                                persona: st.activeMascotPersona,
+                                size: 34,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: LensDropdownPill(
-                                activeLens: st.activeLens,
-                                selfName: st.identity.selfName,
-                                partnerName: st.identity.partnerName,
-                                onChanged: st.setLens,
-                              ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: LensDropdownPill(
+                              activeLens: st.activeLens,
+                              selfName: st.identity.selfName,
+                              partnerName: st.identity.partnerName,
+                              onChanged: st.setLens,
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          _FxHeaderPill(
-                            usdIdr: st.settings.usdIdr,
-                            onTap: () => showFxRateSheet(
-                              context,
-                              store: st,
-                              onToast: _showToast,
-                            ),
+                        ),
+                        const SizedBox(width: 6),
+                        _FxHeaderPill(
+                          usdIdr: st.settings.usdIdr,
+                          onTap: () => showFxRateSheet(
+                            context,
+                            store: st,
+                            onToast: _showToast,
                           ),
-                          const SizedBox(width: 2),
-                          _HeaderIconBtn(
-                            icon: st.settings.privacyMode
-                                ? Icons.visibility_off_outlined
-                                : Icons.visibility_outlined,
-                            tooltip: 'Toggle Privacy Mask',
-                            active: st.settings.privacyMode,
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              st.togglePrivacy();
-                            },
-                          ),
-                          _HeaderIconBtn(
-                            icon: st.settings.isSumiDark
-                                ? Icons.light_mode_outlined
-                                : Icons.contrast_rounded,
-                            tooltip: 'Toggle Sumi Dark / Washi Light',
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              st.toggleTheme();
-                            },
-                          ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 2),
+                        _HeaderIconBtn(
+                          icon: st.settings.privacyMode
+                              ? Icons.visibility_off_outlined
+                              : Icons.visibility_outlined,
+                          tooltip: 'Toggle Privacy Mask',
+                          active: st.settings.privacyMode,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            st.togglePrivacy();
+                          },
+                        ),
+                        _HeaderIconBtn(
+                          icon: st.settings.isSumiDark
+                              ? Icons.light_mode_outlined
+                              : Icons.contrast_rounded,
+                          tooltip: 'Toggle Sumi Dark / Washi Light',
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            st.toggleTheme();
+                          },
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -330,83 +383,96 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
             ),
           ),
 
-          // Ergonomic 5-Slot Bottom Navigation Dock
+          // Ergonomic 5-Slot Bottom Navigation Dock (extends behind Home Indicator)
           bottomNavigationBar: Container(
+            padding: EdgeInsets.only(bottom: effectiveBottom),
             decoration: BoxDecoration(
               color: c.barBg,
               border: Border(top: BorderSide(color: c.border)),
             ),
-            child: SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                child: SizedBox(
-                  height: 52,
-                  child: Row(
-                    children: [
-                      _NavSlot(
-                        icon: Icons.donut_large_outlined,
-                        label: 'Overview',
-                        active: st.tabIndex == 0,
-                        accent: lensAccent,
-                        onTap: () => st.setTab(0),
-                      ),
-                      _NavSlot(
-                        icon: Icons.account_balance_wallet_outlined,
-                        label: 'Cash',
-                        active: st.tabIndex == 1,
-                        accent: lensAccent,
-                        onTap: () => st.setTab(1),
-                      ),
-                      Expanded(
-                        child: Center(
-                          heightFactor: 1.0,
-                          child: Semantics(
-                            button: true,
-                            label: 'Quick Record',
-                            child: KakeiboPressScale(
-                              scale: 0.94,
-                              onTap: () => _openQuickRecord(),
-                              child: Container(
-                                width: 48,
-                                height: 48,
-                                decoration: BoxDecoration(
-                                  color: c.sage,
-                                  borderRadius: BorderRadius.circular(15),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: c.sage.withValues(alpha: 0.25),
-                                      blurRadius: 10,
-                                      offset: const Offset(0, 3),
-                                    ),
-                                  ],
-                                ),
-                                child: Icon(
-                                  Icons.add_rounded,
-                                  size: 26,
-                                  color: c.onPrimary,
-                                ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              child: SizedBox(
+                height: 52,
+                child: Row(
+                  children: [
+                    _NavSlot(
+                      icon: Icons.donut_large_outlined,
+                      label: 'Overview',
+                      active: st.tabIndex == 0,
+                      accent: lensAccent,
+                      onTap: () => st.setTab(0),
+                    ),
+                    _NavSlot(
+                      icon: Icons.account_balance_wallet_outlined,
+                      label: 'Cash',
+                      active: st.tabIndex == 1,
+                      accent: lensAccent,
+                      onTap: () => st.setTab(1),
+                    ),
+                    Expanded(
+                      child: Center(
+                        heightFactor: 1.0,
+                        child: Semantics(
+                          button: true,
+                          label: st.isReadOnlyPartnerView
+                              ? 'Quick Record locked (read-only partner view)'
+                              : 'Quick Record',
+                          child: KakeiboPressScale(
+                            scale: 0.94,
+                            onTap: () => _openQuickRecord(),
+                            child: Container(
+                              width: 48,
+                              height: 48,
+                              decoration: BoxDecoration(
+                                color: st.isReadOnlyPartnerView
+                                    ? c.elevated
+                                    : c.sage,
+                                borderRadius: BorderRadius.circular(15),
+                                border: st.isReadOnlyPartnerView
+                                    ? Border.all(
+                                        color: c.sakura.withValues(alpha: 0.55),
+                                      )
+                                    : null,
+                                boxShadow: st.isReadOnlyPartnerView
+                                    ? null
+                                    : [
+                                        BoxShadow(
+                                          color: c.sage.withValues(alpha: 0.25),
+                                          blurRadius: 10,
+                                          offset: const Offset(0, 3),
+                                        ),
+                                      ],
+                              ),
+                              child: Icon(
+                                st.isReadOnlyPartnerView
+                                    ? Icons.lock_outline_rounded
+                                    : Icons.add_rounded,
+                                size: st.isReadOnlyPartnerView ? 22 : 26,
+                                color: st.isReadOnlyPartnerView
+                                    ? c.sakura
+                                    : c.onPrimary,
                               ),
                             ),
                           ),
                         ),
                       ),
-                      _NavSlot(
-                        icon: Icons.show_chart_rounded,
-                        label: 'Portfolio',
-                        active: st.tabIndex == 2,
-                        accent: lensAccent,
-                        onTap: () => st.setTab(2),
-                      ),
-                      _NavSlot(
-                        icon: Icons.tune_rounded,
-                        label: 'Tools',
-                        active: st.tabIndex == 3,
-                        accent: lensAccent,
-                        onTap: () => st.setTab(3),
-                      ),
-                    ],
-                  ),
+                    ),
+                    _NavSlot(
+                      icon: Icons.show_chart_rounded,
+                      label: 'Portfolio',
+                      active: st.tabIndex == 2,
+                      accent: lensAccent,
+                      onTap: () => st.setTab(2),
+                    ),
+                    _NavSlot(
+                      icon: Icons.tune_rounded,
+                      label: 'Tools',
+                      active: st.tabIndex == 3,
+                      accent: lensAccent,
+                      onTap: () => st.setTab(3),
+                    ),
+                  ],
                 ),
               ),
             ),

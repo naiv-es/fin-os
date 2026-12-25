@@ -409,6 +409,26 @@ class NaivesLedgerEngine {
         .toList();
   }
 
+  static List<RecurringRule> filterRecurringRulesForLens({
+    required List<RecurringRule> rules,
+    required Set<String> visibleAccountIds,
+    required HouseholdLens lens,
+    String? currentUserId,
+  }) {
+    if (lens == HouseholdLens.household) return rules;
+    return rules.where((r) {
+      final owner = r.ownerUserId?.trim() ?? '';
+      if (owner.isNotEmpty) {
+        return matchesOwnerLens(
+          ownerUserId: owner,
+          lens: lens,
+          currentUserId: currentUserId,
+        );
+      }
+      return visibleAccountIds.contains(r.accountId);
+    }).toList();
+  }
+
   static List<LedgerTransaction> filterTransactionsForLens({
     required List<LedgerTransaction> transactions,
     required Set<String> visibleAccountIds,
@@ -1553,4 +1573,127 @@ class NaivesLedgerEngine {
       markdownContent: md.toString(),
     );
   }
+
+  /// Computes trailing [months] monthly cashflow strictly from ledger transactions
+  /// under [lens] — always populated and lens-consistent even before Monthly Close.
+  static List<MonthlyCashflowPoint> computeCashflowHistory({
+    required NaivesLedgerSnapshot snapshot,
+    required String selectedYm,
+    required HouseholdLens lens,
+    String? currentUserId,
+    int months = 6,
+  }) {
+    final safeMonths = math.max(1, months);
+    final points = <MonthlyCashflowPoint>[];
+    for (var i = safeMonths - 1; i >= 0; i--) {
+      final ym = WibClock.shiftYm(selectedYm, -i);
+      final comp = compute(
+        snapshot: snapshot,
+        periodYm: ym,
+        lens: lens,
+        currentUserId: currentUserId,
+      );
+      points.add(
+        MonthlyCashflowPoint(
+          periodYm: ym,
+          label: WibClock.shortMonthName(ym),
+          incomeIdr: comp.earnedIncomeIdr,
+          expenseIdr: comp.livingAndInterestExpenseIdr,
+          investedIdr: math.max(0, comp.netInvestedIdr),
+          surplusIdr: comp.economicSurplusIdr,
+          isCurrent: ym == selectedYm,
+        ),
+      );
+    }
+    return points;
+  }
+
+  /// Builds a truthful Net Worth trend matching [current.lens] and [fullFamilyMode]:
+  /// - In Household + FIRE mode with saved closings, uses closed snapshots + current NW.
+  /// - Otherwise reconstructs backwards from today's active NW using lens-scoped
+  ///   monthly economic surplus deltas so personal lenses never show cross-lens crashes.
+  static List<({String label, int valueIdr})> computeNetWorthTrend({
+    required NaivesLedgerSnapshot snapshot,
+    required LedgerComputation current,
+    required bool fullFamilyMode,
+    required String todayIso,
+    String? currentUserId,
+    int months = 6,
+  }) {
+    final activeNw = fullFamilyMode
+        ? current.totalFamilyNetWorthIdr
+        : current.investableNetWorthIdr;
+
+    final sortedClosings = snapshot.monthlyClosings
+        .where((mc) => !mc.isDeleted && mc.periodYm.compareTo(current.periodYm) <= 0)
+        .toList()
+      ..sort((a, b) => a.periodYm.compareTo(b.periodYm));
+
+    if (current.lens == HouseholdLens.household &&
+        !fullFamilyMode &&
+        sortedClosings.isNotEmpty) {
+      final points = <({String label, int valueIdr})>[
+        for (final mc in sortedClosings)
+          (
+            label: WibClock.formatMonthLabel(mc.periodYm),
+            valueIdr: mc.investableNetWorthIdr,
+          ),
+      ];
+      if (sortedClosings.last.periodYm != current.periodYm) {
+        points.add((label: todayIso, valueIdr: activeNw));
+      } else {
+        points[points.length - 1] = (label: todayIso, valueIdr: activeNw);
+      }
+      return points;
+    }
+
+    final history = computeCashflowHistory(
+      snapshot: snapshot,
+      selectedYm: current.periodYm,
+      lens: current.lens,
+      currentUserId: currentUserId,
+      months: months,
+    );
+    if (history.isEmpty) {
+      return [(label: todayIso, valueIdr: activeNw)];
+    }
+    final hasAnyFlow = history.any(
+      (p) => p.incomeIdr != 0 || p.expenseIdr != 0 || p.investedIdr != 0,
+    );
+    if (!hasAnyFlow) {
+      return [(label: todayIso, valueIdr: activeNw)];
+    }
+    final values = List<int>.filled(history.length, activeNw);
+    for (var i = history.length - 2; i >= 0; i--) {
+      values[i] = values[i + 1] - history[i + 1].surplusIdr;
+    }
+    return [
+      for (var i = 0; i < history.length; i++)
+        (
+          label: i == history.length - 1 ? todayIso : history[i].label,
+          valueIdr: values[i],
+        ),
+    ];
+  }
 }
+
+class MonthlyCashflowPoint {
+  const MonthlyCashflowPoint({
+    required this.periodYm,
+    required this.label,
+    required this.incomeIdr,
+    required this.expenseIdr,
+    required this.investedIdr,
+    required this.surplusIdr,
+    this.isCurrent = false,
+  });
+
+  final String periodYm;
+  final String label;
+  final int incomeIdr;
+  final int expenseIdr;
+  final int investedIdr;
+  final int surplusIdr;
+  final bool isCurrent;
+}
+

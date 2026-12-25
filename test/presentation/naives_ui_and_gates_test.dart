@@ -511,6 +511,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(store.activeLens, HouseholdLens.partner);
         expect(store.activeMascotPersona, MascotPersona.marshella);
+        expect(
+          find.bySemanticsLabel('Quick Record locked (read-only partner view)'),
+          findsOneWidget,
+        );
+
+        // Return to Household lens before opening Quick Record (Partner lens is strictly read-only in v5.5)
+        await tester.tap(find.text('Household').first);
+        await tester.pumpAndSettle();
+        expect(store.activeLens, HouseholdLens.household);
 
         // 2. Open Quick Record -> verify ZERO horizontal scroll strips + test Account & Category pickers
         await tester.tap(find.byIcon(Icons.add_rounded));
@@ -550,7 +559,11 @@ void main() {
         await tester.pumpAndSettle();
 
         // 3. Test MonthDropdownPill opens 12-month jump list
-        await tester.ensureVisible(find.byType(MonthDropdownPill));
+        await tester.scrollUntilVisible(
+          find.byType(MonthDropdownPill),
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
         await tester.pumpAndSettle();
         await tester.tap(find.text('Dec 2026').last);
         await tester.pumpAndSettle();

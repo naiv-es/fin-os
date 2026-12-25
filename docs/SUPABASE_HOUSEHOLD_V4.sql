@@ -772,19 +772,38 @@ begin
       tbl, tbl
     );
 
-    -- INSERT / UPSERT: household member AND (own row OR shared row owned by same-household member).
+    -- INSERT / UPSERT:
+    -- 11 owned ledger/asset/loan/goal tables are strictly owner-only (owner_user_id = auth.uid()).
+    -- Collaborative shared catalog/closing tables (`categories`, `monthly_closings`) allow
+    -- household members to INSERT ... ON CONFLICT DO UPDATE shared rows.
     execute format('drop policy if exists "%s_rls_insert" on public.%I;', tbl, tbl);
-    execute format(
-      'create policy "%s_rls_insert" on public.%I for insert with check (public.is_household_member(household_id) and (owner_user_id = auth.uid() or (visibility = ''shared'' and public.is_user_in_household(household_id, owner_user_id))));',
-      tbl, tbl
-    );
+    if tbl in ('categories', 'monthly_closings') then
+      execute format(
+        'create policy "%s_rls_insert" on public.%I for insert with check (public.is_household_member(household_id) and (owner_user_id = auth.uid() or (visibility = ''shared'' and public.is_user_in_household(household_id, owner_user_id))));',
+        tbl, tbl
+      );
+    else
+      execute format(
+        'create policy "%s_rls_insert" on public.%I for insert with check (public.is_household_member(household_id) and owner_user_id = auth.uid());',
+        tbl, tbl
+      );
+    end if;
 
-    -- UPDATE (including soft-delete tombstones): household member AND (owner OR shared)
+    -- UPDATE (including soft-delete tombstones):
+    -- Personal/owned tables are strictly owner-only; shared catalog/closing tables
+    -- (`categories`, `monthly_closings`) stay collaboratively editable by both members.
     execute format('drop policy if exists "%s_rls_update" on public.%I;', tbl, tbl);
-    execute format(
-      'create policy "%s_rls_update" on public.%I for update using (public.is_household_member(household_id) and (owner_user_id = auth.uid() or visibility = ''shared'')) with check (public.is_household_member(household_id) and (owner_user_id = auth.uid() or visibility = ''shared''));',
-      tbl, tbl
-    );
+    if tbl in ('categories', 'monthly_closings') then
+      execute format(
+        'create policy "%s_rls_update" on public.%I for update using (public.is_household_member(household_id) and (owner_user_id = auth.uid() or visibility = ''shared'')) with check (public.is_household_member(household_id) and (owner_user_id = auth.uid() or visibility = ''shared''));',
+        tbl, tbl
+      );
+    else
+      execute format(
+        'create policy "%s_rls_update" on public.%I for update using (public.is_household_member(household_id) and owner_user_id = auth.uid()) with check (public.is_household_member(household_id) and owner_user_id = auth.uid());',
+        tbl, tbl
+      );
+    end if;
 
     -- Add to supabase_realtime publication idempotently
     begin
@@ -1130,7 +1149,7 @@ as $$
     'ok', true,
     'ts', now(),
     'server_now_ms', floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
-    'schema_version', 51
+    'schema_version', 55
   );
 $$;
 

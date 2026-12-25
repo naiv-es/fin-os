@@ -51,18 +51,29 @@ class _NetWorthSparklineChartState extends State<NetWorthSparklineChart> {
     if (widget.points.length <= 1 && allZero) {
       return Padding(
         padding: const EdgeInsets.only(top: 10, bottom: 2),
-        child: Row(
-          children: [
-            Expanded(child: Divider(color: c.border, height: 1)),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(
-                'Add balances or save snapshots to chart trend',
-                style: TextStyle(fontSize: 10, color: c.ink3),
-              ),
-            ),
-            Expanded(child: Divider(color: c.border, height: 1)),
-          ],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final maxLabelW = math.max(0.0, constraints.maxWidth - 48.0);
+            return Row(
+              children: [
+                Expanded(child: Divider(color: c.border, height: 1)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxLabelW),
+                    child: Text(
+                      'Add balances or save snapshots to chart trend',
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10, color: c.ink3),
+                    ),
+                  ),
+                ),
+                Expanded(child: Divider(color: c.border, height: 1)),
+              ],
+            );
+          },
         ),
       );
     }
@@ -269,47 +280,140 @@ class CashflowMonthBarData {
   final bool isCurrent;
 }
 
-/// 3. 6-Month Grouped Cashflow Bars (Income = Sage, Spending = Vermilion, Invested = Indigo).
-class CashflowSixMonthBars extends StatelessWidget {
-  const CashflowSixMonthBars({super.key, required this.months});
+/// 3. 6-Month Grouped Cashflow Bars (Income = Sage, Spending = Vermilion, Invested = Indigo)
+/// with always-visible legend and tap-to-inspect monthly readout.
+class CashflowSixMonthBars extends StatefulWidget {
+  const CashflowSixMonthBars({
+    super.key,
+    required this.months,
+    this.masked = false,
+  });
 
   final List<CashflowMonthBarData> months;
+  final bool masked;
+
+  @override
+  State<CashflowSixMonthBars> createState() => _CashflowSixMonthBarsState();
+}
+
+class _CashflowSixMonthBarsState extends State<CashflowSixMonthBars> {
+  int? _selectedIdx;
+
+  void _handleTap(double localX, double width) {
+    if (widget.months.isEmpty || width <= 0) return;
+    final colW = width / widget.months.length;
+    final idx = (localX / colW).floor().clamp(0, widget.months.length - 1);
+    setState(() {
+      _selectedIdx = _selectedIdx == idx ? null : idx;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
+    final months = widget.months;
     final allZero = months.every(
       (m) => m.incomeIdr == 0 && m.expenseIdr == 0 && m.investedIdr == 0,
     );
-    if (allZero) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 8, bottom: 2),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _BarLegendDot(color: c.sage, label: 'Income'),
-            const SizedBox(width: 12),
-            _BarLegendDot(color: c.vermilion, label: 'Spend'),
-            const SizedBox(width: 12),
-            _BarLegendDot(color: c.indigo, label: 'Invest'),
-          ],
-        ),
-      );
-    }
-    return RepaintBoundary(
-      child: SizedBox(
-        height: 92,
-        width: double.infinity,
-        child: CustomPaint(
-          painter: _CashflowBarsPainter(
-            months: months,
-            sage: c.sage,
-            vermilion: c.vermilion,
-            indigo: c.indigo,
-            labelColor: c.ink2,
+    final selected = (_selectedIdx != null && _selectedIdx! < months.length)
+        ? months[_selectedIdx!]
+        : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!allZero)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (d) =>
+                    _handleTap(d.localPosition.dx, constraints.maxWidth),
+                child: RepaintBoundary(
+                  child: SizedBox(
+                    height: 92,
+                    width: double.infinity,
+                    child: CustomPaint(
+                      painter: _CashflowBarsPainter(
+                        months: months,
+                        sage: c.sage,
+                        vermilion: c.vermilion,
+                        indigo: c.indigo,
+                        labelColor: c.ink2,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        if (selected != null) ...[
+          const SizedBox(height: 5),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: c.elevated,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: c.border),
+            ),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 2,
+              alignment: WrapAlignment.center,
+              children: [
+                Text(
+                  selected.label,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: c.ink,
+                  ),
+                ),
+                Text(
+                  'In ${IdrFormatters.formatCompactRp(selected.incomeIdr, masked: widget.masked)}',
+                  style: NaivesTheme.tabular(
+                    context,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.sage,
+                  ),
+                ),
+                Text(
+                  'Out ${IdrFormatters.formatCompactRp(selected.expenseIdr, masked: widget.masked)}',
+                  style: NaivesTheme.tabular(
+                    context,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.vermilion,
+                  ),
+                ),
+                Text(
+                  'Inv ${IdrFormatters.formatCompactRp(selected.investedIdr, masked: widget.masked)}',
+                  style: NaivesTheme.tabular(
+                    context,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.indigo,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        Padding(
+          padding: const EdgeInsets.only(top: 6, bottom: 2),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _BarLegendDot(color: c.sage, label: 'Income'),
+              const SizedBox(width: 12),
+              _BarLegendDot(color: c.vermilion, label: 'Spend'),
+              const SizedBox(width: 12),
+              _BarLegendDot(color: c.indigo, label: 'Invest'),
+            ],
           ),
         ),
-      ),
+      ],
     );
   }
 }
@@ -480,8 +584,8 @@ class InteractiveDonutChart extends StatelessWidget {
       children: [
         RepaintBoundary(
           child: SizedBox(
-            width: 96,
-            height: 96,
+            width: 86,
+            height: 86,
             child: CustomPaint(
               painter: _DonutPainter(
                 slices: slices,
@@ -492,7 +596,7 @@ class InteractiveDonutChart extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 10),
         Expanded(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -523,6 +627,7 @@ class InteractiveDonutChart extends StatelessWidget {
                       ),
                       const SizedBox(width: 6),
                       Expanded(
+                        flex: 3,
                         child: Text(
                           s.label,
                           maxLines: 1,
@@ -535,15 +640,23 @@ class InteractiveDonutChart extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Text(
-                        showCompactValue
-                            ? '${IdrFormatters.formatCompactRp(s.valueIdr, masked: masked)} ($pct%)'
-                            : '$pct%',
-                        style: NaivesTheme.tabular(
-                          context,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
+                      const SizedBox(width: 4),
+                      Flexible(
+                        flex: 4,
+                        fit: FlexFit.loose,
+                        child: Text(
+                          showCompactValue
+                              ? '${IdrFormatters.formatCompactRp(s.valueIdr, masked: masked)} ($pct%)'
+                              : '$pct%',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          softWrap: false,
+                          textAlign: TextAlign.right,
+                          style: NaivesTheme.tabular(
+                            context,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                     ],

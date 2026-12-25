@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../domain/daily_mastery_engine.dart';
 import '../../domain/idr_formatters.dart';
+import '../../domain/ledger_engine.dart';
 import '../../domain/models.dart';
 import '../../domain/wib_clock.dart';
 import '../mascot/naives_mascot.dart';
@@ -10,6 +11,7 @@ import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
 import '../theme/naives_typography.dart';
 import '../widgets/household_lens_switcher.dart';
+import '../widgets/idr_input_formatter.dart';
 import '../widgets/ios_pwa_install_hint.dart';
 import '../widgets/kakeibo_pickers.dart';
 import '../widgets/naives_charts.dart';
@@ -17,23 +19,75 @@ import '../widgets/naives_wordmark.dart';
 import 'mastery_sheets.dart';
 import 'quick_record_sheet.dart';
 
-/// Tab 1: Overview — Tokyo Kakeibo Craft (v5.0):
-/// - Greeting & Grade *Hanko* Ribbon + `54dp` floating persona mascot
-/// - Unified Net Worth Ledger Card (`30sp` tabular hero, hairline 3-col KPI strip, Sparkline)
-/// - Compact 4-Action Utility Bar (`OCR | Move | Pay CC | Close`)
-/// - Combined Safe-to-Spend Pace & Monthly Cashflow *Kakeibo* ledger card + `MonthDropdownPill`
-/// - Minimalist Spending Breakdown Ring & FIRE Progress card
+/// Tab 1: Overview — Tokyo Kakeibo Craft (v5.5 Audit Redesign):
+/// - Partner read-only banner when viewing partner's ledger
+/// - Truthful Health & Grade *Hanko* Ribbon (no fake `'D'` pre-payday, real alert causes)
+/// - Mathematically exact Net Worth Ledger Card (FIRE vs Full Family KPI strips, tappable,
+///   lens-consistent sparkline reconstructed from transactions when needed)
+/// - Guarded 4-Action Utility Bar (`OCR | Move | Pay CC | Close`)
+/// - Budget-aware Safe-to-Spend Today + 50/30/20 + lens-filtered tappable Upcoming Bills
+/// - Complete Monthly Kakeibo cashflow breakdown (Economic Surplus, Principal, Net Invested,
+///   CapEx, Free Cash Flow) + editable `Cap ✎` + interactive 6-month bars
+/// - Spending Breakdown Ring with `"View <cat> in Ledger →"` drill-down & top 2 MoM drift callouts
+/// - Tappable FIRE Progress card → Wealth Balance Sheet
 class OverviewTab extends StatelessWidget {
   const OverviewTab({
     super.key,
     required this.store,
     required this.onToast,
     required this.onOpenQuickRecord,
+    this.onOpenLoanPayment,
   });
 
   final NaivesStore store;
   final ToastCallback onToast;
   final void Function({TxType presetType, String? targetCcId}) onOpenQuickRecord;
+  final ValueChanged<String>? onOpenLoanPayment;
+
+  Future<void> _showBudgetCapDialog(BuildContext context) async {
+    if (store.isReadOnlyPartnerView) {
+      onToast(store.partnerReadOnlyMessage);
+      return;
+    }
+    final ctrl = TextEditingController(
+      text: store.settings.coreMonthlyBudgetIdr > 0
+          ? IdrFormatters.formatInt(store.settings.coreMonthlyBudgetIdr)
+          : '',
+    );
+    final updated = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Core Monthly Budget Cap'),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.number,
+          inputFormatters: [IdrThousandsInputFormatter()],
+          decoration: const InputDecoration(
+            labelText: 'Monthly Cap (Rp)',
+            prefixText: 'Rp ',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final v = IdrFormatters.readFormattedInt(ctrl.text);
+              Navigator.of(ctx).pop(v);
+            },
+            child: const Text('Save Cap'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (updated != null && updated > 0) {
+      await store.setCoreMonthlyBudget(updated);
+      onToast('Updated monthly budget cap to ${IdrFormatters.formatRp(updated)}');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -45,10 +99,6 @@ class OverviewTab extends StatelessWidget {
         ? InteractiveDonutChart.darkPalette
         : InteractiveDonutChart.palette;
 
-    final isAlert = comp.surplusIdr < 0 ||
-        comp.maxCcUtilizationPct >= 60 ||
-        comp.flipClearingBalanceIdr != 0;
-
     final daysTotal = WibClock.daysInMonth(store.selectedYm);
     final dom = store.selectedYm == store.clock.currentYm()
         ? store.clock.dayOfMonth()
@@ -58,52 +108,52 @@ class OverviewTab extends StatelessWidget {
         ? store.settings.coreMonthlyBudgetIdr
         : 1;
     final budgetUsedPct =
-        ((comp.coreExpenseIdr / coreCap) * 100).round().clamp(0, 100);
+        ((comp.coreExpenseIdr / coreCap) * 100).round().clamp(0, 999);
     final onPace = budgetUsedPct <= monthElapsedPct + 5;
 
-    final sortedClosings =
-        List<MonthlyClosing>.from(store.snapshot.monthlyClosings)
-          ..sort((a, b) => a.periodYm.compareTo(b.periodYm));
-    final sparkPoints = <SparklinePoint>[
-      for (final mc in sortedClosings)
-        SparklinePoint(
-          label: WibClock.formatMonthLabel(mc.periodYm),
-          valueIdr: mc.investableNetWorthIdr,
-        ),
-      if (sortedClosings.isEmpty ||
-          sortedClosings.last.periodYm != store.selectedYm)
-        SparklinePoint(
-          label: store.clock.todayIso(),
-          valueIdr: comp.investableNetWorthIdr,
-        ),
-    ];
-    final firstNw = sparkPoints.isNotEmpty
-        ? sparkPoints.first.valueIdr
-        : comp.investableNetWorthIdr;
-    final growthPct = firstNw > 0
-        ? (((comp.investableNetWorthIdr / firstNw) - 1.0) * 100.0)
-        : 0.0;
+    final health = DailyMasteryEngine.evaluateOverviewHealth(
+      computed: comp,
+      actorName: store.effectiveActorName,
+      isBudgetOverPace: !onPace && comp.coreExpenseIdr > 0,
+      formatCompactRp: (v) => IdrFormatters.formatCompactRp(v, masked: masked),
+      formatBpsPercent: IdrFormatters.formatBpsPercent,
+    );
 
-    final prior5 = sortedClosings
-        .where((m) => m.periodYm.compareTo(store.selectedYm) < 0)
-        .toList();
-    final recentPrior =
-        prior5.length > 5 ? prior5.sublist(prior5.length - 5) : prior5;
-    final barMonths = <CashflowMonthBarData>[
-      for (final m in recentPrior)
+    final isFamilyMode = store.showFullFamilyNetWorth;
+    final activeNw = isFamilyMode
+        ? comp.totalFamilyNetWorthIdr
+        : comp.investableNetWorthIdr;
+
+    final trendPointsRaw = NaivesLedgerEngine.computeNetWorthTrend(
+      snapshot: store.snapshot,
+      current: comp,
+      fullFamilyMode: isFamilyMode,
+      todayIso: store.clock.todayIso(),
+      currentUserId: store.currentUserId,
+    );
+    final sparkPoints = [
+      for (final p in trendPointsRaw)
+        SparklinePoint(label: p.label, valueIdr: p.valueIdr),
+    ];
+    final firstNw = sparkPoints.isNotEmpty ? sparkPoints.first.valueIdr : activeNw;
+    final growthPct =
+        firstNw > 0 ? (((activeNw / firstNw) - 1.0) * 100.0) : 0.0;
+
+    final history = NaivesLedgerEngine.computeCashflowHistory(
+      snapshot: store.snapshot,
+      selectedYm: store.selectedYm,
+      lens: store.activeLens,
+      currentUserId: store.currentUserId,
+    );
+    final barMonths = [
+      for (final m in history)
         CashflowMonthBarData(
-          label: WibClock.shortMonthName(m.periodYm),
+          label: m.label,
           incomeIdr: m.incomeIdr,
-          expenseIdr: m.coreExpenseIdr + m.familySupportIdr,
+          expenseIdr: m.expenseIdr,
           investedIdr: m.investedIdr,
+          isCurrent: m.isCurrent,
         ),
-      CashflowMonthBarData(
-        label: WibClock.shortMonthName(store.selectedYm),
-        incomeIdr: comp.incomeIdr,
-        expenseIdr: comp.totalExpenseIdr,
-        investedIdr: comp.investedIdr,
-        isCurrent: true,
-      ),
     ];
 
     final catEntries = comp.categorySpendIdr.entries.toList()
@@ -135,6 +185,15 @@ class OverviewTab extends StatelessWidget {
       HouseholdLens.household => 'Household',
     };
 
+    final showModeToggle = comp.fixedAssetsIdr > 0 ||
+        comp.netFixedAssetEquityIdr != 0 ||
+        comp.longTermDebtIdr > 0 ||
+        comp.assetBackedDebtIdr > 0 ||
+        isFamilyMode;
+
+    final extraInvestableDebt =
+        comp.unsecuredLongTermDebtIdr + comp.underwaterAssetDebtIdr;
+
     return NaivesTabStage(
       key: ValueKey('overview_${store.selectedYm}_${store.activeLens.name}'),
       child: ListView(
@@ -148,17 +207,26 @@ class OverviewTab extends StatelessWidget {
             meLabel: store.identity.selfName,
             partnerLabel: store.identity.partnerName,
           ),
-          const SizedBox(height: 12),
+          if (store.isReadOnlyPartnerView) ...[
+            const SizedBox(height: 8),
+            PartnerReadOnlyBanner(
+              partnerName: store.identity.partnerName,
+              selfName: store.identity.selfName,
+              onSwitchToMe: () => store.setLens(HouseholdLens.me),
+              onSwitchToHousehold: () => store.setLens(HouseholdLens.household),
+            ),
+          ] else
+            const SizedBox(height: 12),
 
-          // 1. Greeting & Grade Ribbon (lightweight open *Ma* layout)
+          // 1. Truthful Greeting & Grade Ribbon
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 2),
             child: Row(
               children: [
                 HankoSeal(
-                  glyph: comp.grade,
+                  glyph: health.gradeGlyph,
                   size: 32,
-                  color: isAlert ? c.vermilion : c.sage,
+                  color: health.isAlert ? c.vermilion : c.sage,
                   borderWidth: 1.4,
                 ),
                 const SizedBox(width: 10),
@@ -167,9 +235,7 @@ class OverviewTab extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        isAlert
-                            ? 'Check CC util or Flip rail'
-                            : 'Good rhythm, ${store.effectiveActorName}.',
+                        health.headline,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: NaivesTypography.display(
@@ -180,15 +246,13 @@ class OverviewTab extends StatelessWidget {
                       ),
                       const SizedBox(height: 1),
                       Text(
-                        isAlert
-                            ? 'Peak CC ${comp.maxCcUtilizationPct}% • Flip ${IdrFormatters.formatCompactRp(comp.flipClearingBalanceIdr, masked: masked)}'
-                            : 'Tracing ${IdrFormatters.formatBpsPercent(comp.tracingAccuracyBps)} • ${comp.runwayMonths.toStringAsFixed(1)} mo runway',
+                        health.subtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: NaivesTypography.uiText(
                           context,
                           fontSize: 11,
-                          color: c.ink2,
+                          color: health.isAlert ? c.vermilion : c.ink2,
                         ),
                       ),
                     ],
@@ -196,7 +260,9 @@ class OverviewTab extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 NaivesMascot(
-                  mood: isAlert ? MascotMood.cashAlert : MascotMood.overviewCalm,
+                  mood: health.isAlert
+                      ? MascotMood.cashAlert
+                      : MascotMood.overviewCalm,
                   persona: store.activeMascotPersona,
                   size: 54,
                   enableFloat: true,
@@ -239,7 +305,7 @@ class OverviewTab extends StatelessWidget {
 
           const SizedBox(height: 12),
 
-          // 2. Unified Net Worth Ledger Card (ZERO nested boxes — hairline 3-col KPI strip!)
+          // 2. Unified Net Worth Ledger Card (mathematically exact KPI strips + lens-consistent sparkline)
           NaivesSemanticCard(
             padding: const EdgeInsets.fromLTRB(16, 15, 16, 12),
             child: Column(
@@ -252,7 +318,7 @@ class OverviewTab extends StatelessWidget {
                         children: [
                           Flexible(
                             child: Text(
-                              store.showFullFamilyNetWorth
+                              isFamilyMode
                                   ? 'TOTAL FAMILY NET WORTH'
                                   : 'INVESTABLE NET WORTH',
                               maxLines: 1,
@@ -275,24 +341,30 @@ class OverviewTab extends StatelessWidget {
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    KakeiboPressScale(
-                      onTap: () async {
-                        await store.stampSnapshotUnlocked();
-                        onToast(
-                          'Snapshot saved (${IdrFormatters.formatCompactRp(comp.investableNetWorthIdr)})',
-                        );
-                      },
-                      child: Text(
-                        '+ Snapshot',
-                        style: NaivesTypography.uiText(
-                          context,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: c.sage,
+                    if (store.canCloseOrSnapshotInCurrentLens) ...[
+                      const SizedBox(width: 8),
+                      KakeiboPressScale(
+                        onTap: () async {
+                          try {
+                            await store.stampSnapshotUnlocked();
+                            onToast(
+                              'Household snapshot saved (${IdrFormatters.formatCompactRp(comp.investableNetWorthIdr)})',
+                            );
+                          } on StateError catch (e) {
+                            onToast(e.message);
+                          }
+                        },
+                        child: Text(
+                          '+ Snapshot',
+                          style: NaivesTypography.uiText(
+                            context,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.sage,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -300,22 +372,18 @@ class OverviewTab extends StatelessWidget {
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    IdrFormatters.formatRp(
-                      store.showFullFamilyNetWorth
-                          ? comp.totalFamilyNetWorthIdr
-                          : comp.investableNetWorthIdr,
-                      masked: masked,
-                    ),
+                    IdrFormatters.formatRp(activeNw, masked: masked),
                     style: NaivesTypography.money(
                       context,
                       fontSize: 30,
                       fontWeight: FontWeight.w700,
                       letterSpacing: -0.9,
+                      color: activeNw >= 0 ? c.ink : c.vermilion,
                     ),
                   ),
                 ),
-                if (comp.fixedAssetsIdr > 0 || comp.netFixedAssetEquityIdr != 0) ...[
-                  const SizedBox(height: 5),
+                if (showModeToggle) ...[
+                  const SizedBox(height: 6),
                   Wrap(
                     spacing: 6,
                     runSpacing: 4,
@@ -324,21 +392,17 @@ class OverviewTab extends StatelessWidget {
                         onTap: () => store.setShowFullFamilyNetWorth(false),
                         child: NaivesPill(
                           text: '🔥 FIRE',
-                          color: !store.showFullFamilyNetWorth ? c.sage : c.ink2,
-                          background: !store.showFullFamilyNetWorth
-                              ? c.sageBg
-                              : c.elevated,
+                          color: !isFamilyMode ? c.sage : c.ink2,
+                          background: !isFamilyMode ? c.sageBg : c.elevated,
                         ),
                       ),
                       GestureDetector(
                         onTap: () => store.setShowFullFamilyNetWorth(true),
                         child: NaivesPill(
                           text:
-                              '🏡 Family (+${IdrFormatters.formatCompactRp(comp.netFixedAssetEquityIdr, masked: masked)})',
-                          color: store.showFullFamilyNetWorth ? c.indigo : c.ink2,
-                          background: store.showFullFamilyNetWorth
-                              ? c.indigoBg
-                              : c.elevated,
+                              '🏡 Family (${IdrFormatters.formatCompactRp(comp.netFixedAssetEquityIdr, masked: masked, showPlus: true)})',
+                          color: isFamilyMode ? c.indigo : c.ink2,
+                          background: isFamilyMode ? c.indigoBg : c.elevated,
                         ),
                       ),
                     ],
@@ -350,45 +414,120 @@ class OverviewTab extends StatelessWidget {
                 Row(
                   children: [
                     Expanded(
-                      child: _FlatKpiCol(
-                        label: 'Liquid',
-                        value: IdrFormatters.formatCompactRp(
-                          comp.liquidCashIdr,
-                          masked: masked,
-                        ),
-                        valueColor: c.sage,
-                      ),
-                    ),
-                    Container(width: 1, height: 32, color: c.border),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 10),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () {
+                          store.setTab(1);
+                          store.setCashSub(0);
+                        },
                         child: _FlatKpiCol(
-                          label: 'CC & Cicilan',
-                          value: comp.shortTermDebtIdr > 0
-                              ? IdrFormatters.formatCompactRp(
-                                  -comp.shortTermDebtIdr,
-                                  masked: masked,
-                                )
-                              : IdrFormatters.formatCompactRp(0, masked: masked),
-                          valueColor: c.vermilion,
-                        ),
-                      ),
-                    ),
-                    Container(width: 1, height: 32, color: c.border),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 10),
-                        child: _FlatKpiCol(
-                          label: 'Portfolio',
+                          label: 'Liquid',
                           value: IdrFormatters.formatCompactRp(
-                            comp.portfolioTotalIdr,
+                            comp.liquidCashIdr,
                             masked: masked,
                           ),
-                          valueColor: c.indigo,
+                          valueColor: c.sage,
                         ),
                       ),
                     ),
+                    Container(width: 1, height: 32, color: c.border),
+                    if (isFamilyMode) ...[
+                      Expanded(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () {
+                            store.setTab(2);
+                            store.setWealthSub(2);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 10),
+                            child: _FlatKpiCol(
+                              label: 'Invest + Fixed',
+                              value: IdrFormatters.formatCompactRp(
+                                comp.portfolioTotalIdr + comp.fixedAssetsIdr,
+                                masked: masked,
+                              ),
+                              valueColor: c.indigo,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Container(width: 1, height: 32, color: c.border),
+                      Expanded(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () {
+                            store.setTab(1);
+                            store.setCashSub(0);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 10),
+                            child: _FlatKpiCol(
+                              label: 'All Debt',
+                              value: comp.totalAllLiabilitiesIdr > 0
+                                  ? IdrFormatters.formatCompactRp(
+                                      -comp.totalAllLiabilitiesIdr,
+                                      masked: masked,
+                                    )
+                                  : IdrFormatters.formatCompactRp(
+                                      0,
+                                      masked: masked,
+                                    ),
+                              valueColor: c.vermilion,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ] else ...[
+                      Expanded(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () {
+                            store.setTab(1);
+                            store.setCashSub(0);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 10),
+                            child: _FlatKpiCol(
+                              label: extraInvestableDebt > 0
+                                  ? 'FIRE Debt'
+                                  : 'Short Debt',
+                              value: comp.totalInvestableLiabilitiesIdr > 0
+                                  ? IdrFormatters.formatCompactRp(
+                                      -comp.totalInvestableLiabilitiesIdr,
+                                      masked: masked,
+                                    )
+                                  : IdrFormatters.formatCompactRp(
+                                      0,
+                                      masked: masked,
+                                    ),
+                              valueColor: c.vermilion,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Container(width: 1, height: 32, color: c.border),
+                      Expanded(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () {
+                            store.setTab(2);
+                            store.setWealthSub(1);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 10),
+                            child: _FlatKpiCol(
+                              label: 'Portfolio',
+                              value: IdrFormatters.formatCompactRp(
+                                comp.portfolioTotalIdr,
+                                masked: masked,
+                              ),
+                              valueColor: c.indigo,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -396,7 +535,13 @@ class OverviewTab extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        'Excl. Fixed ${IdrFormatters.formatCompactRp(comp.fixedAssetsIdr, masked: masked)}',
+                        isFamilyMode
+                            ? 'Fixed Fair Value ${IdrFormatters.formatCompactRp(comp.fixedAssetsIdr, masked: masked)} • Loans ${IdrFormatters.formatCompactRp(comp.assetBackedDebtIdr + comp.unsecuredLongTermDebtIdr, masked: masked)}'
+                            : (comp.fixedAssetsIdr > 0
+                                ? 'Excl. Fixed ${IdrFormatters.formatCompactRp(comp.fixedAssetsIdr, masked: masked)}'
+                                : (extraInvestableDebt > 0
+                                    ? 'Incl. LT/underwater debt'
+                                    : 'Liquid + Portfolio − Debt')),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: NaivesTypography.uiText(
@@ -429,7 +574,7 @@ class OverviewTab extends StatelessWidget {
 
           const SizedBox(height: 10),
 
-          // 3. Compact 4-Action Utility Bar (44dp tall, hairline border)
+          // 3. Compact 4-Action Utility Bar (guarded in partner read-only view)
           Row(
             children: [
               _QuickPill(
@@ -444,16 +589,25 @@ class OverviewTab extends StatelessWidget {
               _QuickPill(
                 icon: Icons.swap_horiz_rounded,
                 label: 'Move',
-                onTap: () => onOpenQuickRecord(presetType: TxType.transfer),
+                muted: store.isReadOnlyPartnerView,
+                onTap: () => store.isReadOnlyPartnerView
+                    ? onToast(store.partnerReadOnlyMessage)
+                    : onOpenQuickRecord(presetType: TxType.transfer),
               ),
               const SizedBox(width: 6),
               _QuickPill(
                 icon: Icons.credit_card_outlined,
                 label: 'Pay CC',
+                muted: store.isReadOnlyPartnerView,
                 onTap: () {
-                  final activeCc = store.snapshot.accounts
+                  if (store.isReadOnlyPartnerView) {
+                    onToast(store.partnerReadOnlyMessage);
+                    return;
+                  }
+                  final activeCc = store.writableAccounts
                       .where(
-                          (a) => !a.isArchived && a.accountType == AccountType.cc)
+                        (a) => !a.isArchived && a.accountType == AccountType.cc,
+                      )
                       .toList();
                   onOpenQuickRecord(
                     presetType: TxType.ccPayment,
@@ -475,17 +629,20 @@ class OverviewTab extends StatelessWidget {
 
           const SizedBox(height: 11),
 
-          // 3b. v5.4 Safe to Spend Today + 50/30/20 + Upcoming Bills Strip
+          // 3b. Budget-aware Safe-to-Spend Today + 50/30/20 + Lens-Filtered Upcoming Bills
           Builder(
             builder: (ctx) {
               final safe = DailyMasteryEngine.computeSafeToSpend(
                 computed: comp,
-                rules: store.snapshot.recurringRules,
+                rules: store.visibleRecurringRules,
                 loans: store.visibleLoanPayables,
                 goals: store.visibleSavingsGoals,
                 transactions: store.visibleTransactions,
                 periodYm: store.selectedYm,
                 todayIso: store.clock.todayIso(),
+                monthlyBudgetCapIdr: store.activeLens == HouseholdLens.household
+                    ? store.settings.coreMonthlyBudgetIdr
+                    : null,
               );
               final b50 = DailyMasteryEngine.compute503020(
                 computed: comp,
@@ -493,7 +650,7 @@ class OverviewTab extends StatelessWidget {
                 goals: store.visibleSavingsGoals,
               );
               final upcoming = DailyMasteryEngine.buildUpcomingBills(
-                rules: store.snapshot.recurringRules,
+                rules: store.visibleRecurringRules,
                 loans: store.visibleLoanPayables,
                 transactions: store.visibleTransactions,
                 periodYm: store.selectedYm,
@@ -502,6 +659,8 @@ class OverviewTab extends StatelessWidget {
               final wFlex = b50.wantsPct.round().clamp(0, 100);
               final fFlex = b50.futurePct.round().clamp(0, 100);
               final hasBar = (nFlex + wFlex + fFlex) > 0;
+              final cashDailyUnbounded =
+                  ((safe.spendablePoolIdr) / safe.daysRemainingInMonth).round();
 
               return NaivesSemanticCard(
                 stripColor:
@@ -581,7 +740,9 @@ class OverviewTab extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'After ${IdrFormatters.formatCompactRp(safe.upcomingUnpaidBillsIdr, masked: masked)} unpaid bills & ${IdrFormatters.formatCompactRp(safe.monthlyGoalReservesIdr, masked: masked)} goal reserves',
+                      safe.isBudgetCapped
+                          ? 'Capped by monthly budget (Cash allows ${IdrFormatters.formatCompactRp(cashDailyUnbounded, masked: masked)}/d)'
+                          : 'After ${IdrFormatters.formatCompactRp(safe.upcomingUnpaidBillsIdr, masked: masked)} unpaid bills & ${IdrFormatters.formatCompactRp(safe.monthlyGoalReservesIdr, masked: masked)} goal reserves',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 10, color: c.ink2),
@@ -654,11 +815,29 @@ class OverviewTab extends StatelessWidget {
                         runSpacing: 4,
                         children: [
                           for (final b in upcoming)
-                            NaivesPill(
-                              text:
-                                  'D${b.dueDay} ${b.title} • ${IdrFormatters.formatCompactRp(b.amountIdr, masked: masked)}',
-                              color: c.ink2,
-                              background: c.elevated,
+                            InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () {
+                                if (b.isLoan) {
+                                  if (store.isReadOnlyPartnerView) {
+                                    onToast(store.partnerReadOnlyMessage);
+                                  } else {
+                                    onOpenLoanPayment?.call(b.id);
+                                  }
+                                } else {
+                                  showRecurringManagerSheet(
+                                    ctx,
+                                    store: store,
+                                    onToast: onToast,
+                                  );
+                                }
+                              },
+                              child: NaivesPill(
+                                text:
+                                    'D${b.dueDay} ${b.title} • ${IdrFormatters.formatCompactRp(b.amountIdr, masked: masked)}',
+                                color: c.ink2,
+                                background: c.elevated,
+                              ),
                             ),
                         ],
                       ),
@@ -671,7 +850,7 @@ class OverviewTab extends StatelessWidget {
 
           const SizedBox(height: 12),
 
-          // 4. Combined Safe-to-Spend Pace & Monthly Cashflow Kakeibo Ledger Card
+          // 4. Complete Monthly Cashflow Kakeibo Ledger Card
           NaivesSemanticCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -715,6 +894,17 @@ class OverviewTab extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (!store.isReadOnlyPartnerView) ...[
+                      GestureDetector(
+                        onTap: () => _showBudgetCapDialog(context),
+                        child: NaivesPill(
+                          text: 'Cap ✎',
+                          color: c.indigo,
+                          background: c.indigoBg,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     NaivesPill(
                       text: onPace ? 'On Pace' : 'Over Pace',
                       color: onPace ? c.sage : c.vermilion,
@@ -765,7 +955,10 @@ class OverviewTab extends StatelessWidget {
                 const SizedBox(height: 8),
                 _CfLine(
                   label: 'Income & Dividends',
-                  value: IdrFormatters.formatRp(comp.incomeIdr, masked: masked),
+                  value: IdrFormatters.formatRp(
+                    comp.earnedIncomeIdr,
+                    masked: masked,
+                  ),
                   valueColor: c.sage,
                 ),
                 _CfLine(
@@ -776,6 +969,15 @@ class OverviewTab extends StatelessWidget {
                   ),
                   valueColor: c.vermilion,
                 ),
+                if (comp.loanInterestPaidIdr > 0)
+                  _CfLine(
+                    label: 'Loan Interest Paid',
+                    value: IdrFormatters.formatRp(
+                      comp.loanInterestPaidIdr,
+                      masked: masked,
+                    ),
+                    valueColor: c.vermilion,
+                  ),
                 _CfLine(
                   label: 'Family Support (Separated)',
                   value: IdrFormatters.formatRp(
@@ -784,14 +986,43 @@ class OverviewTab extends StatelessWidget {
                   ),
                   valueColor: c.ochre,
                 ),
+                Divider(color: c.border, height: 14),
                 _CfLine(
-                  label: 'RDN Funding (Neutral)',
+                  label: 'Net Economic Surplus',
                   value: IdrFormatters.formatRp(
-                    comp.investedIdr,
+                    comp.economicSurplusIdr,
+                    masked: masked,
+                  ),
+                  valueColor:
+                      comp.economicSurplusIdr >= 0 ? c.sage : c.vermilion,
+                  boldLabel: true,
+                ),
+                if (comp.debtPrincipalPaidIdr > 0)
+                  _CfLine(
+                    label: '− Loan Principal Repaid',
+                    value: IdrFormatters.formatRp(
+                      comp.debtPrincipalPaidIdr,
+                      masked: masked,
+                    ),
+                    valueColor: c.indigo,
+                  ),
+                _CfLine(
+                  label: '− Net Invested (RDN)',
+                  value: IdrFormatters.formatRp(
+                    comp.netInvestedIdr,
                     masked: masked,
                   ),
                   valueColor: c.indigo,
                 ),
+                if (comp.capExAssetPurchaseIdr > 0)
+                  _CfLine(
+                    label: '− CapEx Asset Purchase',
+                    value: IdrFormatters.formatRp(
+                      comp.capExAssetPurchaseIdr,
+                      masked: masked,
+                    ),
+                    valueColor: c.ochre,
+                  ),
                 if (comp.eliminatedSpouseTransferIdr > 0)
                   _CfLine(
                     label: 'Spouse Transfers (Net Rp 0)',
@@ -822,22 +1053,25 @@ class OverviewTab extends StatelessWidget {
                     ),
                     valueColor: c.ochre,
                   ),
-                Divider(color: c.border, height: 16),
+                Divider(color: c.border, height: 14),
                 _CfLine(
-                  label: 'Net Monthly Surplus',
-                  value: IdrFormatters.formatRp(comp.surplusIdr, masked: masked),
-                  valueColor: comp.surplusIdr >= 0 ? c.sage : c.vermilion,
+                  label: 'Free Cash Flow',
+                  value: IdrFormatters.formatRp(
+                    comp.freeCashFlowIdr,
+                    masked: masked,
+                  ),
+                  valueColor: comp.freeCashFlowIdr >= 0 ? c.sage : c.vermilion,
                   boldLabel: true,
                 ),
                 const SizedBox(height: 10),
-                CashflowSixMonthBars(months: barMonths),
+                CashflowSixMonthBars(months: barMonths, masked: masked),
               ],
             ),
           ),
 
           const SizedBox(height: 12),
 
-          // 5. Minimalist Spending Ring
+          // 5. Minimalist Spending Ring + Drill-Down + MoM Drift Callouts
           NaivesSemanticCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -878,14 +1112,68 @@ class OverviewTab extends StatelessWidget {
                   selectedKey: store.selectedDonutCat,
                   onSelect: store.setSelectedDonutCat,
                 ),
+                if (store.selectedDonutCat != null &&
+                    comp.categorySpendIdr.containsKey(store.selectedDonutCat)) ...[
+                  const SizedBox(height: 10),
+                  Builder(
+                    builder: (_) {
+                      final cat = store.categoryById(store.selectedDonutCat!);
+                      return Align(
+                        alignment: Alignment.centerLeft,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: () =>
+                              store.openLedgerFilteredByCategory(cat.name),
+                          child: NaivesPill(
+                            text: 'View "${cat.name}" in Ledger →',
+                            color: c.indigo,
+                            background: c.indigoBg,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+                if (comp.momDriftCallouts.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Divider(height: 1, color: c.border),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final d in comp.momDriftCallouts.take(2))
+                        Builder(
+                          builder: (_) {
+                            final cat = store.categoryById(d.categoryId);
+                            return InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () =>
+                                  store.openLedgerFilteredByCategory(cat.name),
+                              child: NaivesPill(
+                                text:
+                                    '${cat.emoticon} ${cat.name} +${d.deltaPct.round()}% vs 3M avg',
+                                color: c.ochre,
+                                background: c.ochreBg,
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
 
           const SizedBox(height: 12),
 
-          // 6. FIRE Progress (*Kinpaku* Gold)
+          // 6. Tappable FIRE Progress → Wealth Balance Sheet
           NaivesSemanticCard(
+            onTap: () {
+              store.setTab(2);
+              store.setWealthSub(0);
+            },
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -913,6 +1201,8 @@ class OverviewTab extends StatelessWidget {
                         color: c.ochre,
                       ),
                     ),
+                    const SizedBox(width: 2),
+                    Icon(Icons.chevron_right_rounded, color: c.ink3, size: 16),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -1019,11 +1309,13 @@ class _QuickPill extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.muted = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final bool muted;
 
   @override
   Widget build(BuildContext context) {
@@ -1036,17 +1328,21 @@ class _QuickPill extends StatelessWidget {
           alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(horizontal: 4),
           decoration: BoxDecoration(
-            color: c.surface,
+            color: muted ? c.elevated : c.surface,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: c.border),
-            boxShadow: c.subtleShadow,
+            boxShadow: muted ? null : c.subtleShadow,
           ),
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 15, color: c.sage),
+                Icon(
+                  muted ? Icons.lock_outline_rounded : icon,
+                  size: muted ? 13 : 15,
+                  color: muted ? c.ink3 : c.sage,
+                ),
                 const SizedBox(width: 4),
                 Text(
                   label,
@@ -1055,7 +1351,7 @@ class _QuickPill extends StatelessWidget {
                     context,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
-                    color: c.ink,
+                    color: muted ? c.ink3 : c.ink,
                   ),
                 ),
               ],

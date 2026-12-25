@@ -5,8 +5,9 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="app-version" content="5.5.0">
   <meta name="description" content="naives accountant — Vian &amp; Shella Household Two-Ledger Finance PWA">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
 
   <!-- Dynamic theme color synced with in-app Sumi Dark / Washi Light theme -->
   <meta name="theme-color" id="meta-theme-color" content="#15181E">
@@ -16,11 +17,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 
   <!-- iPhone Safari Standalone PWA meta tags & icons.
-       Note: apple-mobile-web-app-status-bar-style="black-translucent" is intentionally
-       omitted because Apple deprecated it and iOS 26/27 Home Screen PWAs suffer a ~60pt
-       bottom chin gap + top blur when installed with black-translucent (WebKit #313800/#317153). -->
+       black-translucent + viewport-fit=cover + standalone height: 100vh ensures
+       true edge-to-edge layout behind Dynamic Island & Home Indicator on iOS 18
+       and iOS 26/27 (avoiding both default top letterboxing and 100%/100dvh cold-start chin gap). -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="naives accountant">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -33,6 +35,79 @@
   <script>
     (function () {
       var THEME_KEY = 'naives_theme_mode';
+      var _recalcAttempted = false;
+
+      function measureEnvInset(prop) {
+        if (!document.body) return 0;
+        var el = document.createElement('div');
+        el.style.cssText =
+          'position:fixed;top:0;left:0;width:0;height:env(' +
+          prop +
+          ', 0px);visibility:hidden;pointer-events:none;z-index:-1;';
+        document.body.appendChild(el);
+        var val = el.offsetHeight || 0;
+        el.remove();
+        return val;
+      }
+
+      function isIosDevice() {
+        var ua = (navigator.userAgent || '').toLowerCase();
+        return /iphone|ipad|ipod/.test(ua);
+      }
+
+      function isStandaloneMode() {
+        return (
+          Boolean(navigator.standalone) ||
+          (window.matchMedia &&
+            window.matchMedia('(display-mode: standalone)').matches)
+        );
+      }
+
+      function readSafeAreaInsets() {
+        var top = measureEnvInset('safe-area-inset-top');
+        var bottom = measureEnvInset('safe-area-inset-bottom');
+        var left = measureEnvInset('safe-area-inset-left');
+        var right = measureEnvInset('safe-area-inset-right');
+        return {
+          top: top,
+          bottom: bottom,
+          left: left,
+          right: right,
+          standalone: isIosDevice() && isStandaloneMode(),
+          innerWidth: window.innerWidth || 0,
+          innerHeight: window.innerHeight || 0,
+          screenHeight: (window.screen && window.screen.height) || 0
+        };
+      }
+
+      window.__naivesIosSafeAreaInsets = readSafeAreaInsets;
+
+      function triggerIosViewportRecalc() {
+        if (!(isIosDevice() && isStandaloneMode())) return;
+        var insets = readSafeAreaInsets();
+        if (!_recalcAttempted && insets.top === 0 && insets.bottom === 0) {
+          _recalcAttempted = true;
+          var meta = document.querySelector('meta[name="viewport"]');
+          if (meta) {
+            var orig = meta.getAttribute('content') || '';
+            if (orig.indexOf('viewport-fit=cover') !== -1) {
+              meta.setAttribute(
+                'content',
+                orig.replace('viewport-fit=cover', 'viewport-fit=auto')
+              );
+              requestAnimationFrame(function () {
+                meta.setAttribute('content', orig);
+                requestAnimationFrame(function () {
+                  window.dispatchEvent(new Event('resize'));
+                });
+              });
+              return;
+            }
+          }
+        }
+        window.dispatchEvent(new Event('resize'));
+      }
+
       function applyWebTheme(isDark) {
         var dark = isDark !== false;
         var root = document.documentElement;
@@ -43,9 +118,22 @@
         if (document.body) {
           document.body.style.backgroundColor = barColor;
         }
+        var strip = document.getElementById('ios-status-bar-tint');
+        if (strip) {
+          strip.style.backgroundColor = barColor;
+        }
         var meta = document.getElementById('meta-theme-color');
         if (meta) {
           meta.setAttribute('content', barColor);
+          // Safari 26/27 observer nudge: forces re-sample of fixed top tint strip.
+          if (window.requestAnimationFrame) {
+            window.requestAnimationFrame(function () {
+              meta.setAttribute('content', barColor + 'fe');
+              window.requestAnimationFrame(function () {
+                meta.setAttribute('content', barColor);
+              });
+            });
+          }
         }
         try {
           window.localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light');
@@ -53,14 +141,9 @@
       }
 
       window.__naivesSetWebTheme = applyWebTheme;
+      window.__naivesRecalcViewport = triggerIosViewportRecalc;
 
-      var ua = (navigator.userAgent || '').toLowerCase();
-      var isIos = /iphone|ipad|ipod/.test(ua);
-      var isStandalone =
-        Boolean(navigator.standalone) ||
-        (window.matchMedia &&
-          window.matchMedia('(display-mode: standalone)').matches);
-      if (isIos && isStandalone) {
+      if (isIosDevice() && isStandaloneMode()) {
         document.documentElement.classList.add('ios-standalone');
       }
 
@@ -102,17 +185,40 @@
       color: var(--ink);
       width: 100%;
       height: 100%;
-      height: 100dvh;
       overflow: hidden;
       overscroll-behavior: none;
       -webkit-text-size-adjust: 100%;
       -webkit-tap-highlight-color: transparent;
       font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
+    /* Standalone PWA cold-start fix: 100vh is initialized reliably from cold start
+       on iOS, whereas 100% collapses viewport-fit=cover and 100dvh is stale until rotation. */
+    @media (display-mode: standalone) {
+      html {
+        height: 100vh;
+        min-height: 100vh;
+      }
+      body {
+        height: 100vh;
+        min-height: 100vh;
+        position: fixed;
+        inset: 0;
+      }
+    }
+    html.ios-standalone {
+      height: 100vh;
+      min-height: 100vh;
+    }
+    html.ios-standalone body {
+      height: 100vh;
+      min-height: 100vh;
+      position: fixed;
+      inset: 0;
+    }
     /* iOS 26/27 standalone PWA status bar color sampling strip (WebKit fixedContainerEdges).
        Height > 10px & full-width opaque fixed element without backdrop-filter tells iOS
        to tint the status bar with --bar and suppress the frosted top blur, while sitting
-       in the empty top padding of the 56dp header with pointer-events: none. */
+       transparently to pointer events above the 56dp header padding. */
     #ios-status-bar-tint {
       display: none;
     }
@@ -207,6 +313,11 @@
       if (el) {
         el.classList.add('hidden');
         setTimeout(function () { el.remove(); }, 260);
+      }
+      if (window.__naivesRecalcViewport) {
+        setTimeout(window.__naivesRecalcViewport, 120);
+        setTimeout(window.__naivesRecalcViewport, 450);
+        setTimeout(window.__naivesRecalcViewport, 1000);
       }
     });
   </script>

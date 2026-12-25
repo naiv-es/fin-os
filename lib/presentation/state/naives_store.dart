@@ -237,6 +237,134 @@ class NaivesStore extends ChangeNotifier {
         .toList();
   }
 
+  bool get isReadOnlyPartnerView =>
+      HouseholdAccessPolicy.isPartnerReadOnlyLens(_activeLens);
+
+  bool get canCreateInCurrentLens =>
+      HouseholdAccessPolicy.canCreateInLens(_activeLens);
+
+  bool get canCloseOrSnapshotInCurrentLens =>
+      HouseholdAccessPolicy.canCloseOrSnapshotInLens(_activeLens);
+
+  String get partnerReadOnlyMessage =>
+      "Read-only: You cannot write on ${identity.partnerName}'s behalf. "
+      'Switch to ${identity.selfName} or Household.';
+
+  bool isOwnedByCurrentUser(String? ownerUserId) =>
+      HouseholdAccessPolicy.isOwnedByUser(
+        recordOwnerUserId: ownerUserId,
+        currentUserId: currentUserId,
+      );
+
+  bool canEditOwnedRecord(String? ownerUserId) =>
+      HouseholdAccessPolicy.canMutateOwnedRecord(
+        activeLens: _activeLens,
+        recordOwnerUserId: ownerUserId,
+        currentUserId: currentUserId,
+      );
+
+  bool canEditTransaction(LedgerTransaction tx) =>
+      canEditOwnedRecord(tx.ownerUserId);
+
+  List<Account> get writableAccounts => snapshot.accounts
+      .where(
+        (a) =>
+            !a.isDeleted &&
+            !a.isArchived &&
+            isOwnedByCurrentUser(a.ownerUserId),
+      )
+      .toList();
+
+  List<Account> get ownPooledAccounts => writableAccounts
+      .where((a) => a.accountType.isLiquid && a.isInCashPool)
+      .toList();
+
+  Account? get ownPoolMaster {
+    final masters = snapshot.accounts
+        .where(
+          (a) =>
+              !a.isDeleted &&
+              !a.isArchived &&
+              a.isPoolMaster &&
+              isOwnedByCurrentUser(a.ownerUserId),
+        )
+        .toList();
+    if (masters.isEmpty) return null;
+    final me = currentUserId;
+    if (me != null && me.isNotEmpty) {
+      final exact = masters.where((m) => m.ownerUserId == me);
+      if (exact.isNotEmpty) return exact.first;
+    }
+    return masters.first;
+  }
+
+  List<LoanPayable> get writableLoans => snapshot.loanPayables
+      .where((l) => !l.isDeleted && isOwnedByCurrentUser(l.ownerUserId))
+      .toList();
+
+  /// Allows paying your own loan, OR a shared Household loan when in Household lens
+  /// (funded strictly from your own account). Editing/deleting loans remains owner-only.
+  List<LoanPayable> get payableLoansInCurrentLens => snapshot.loanPayables
+      .where(
+        (l) =>
+            !l.isDeleted &&
+            !l.isPaidOff &&
+            (isOwnedByCurrentUser(l.ownerUserId) ||
+                (_activeLens == HouseholdLens.household &&
+                    l.visibility == RecordVisibility.shared)),
+      )
+      .toList();
+
+  List<PortfolioHolding> get writableHoldings => snapshot.holdings
+      .where((h) => !h.isDeleted && isOwnedByCurrentUser(h.ownerUserId))
+      .toList();
+
+  List<FixedAsset> get writableFixedAssets => snapshot.fixedAssets
+      .where(
+        (a) =>
+            !a.isDeleted &&
+            !a.isArchived &&
+            isOwnedByCurrentUser(a.ownerUserId),
+      )
+      .toList();
+
+  List<RecurringRule> get visibleRecurringRules =>
+      NaivesLedgerEngine.filterRecurringRulesForLens(
+        rules: snapshot.recurringRules,
+        visibleAccountIds: {for (final a in visibleAccounts) a.id},
+        lens: _activeLens,
+        currentUserId: currentUserId,
+      );
+
+  List<RecurringRule> get writableRecurringRules => snapshot.recurringRules
+      .where((r) => !r.isDeleted && isOwnedByCurrentUser(r.ownerUserId))
+      .toList();
+
+  void _assertCanWriteInLens() {
+    if (isReadOnlyPartnerView) {
+      throw StateError(partnerReadOnlyMessage);
+    }
+  }
+
+  void _assertOwnsRecord(String? ownerUserId, String entityLabel) {
+    _assertCanWriteInLens();
+    if (!isOwnedByCurrentUser(ownerUserId)) {
+      throw StateError(
+        "Read-only: This $entityLabel belongs to ${identity.partnerName}.",
+      );
+    }
+  }
+
+  void _assertOwnsAccount(String accountId, {String role = 'account'}) {
+    _assertCanWriteInLens();
+    final acc = accountById(accountId);
+    if (acc != null && !isOwnedByCurrentUser(acc.ownerUserId)) {
+      throw StateError(
+        "Read-only: Cannot use ${identity.partnerName}'s $role (${acc.name}).",
+      );
+    }
+  }
+
   int get tabIndex => _tabIndex;
   int get cashSubIndex => _cashSubIndex;
   int get toolsSubIndex => _toolsSubIndex;
@@ -265,18 +393,14 @@ class NaivesStore extends ChangeNotifier {
       .where((a) => !a.isArchived && a.accountType.isLiquid && !a.isInCashPool)
       .toList();
 
-  /// Preferred `Main Cash Pool` master account for the current lens/user, if created.
+  /// Preferred `Main Cash Pool` master account for the current lens/user.
+  /// Never falls back to partner's pool master outside `HouseholdLens.partner`.
   Account? get activePoolMaster {
+    if (_activeLens != HouseholdLens.partner) return ownPoolMaster;
     final masters = visibleAccounts
         .where((a) => !a.isArchived && a.isPoolMaster)
         .toList();
-    if (masters.isEmpty) return null;
-    final me = repository.ownerUserId;
-    if (_activeLens != HouseholdLens.partner && me != null && me.isNotEmpty) {
-      final mine = masters.where((m) => m.ownerUserId == me);
-      if (mine.isNotEmpty) return mine.first;
-    }
-    return masters.first;
+    return masters.isEmpty ? null : masters.first;
   }
 
   /// Known Indonesian bank/e-wallet source tags plus any custom tags in the ledger.
@@ -655,9 +779,25 @@ class NaivesStore extends ChangeNotifier {
       .where((p) => p.status == PendingCaptureStatus.pending)
       .toList();
 
-  List<RecurringRule> get unpostedRecurringForMonth => snapshot.recurringRules
+  List<RecurringRule> get unpostedRecurringForMonth => writableRecurringRules
       .where((r) => r.isActive && r.lastPostedYm != _selectedYm)
       .toList();
+
+  void openLedgerFilteredByCategory(String categoryName) {
+    _ledgerSearch = categoryName;
+    _ledgerFilterAcc = 'all';
+    _ledgerFilterType = 'all';
+    _tabIndex = 1;
+    _cashSubIndex = 2;
+    notifyListeners();
+  }
+
+  Future<void> setCoreMonthlyBudget(int budgetIdr) async {
+    _assertCanWriteInLens();
+    await updateSettings(
+      settings.copyWith(coreMonthlyBudgetIdr: budgetIdr < 0 ? 0 : budgetIdr),
+    );
+  }
 
   // --- SETTINGS MUTATIONS ---
   Future<void> updateSettings(NaivesSettings next) async {
@@ -718,12 +858,41 @@ class NaivesStore extends ChangeNotifier {
 
   // --- TRANSACTIONS CRUD ---
   Future<void> saveTransaction(LedgerTransaction tx) async {
+    _assertCanWriteInLens();
+    LedgerTransaction? existing;
+    for (final t in snapshot.transactions) {
+      if (t.id == tx.id) {
+        existing = t;
+        break;
+      }
+    }
+    if (existing != null) {
+      _assertOwnsRecord(existing.ownerUserId, 'transaction');
+    } else if (tx.ownerUserId != null && tx.ownerUserId!.isNotEmpty) {
+      _assertOwnsRecord(tx.ownerUserId, 'transaction');
+    }
+    _assertOwnsAccount(tx.accountId, role: 'account');
+    for (final sp in tx.splits) {
+      _assertOwnsAccount(sp.accountId, role: 'split account');
+    }
+    if (tx.toAccountId != null &&
+        tx.toAccountId!.isNotEmpty &&
+        tx.txType != TxType.spouseTransfer) {
+      _assertOwnsAccount(tx.toAccountId!, role: 'destination account');
+    }
     _assertPeriodUnlocked(tx.txDate);
-    await repository.upsertTransaction(tx);
+    final effectiveTx = (existing == null &&
+            (tx.ownerUserId == null || tx.ownerUserId!.isEmpty) &&
+            currentUserId != null &&
+            currentUserId!.isNotEmpty)
+        ? tx.copyWith(ownerUserId: currentUserId)
+        : tx;
+    await repository.upsertTransaction(effectiveTx);
     await reload(checkAnomalies: true);
   }
 
   Future<void> deleteTransaction(LedgerTransaction tx) async {
+    _assertOwnsRecord(tx.ownerUserId, 'transaction');
     _assertPeriodUnlocked(tx.txDate);
     await repository.deleteTransaction(tx.id);
     await reload();
@@ -731,74 +900,190 @@ class NaivesStore extends ChangeNotifier {
 
   // --- ACCOUNTS CRUD ---
   Future<void> saveAccount(Account account) async {
-    await repository.upsertAccount(account);
+    _assertCanWriteInLens();
+    final existing = accountById(account.id);
+    if (existing != null) {
+      _assertOwnsRecord(existing.ownerUserId, 'account');
+    } else if (account.ownerUserId != null && account.ownerUserId!.isNotEmpty) {
+      _assertOwnsRecord(account.ownerUserId, 'account');
+    }
+    final effectiveAcc = (existing == null &&
+            (account.ownerUserId == null || account.ownerUserId!.isEmpty) &&
+            currentUserId != null &&
+            currentUserId!.isNotEmpty)
+        ? account.copyWith(ownerUserId: currentUserId)
+        : account;
+    await repository.upsertAccount(effectiveAcc);
     await reload();
   }
 
   Future<bool> deleteAccountIfUnlinked(String accountId) async {
+    _assertOwnsAccount(accountId, role: 'account');
     final ok = await repository.deleteAccountIfUnlinked(accountId);
     if (ok) await reload();
     return ok;
   }
 
   Future<void> archiveAccount(String accountId, {bool archived = true}) async {
+    _assertOwnsAccount(accountId, role: 'account');
     await repository.archiveAccount(accountId, archived: archived);
     await reload();
   }
 
   // --- CATEGORIES & RECURRING CRUD ---
   Future<void> saveCategory(CategoryItem category) async {
+    _assertCanWriteInLens();
     await repository.upsertCategory(category);
     await reload();
   }
 
   Future<bool> deleteCategoryIfUnused(String categoryId) async {
+    _assertCanWriteInLens();
     final ok = await repository.deleteCategoryIfUnused(categoryId);
     if (ok) await reload();
     return ok;
   }
 
   Future<void> saveRecurringRule(RecurringRule rule) async {
-    await repository.upsertRecurringRule(rule);
+    _assertCanWriteInLens();
+    RecurringRule? existing;
+    for (final r in snapshot.recurringRules) {
+      if (r.id == rule.id) {
+        existing = r;
+        break;
+      }
+    }
+    if (existing != null) {
+      _assertOwnsRecord(existing.ownerUserId, 'recurring rule');
+    } else if (rule.ownerUserId != null && rule.ownerUserId!.isNotEmpty) {
+      _assertOwnsRecord(rule.ownerUserId, 'recurring rule');
+    }
+    _assertOwnsAccount(rule.accountId, role: 'account');
+    if (rule.toAccountId != null &&
+        rule.toAccountId!.isNotEmpty &&
+        rule.txType != TxType.spouseTransfer) {
+      _assertOwnsAccount(rule.toAccountId!, role: 'destination account');
+    }
+    final effectiveRule = (existing == null &&
+            (rule.ownerUserId == null || rule.ownerUserId!.isEmpty) &&
+            currentUserId != null &&
+            currentUserId!.isNotEmpty)
+        ? rule.copyWith(ownerUserId: currentUserId)
+        : rule;
+    await repository.upsertRecurringRule(effectiveRule);
     await reload();
   }
 
   Future<void> deleteRecurringRule(String ruleId) async {
+    _assertCanWriteInLens();
+    for (final r in snapshot.recurringRules) {
+      if (r.id == ruleId) {
+        _assertOwnsRecord(r.ownerUserId, 'recurring rule');
+        break;
+      }
+    }
     await repository.deleteRecurringRule(ruleId);
     await reload();
   }
 
   Future<List<LedgerTransaction>> postAllDueRecurring() async {
+    _assertCanWriteInLens();
     _assertPeriodUnlocked(_selectedYm);
-    final posted = await repository.postDueRecurringRules(_selectedYm);
-    await reload(checkAnomalies: true);
+    final dueOwnIds = writableRecurringRules
+        .where((r) => r.isActive && r.lastPostedYm != _selectedYm)
+        .where((r) {
+          final acc = accountById(r.accountId);
+          return acc == null || isOwnedByCurrentUser(acc.ownerUserId);
+        })
+        .map((r) => r.id)
+        .toSet();
+    if (dueOwnIds.isEmpty) return const [];
+    final posted = await repository.postDueRecurringRules(
+      _selectedYm,
+      onlyRuleIds: dueOwnIds,
+    );
+    if (posted.isNotEmpty) {
+      await reload(checkAnomalies: true);
+    }
     return posted;
   }
 
   // --- ATOMIC CICILAN CRUD ---
   Future<void> saveCicilan(CicilanPlan plan) async {
-    await repository.upsertCicilan(plan);
+    _assertCanWriteInLens();
+    CicilanPlan? existing;
+    for (final c in snapshot.cicilanPlans) {
+      if (c.id == plan.id) {
+        existing = c;
+        break;
+      }
+    }
+    if (existing != null) {
+      _assertOwnsRecord(existing.ownerUserId, 'cicilan plan');
+    } else if (plan.ownerUserId != null && plan.ownerUserId!.isNotEmpty) {
+      _assertOwnsRecord(plan.ownerUserId, 'cicilan plan');
+    }
+    _assertOwnsAccount(plan.ccAccountId, role: 'credit card');
+    final effectivePlan = (existing == null &&
+            (plan.ownerUserId == null || plan.ownerUserId!.isEmpty) &&
+            currentUserId != null &&
+            currentUserId!.isNotEmpty)
+        ? plan.copyWith(ownerUserId: currentUserId)
+        : plan;
+    await repository.upsertCicilan(effectivePlan);
     await reload();
   }
 
   Future<void> deleteCicilan(String planId) async {
+    _assertCanWriteInLens();
+    for (final c in snapshot.cicilanPlans) {
+      if (c.id == planId) {
+        _assertOwnsRecord(c.ownerUserId, 'cicilan plan');
+        _assertOwnsAccount(c.ccAccountId, role: 'credit card');
+        break;
+      }
+    }
     await repository.deleteCicilan(planId);
     await reload();
   }
 
   Future<LedgerTransaction?> postCicilan(String planId) async {
+    _assertCanWriteInLens();
+    for (final c in snapshot.cicilanPlans) {
+      if (c.id == planId) {
+        _assertOwnsRecord(c.ownerUserId, 'cicilan plan');
+        _assertOwnsAccount(c.ccAccountId, role: 'credit card');
+        break;
+      }
+    }
     final tx = await repository.postCicilanInstallment(cicilanId: planId);
     await reload(checkAnomalies: true);
     return tx;
   }
 
   Future<LedgerTransaction?> undoCicilan(String planId) async {
+    _assertCanWriteInLens();
+    for (final c in snapshot.cicilanPlans) {
+      if (c.id == planId) {
+        _assertOwnsRecord(c.ownerUserId, 'cicilan plan');
+        _assertOwnsAccount(c.ccAccountId, role: 'credit card');
+        break;
+      }
+    }
     final removed = await repository.undoCicilanInstallment(planId);
     await reload();
     return removed;
   }
 
   Future<LedgerTransaction?> earlyPayoffCicilan(String planId) async {
+    _assertCanWriteInLens();
+    for (final c in snapshot.cicilanPlans) {
+      if (c.id == planId) {
+        _assertOwnsRecord(c.ownerUserId, 'cicilan plan');
+        _assertOwnsAccount(c.ccAccountId, role: 'credit card');
+        break;
+      }
+    }
     final tx = await repository.earlyPayoffCicilan(planId);
     await reload();
     return tx;
@@ -806,11 +1091,37 @@ class NaivesStore extends ChangeNotifier {
 
   // --- PORTFOLIO HOLDINGS & ACTIVITIES CRUD ---
   Future<void> saveHolding(PortfolioHolding holding) async {
-    await repository.upsertHolding(holding);
+    _assertCanWriteInLens();
+    PortfolioHolding? existing;
+    for (final h in snapshot.holdings) {
+      if (h.id == holding.id) {
+        existing = h;
+        break;
+      }
+    }
+    if (existing != null) {
+      _assertOwnsRecord(existing.ownerUserId, 'holding');
+    } else if (holding.ownerUserId != null && holding.ownerUserId!.isNotEmpty) {
+      _assertOwnsRecord(holding.ownerUserId, 'holding');
+    }
+    final effectiveHolding = (existing == null &&
+            (holding.ownerUserId == null || holding.ownerUserId!.isEmpty) &&
+            currentUserId != null &&
+            currentUserId!.isNotEmpty)
+        ? holding.copyWith(ownerUserId: currentUserId)
+        : holding;
+    await repository.upsertHolding(effectiveHolding);
     await reload();
   }
 
   Future<void> deleteHolding(String holdingId) async {
+    _assertCanWriteInLens();
+    for (final h in snapshot.holdings) {
+      if (h.id == holdingId) {
+        _assertOwnsRecord(h.ownerUserId, 'holding');
+        break;
+      }
+    }
     await repository.deleteHolding(holdingId);
     await reload();
   }
@@ -819,16 +1130,36 @@ class NaivesStore extends ChangeNotifier {
       .where((a) => !a.isArchived && a.accountType == AccountType.rdn)
       .toList();
 
+  List<Account> get writableRdnAccounts => writableAccounts
+      .where((a) => a.accountType == AccountType.rdn)
+      .toList();
+
   Future<PortfolioActivity> addPortfolioActivity(
     PortfolioActivity activity, {
     bool syncRdnCash = false,
     String? rdnAccountId,
   }) async {
+    _assertCanWriteInLens();
+    for (final h in snapshot.holdings) {
+      if (h.id == activity.holdingId) {
+        _assertOwnsRecord(h.ownerUserId, 'holding');
+        break;
+      }
+    }
     if (syncRdnCash) {
+      if (rdnAccountId != null && rdnAccountId.isNotEmpty) {
+        _assertOwnsAccount(rdnAccountId, role: 'RDN account');
+      }
       _assertPeriodUnlocked(activity.activityDate);
     }
+    final effectiveAct =
+        ((activity.ownerUserId == null || activity.ownerUserId!.isEmpty) &&
+                currentUserId != null &&
+                currentUserId!.isNotEmpty)
+            ? activity.copyWith(ownerUserId: currentUserId)
+            : activity;
     final saved = await repository.recordPortfolioActivityAndUpdateHolding(
-      activity: activity,
+      activity: effectiveAct,
       liveUsdIdr: settings.usdIdr,
       syncRdnCash: syncRdnCash,
       rdnAccountId: rdnAccountId,
@@ -838,6 +1169,19 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<void> deletePortfolioActivityAndReplay(String activityId) async {
+    _assertCanWriteInLens();
+    for (final a in snapshot.activities) {
+      if (a.id == activityId) {
+        _assertOwnsRecord(a.ownerUserId, 'portfolio activity');
+        for (final h in snapshot.holdings) {
+          if (h.id == a.holdingId) {
+            _assertOwnsRecord(h.ownerUserId, 'holding');
+            break;
+          }
+        }
+        break;
+      }
+    }
     await repository.deletePortfolioActivityAndReplay(
       activityId: activityId,
       liveUsdIdr: settings.usdIdr,
@@ -848,6 +1192,15 @@ class NaivesStore extends ChangeNotifier {
   Future<int> batchUpdateHoldingPrices(
     Map<String, double> pricesByHoldingId,
   ) async {
+    _assertCanWriteInLens();
+    for (final hId in pricesByHoldingId.keys) {
+      for (final h in snapshot.holdings) {
+        if (h.id == hId) {
+          _assertOwnsRecord(h.ownerUserId, 'holding');
+          break;
+        }
+      }
+    }
     final count = await repository.batchUpdateHoldingPrices(
       pricesByHoldingId: pricesByHoldingId,
       asOfDateIso: clock.todayIso(),
@@ -858,6 +1211,7 @@ class NaivesStore extends ChangeNotifier {
 
   // --- v5.1 POOLED CASH, FIXED ASSETS, LOAN PAYABLES & SAVINGS GOALS ---
   Future<Account> ensureMainCashPoolAccount() async {
+    _assertCanWriteInLens();
     final pool = await repository.ensureMainCashPoolAccount(
       userKey: currentUserId ?? identity.selfName,
       ownerUserId: currentUserId,
@@ -867,11 +1221,37 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<void> saveFixedAsset(FixedAsset asset) async {
-    await repository.upsertFixedAsset(asset);
+    _assertCanWriteInLens();
+    FixedAsset? existing;
+    for (final a in snapshot.fixedAssets) {
+      if (a.id == asset.id) {
+        existing = a;
+        break;
+      }
+    }
+    if (existing != null) {
+      _assertOwnsRecord(existing.ownerUserId, 'fixed asset');
+    } else if (asset.ownerUserId != null && asset.ownerUserId!.isNotEmpty) {
+      _assertOwnsRecord(asset.ownerUserId, 'fixed asset');
+    }
+    final effectiveAsset = (existing == null &&
+            (asset.ownerUserId == null || asset.ownerUserId!.isEmpty) &&
+            currentUserId != null &&
+            currentUserId!.isNotEmpty)
+        ? asset.copyWith(ownerUserId: currentUserId)
+        : asset;
+    await repository.upsertFixedAsset(effectiveAsset);
     await reload();
   }
 
   Future<void> deleteFixedAsset(String assetId) async {
+    _assertCanWriteInLens();
+    for (final a in snapshot.fixedAssets) {
+      if (a.id == assetId) {
+        _assertOwnsRecord(a.ownerUserId, 'fixed asset');
+        break;
+      }
+    }
     await repository.deleteFixedAsset(assetId);
     await reload();
   }
@@ -885,15 +1265,32 @@ class NaivesStore extends ChangeNotifier {
     LoanPayable? loan,
     int downPaymentIdr = 0,
   }) async {
+    _assertCanWriteInLens();
+    if (paymentAccountId != null && paymentAccountId.isNotEmpty) {
+      _assertOwnsAccount(paymentAccountId, role: 'payment account');
+    }
     if (mode != FixedAssetAcquisitionMode.alreadyOwned) {
       _assertPeriodUnlocked(asset.purchaseDate);
     }
+    final effectiveAsset =
+        ((asset.ownerUserId == null || asset.ownerUserId!.isEmpty) &&
+                currentUserId != null &&
+                currentUserId!.isNotEmpty)
+            ? asset.copyWith(ownerUserId: currentUserId)
+            : asset;
+    final effectiveLoan = loan == null
+        ? null
+        : (((loan.ownerUserId == null || loan.ownerUserId!.isEmpty) &&
+                currentUserId != null &&
+                currentUserId!.isNotEmpty)
+            ? loan.copyWith(ownerUserId: currentUserId)
+            : loan);
     final result = await repository.createFixedAssetWithAcquisition(
-      asset: asset,
+      asset: effectiveAsset,
       mode: mode,
       paymentAccountId: paymentAccountId,
       paymentSourceTag: paymentSourceTag,
-      loan: loan,
+      loan: effectiveLoan,
       downPaymentIdr: downPaymentIdr,
     );
     await reload();
@@ -901,11 +1298,45 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<void> saveLoanPayable(LoanPayable loan) async {
-    await repository.upsertLoanPayable(loan);
+    _assertCanWriteInLens();
+    LoanPayable? existing;
+    for (final l in snapshot.loanPayables) {
+      if (l.id == loan.id) {
+        existing = l;
+        break;
+      }
+    }
+    if (existing != null) {
+      _assertOwnsRecord(existing.ownerUserId, 'loan');
+    } else if (loan.ownerUserId != null && loan.ownerUserId!.isNotEmpty) {
+      _assertOwnsRecord(loan.ownerUserId, 'loan');
+    }
+    if (loan.linkedAssetId != null && loan.linkedAssetId!.isNotEmpty) {
+      for (final a in snapshot.fixedAssets) {
+        if (a.id == loan.linkedAssetId) {
+          _assertOwnsRecord(a.ownerUserId, 'linked asset');
+          break;
+        }
+      }
+    }
+    final effectiveLoan = (existing == null &&
+            (loan.ownerUserId == null || loan.ownerUserId!.isEmpty) &&
+            currentUserId != null &&
+            currentUserId!.isNotEmpty)
+        ? loan.copyWith(ownerUserId: currentUserId)
+        : loan;
+    await repository.upsertLoanPayable(effectiveLoan);
     await reload();
   }
 
   Future<void> deleteLoanPayable(String loanId) async {
+    _assertCanWriteInLens();
+    for (final l in snapshot.loanPayables) {
+      if (l.id == loanId) {
+        _assertOwnsRecord(l.ownerUserId, 'loan');
+        break;
+      }
+    }
     await repository.deleteLoanPayable(loanId);
     await reload();
   }
@@ -923,6 +1354,20 @@ class NaivesStore extends ChangeNotifier {
     String? paymentSourceTag,
     RecordVisibility? visibility,
   }) async {
+    _assertCanWriteInLens();
+    _assertOwnsAccount(fromAccountId, role: 'account');
+    for (final l in snapshot.loanPayables) {
+      if (l.id == loanId) {
+        final allowedSharedPay = _activeLens == HouseholdLens.household &&
+            l.visibility == RecordVisibility.shared;
+        if (!isOwnedByCurrentUser(l.ownerUserId) && !allowedSharedPay) {
+          throw StateError(
+            "Read-only: This loan belongs to ${identity.partnerName}.",
+          );
+        }
+        break;
+      }
+    }
     _assertPeriodUnlocked(txDate);
     final tx = await repository.recordLoanPayment(
       loanId: loanId,
@@ -942,11 +1387,37 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<void> saveSavingsGoal(SavingsGoal goal) async {
-    await repository.upsertSavingsGoal(goal);
+    _assertCanWriteInLens();
+    SavingsGoal? existing;
+    for (final g in snapshot.savingsGoals) {
+      if (g.id == goal.id) {
+        existing = g;
+        break;
+      }
+    }
+    if (existing != null) {
+      _assertOwnsRecord(existing.ownerUserId, 'savings goal');
+    } else if (goal.ownerUserId != null && goal.ownerUserId!.isNotEmpty) {
+      _assertOwnsRecord(goal.ownerUserId, 'savings goal');
+    }
+    final effectiveGoal = (existing == null &&
+            (goal.ownerUserId == null || goal.ownerUserId!.isEmpty) &&
+            currentUserId != null &&
+            currentUserId!.isNotEmpty)
+        ? goal.copyWith(ownerUserId: currentUserId)
+        : goal;
+    await repository.upsertSavingsGoal(effectiveGoal);
     await reload();
   }
 
   Future<void> deleteSavingsGoal(String goalId) async {
+    _assertCanWriteInLens();
+    for (final g in snapshot.savingsGoals) {
+      if (g.id == goalId) {
+        _assertOwnsRecord(g.ownerUserId, 'savings goal');
+        break;
+      }
+    }
     await repository.deleteSavingsGoal(goalId);
     await reload();
   }
@@ -969,6 +1440,7 @@ class NaivesStore extends ChangeNotifier {
     required int actualBalanceIdr,
     String note = '',
   }) async {
+    _assertOwnsAccount(accountId, role: 'account');
     final acc = accountById(accountId);
     if (acc == null) return null;
     final pos = computed.positions[accountId]!;
@@ -988,6 +1460,7 @@ class NaivesStore extends ChangeNotifier {
     Account account,
     bool includeInPool,
   ) async {
+    _assertOwnsRecord(account.ownerUserId, 'account');
     await repository.upsertAccount(
       account.copyWith(
         isInCashPool: includeInPool,
@@ -1003,12 +1476,22 @@ class NaivesStore extends ChangeNotifier {
     Map<String, int> actualBalancesByAccountId = const {},
     String note = '',
   }) async {
+    _assertOwnsRecord(poolMaster.ownerUserId, 'cash pool');
     _assertPeriodUnlocked(clock.todayIso());
+    final ownIds = {for (final a in ownPooledAccounts) a.id};
+    final filteredActuals = <String, int>{
+      for (final entry in actualBalancesByAccountId.entries)
+        if (ownIds.contains(entry.key)) entry.key: entry.value,
+    };
+    final ownBookTotal = ownPooledAccounts.fold<int>(
+      0,
+      (sum, a) => sum + (computed.positions[a.id]?.balanceIdr ?? 0),
+    );
     final adj = await repository.recordPoolCheckpoint(
       poolMaster: poolMaster,
-      bookTotalPoolIdr: computed.pooledCashIdr,
+      bookTotalPoolIdr: ownBookTotal,
       actualTotalPoolIdr: actualTotalPoolIdr,
-      actualBalancesByAccountId: actualBalancesByAccountId,
+      actualBalancesByAccountId: filteredActuals,
       note: note,
     );
     await reload();
@@ -1020,6 +1503,7 @@ class NaivesStore extends ChangeNotifier {
     required String rawCsv,
     required String accountId,
   }) async {
+    _assertOwnsAccount(accountId, role: 'account');
     final parsed = CsvDedupeEngine.parseAndDedupeBankCsv(
       rawCsv: rawCsv,
       accountId: accountId,
@@ -1065,6 +1549,7 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<PendingCapture?> simulateTwinBriAlert() async {
+    _assertCanWriteInLens();
     final today = clock.todayIso();
     final alert1 = CsvDedupeEngine.parseNotificationAlert(
       sourcePackage: 'com.bri.creditcard',
@@ -1088,12 +1573,14 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<LedgerTransaction?> approvePendingCapture(String id) async {
+    _assertCanWriteInLens();
     final tx = await repository.approvePendingCapture(id);
     await reload(checkAnomalies: true);
     return tx;
   }
 
   Future<void> dismissPendingCapture(String id) async {
+    _assertCanWriteInLens();
     await repository.dismissPendingCapture(id);
     await reload();
   }
@@ -1102,14 +1589,22 @@ class NaivesStore extends ChangeNotifier {
     required String captureId,
     required String txId,
   }) async {
+    _assertCanWriteInLens();
     await repository.deleteTransaction(txId);
     await repository.restorePendingCapture(captureId);
     await reload();
   }
 
-  // --- MONTHLY CLOSING & SNAPSHOT ---
+  // --- MONTHLY CLOSING & SNAPSHOT (Always computed on Household lens!) ---
   Future<MonthlyClosing> closeAndLockCurrentMonth() async {
-    final c = computed;
+    _assertCanWriteInLens();
+    final c = NaivesLedgerEngine.compute(
+      snapshot: snapshot,
+      periodYm: _selectedYm,
+      lens: HouseholdLens.household,
+      currentUserId: currentUserId,
+      asOfDateIso: clock.todayIso(),
+    );
     final closing = MonthlyClosing(
       periodYm: _selectedYm,
       closedAt: clock.nowIsoTimestamp(),
@@ -1136,7 +1631,14 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<void> stampSnapshotUnlocked() async {
-    final c = computed;
+    _assertCanWriteInLens();
+    final c = NaivesLedgerEngine.compute(
+      snapshot: snapshot,
+      periodYm: _selectedYm,
+      lens: HouseholdLens.household,
+      currentUserId: currentUserId,
+      asOfDateIso: clock.todayIso(),
+    );
     final existingLock = isPeriodLocked(_selectedYm);
     final closing = MonthlyClosing(
       periodYm: _selectedYm,
@@ -1163,6 +1665,7 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Future<void> toggleLockMonth(String ym) async {
+    _assertCanWriteInLens();
     final currentlyLocked = isPeriodLocked(ym);
     if (!currentlyLocked) {
       await closeAndLockCurrentMonth();

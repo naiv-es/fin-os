@@ -24,7 +24,7 @@ Future<void> showRecurringManagerSheet(
       listenable: store,
       builder: (ctx, _) {
         final c = NaivesColors.of(ctx);
-        final rules = store.snapshot.recurringRules
+        final rules = store.visibleRecurringRules
             .where((r) => !r.isDeleted)
             .toList()
           ..sort((a, b) => a.dayOfMonth.compareTo(b.dayOfMonth));
@@ -60,20 +60,21 @@ Future<void> showRecurringManagerSheet(
                         ),
                       ),
                     ),
-                    TextButton(
-                      onPressed: () => _showRecurringEditor(
-                        ctx,
-                        store: store,
-                        onToast: onToast,
-                      ),
-                      child: Text(
-                        '+ Rule',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: c.sage,
+                    if (!store.isReadOnlyPartnerView)
+                      TextButton(
+                        onPressed: () => _showRecurringEditor(
+                          ctx,
+                          store: store,
+                          onToast: onToast,
+                        ),
+                        child: Text(
+                          '+ Rule',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: c.sage,
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -157,7 +158,7 @@ Future<void> showRecurringManagerSheet(
                         child: const Text('Close'),
                       ),
                     ),
-                    if (unposted.isNotEmpty) ...[
+                    if (unposted.isNotEmpty && !store.isReadOnlyPartnerView) ...[
                       const SizedBox(width: 8),
                       Expanded(
                         flex: 2,
@@ -200,6 +201,14 @@ Future<void> _showRecurringEditor(
   required ToastCallback onToast,
   RecurringRule? editing,
 }) {
+  if (editing == null && store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  if (editing != null && !store.canEditOwnedRecord(editing.ownerUserId)) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -249,7 +258,7 @@ class _RecurringEditorBodyState extends State<_RecurringEditorBody> {
     super.initState();
     final editing = widget.editing;
     final accs =
-        widget.store.visibleAccounts.where((a) => !a.isArchived).toList();
+        widget.store.writableAccounts.where((a) => !a.isArchived).toList();
     final cats = widget.store.snapshot.categories
         .where((c) => !c.isArchived && !c.isDeleted)
         .toList();
@@ -264,7 +273,7 @@ class _RecurringEditorBodyState extends State<_RecurringEditorBody> {
         ? editing!.txType
         : TxType.expense;
     accId = editing?.accountId ??
-        widget.store.activePoolMaster?.id ??
+        widget.store.ownPoolMaster?.id ??
         (accs.isNotEmpty ? accs.first.id : 'cash');
     toAccId = editing?.toAccountId ??
         accs.where((a) => a.id != accId).firstOrNull?.id;
@@ -286,7 +295,7 @@ class _RecurringEditorBodyState extends State<_RecurringEditorBody> {
     final onToast = widget.onToast;
     final editing = widget.editing;
     final c = NaivesColors.of(context);
-    final accs = store.visibleAccounts.where((a) => !a.isArchived).toList();
+    final accs = store.writableAccounts.where((a) => !a.isArchived).toList();
     final cats = store.snapshot.categories
         .where((x) => !x.isArchived && !x.isDeleted)
         .toList();
@@ -587,20 +596,21 @@ Future<void> showCategoryManagerSheet(
                         ),
                       ),
                     ),
-                    TextButton(
-                      onPressed: () => _showCategoryEditor(
-                        ctx,
-                        store: store,
-                        onToast: onToast,
-                      ),
-                      child: Text(
-                        '+ Category',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: c.sage,
+                    if (!store.isReadOnlyPartnerView)
+                      TextButton(
+                        onPressed: () => _showCategoryEditor(
+                          ctx,
+                          store: store,
+                          onToast: onToast,
+                        ),
+                        child: Text(
+                          '+ Category',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: c.sage,
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -683,6 +693,10 @@ Future<void> _showCategoryEditor(
   required ToastCallback onToast,
   CategoryItem? editing,
 }) {
+  if (store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -1049,20 +1063,21 @@ Future<void> showSavingsGoalsSheet(
                         ),
                       ),
                     ),
-                    TextButton(
-                      onPressed: () => _showGoalEditor(
-                        ctx,
-                        store: store,
-                        onToast: onToast,
-                      ),
-                      child: Text(
-                        '+ Goal',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: c.sage,
+                    if (!store.isReadOnlyPartnerView)
+                      TextButton(
+                        onPressed: () => _showGoalEditor(
+                          ctx,
+                          store: store,
+                          onToast: onToast,
+                        ),
+                        child: Text(
+                          '+ Goal',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: c.sage,
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -1173,6 +1188,14 @@ Future<void> _showGoalEditor(
   required ToastCallback onToast,
   SavingsGoal? editing,
 }) {
+  if (editing == null && store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  if (editing != null && !store.canEditOwnedRecord(editing.ownerUserId)) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -1253,7 +1276,7 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
     final onToast = widget.onToast;
     final editing = widget.editing;
     final c = NaivesColors.of(context);
-    final liquidAccs = store.visibleAccounts
+    final liquidAccs = store.writableAccounts
         .where((a) => !a.isArchived && a.accountType.isLiquid)
         .toList();
     final validLinkedAcc =

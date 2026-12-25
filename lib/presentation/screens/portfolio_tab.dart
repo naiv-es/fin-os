@@ -61,40 +61,42 @@ class _PortfolioTabState extends State<PortfolioTab> {
                   ),
                 ),
               ),
-              if (sub == 2)
-                TextButton(
-                  onPressed: () => showFixedAssetCrudSheet(
-                    context,
-                    store: store,
-                    onToast: onToast,
-                  ),
-                  child: Text(
-                    '+ Fixed Asset',
-                    style: NaivesTypography.uiText(
+              if (!store.isReadOnlyPartnerView) ...[
+                if (sub == 2)
+                  TextButton(
+                    onPressed: () => showFixedAssetCrudSheet(
                       context,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: c.sage,
+                      store: store,
+                      onToast: onToast,
+                    ),
+                    child: Text(
+                      '+ Fixed Asset',
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: c.sage,
+                      ),
+                    ),
+                  )
+                else
+                  TextButton(
+                    onPressed: () => showHoldingCrudSheet(
+                      context,
+                      store: store,
+                      onToast: onToast,
+                    ),
+                    child: Text(
+                      '+ Holding',
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: c.sage,
+                      ),
                     ),
                   ),
-                )
-              else
-                TextButton(
-                  onPressed: () => showHoldingCrudSheet(
-                    context,
-                    store: store,
-                    onToast: onToast,
-                  ),
-                  child: Text(
-                    '+ Holding',
-                    style: NaivesTypography.uiText(
-                      context,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: c.sage,
-                    ),
-                  ),
-                ),
+              ],
             ],
           ),
           const SizedBox(height: 8),
@@ -105,7 +107,16 @@ class _PortfolioTabState extends State<PortfolioTab> {
             meLabel: store.identity.selfName,
             partnerLabel: store.identity.partnerName,
           ),
-          const SizedBox(height: 8),
+          if (store.isReadOnlyPartnerView) ...[
+            const SizedBox(height: 8),
+            PartnerReadOnlyBanner(
+              partnerName: store.identity.partnerName,
+              selfName: store.identity.selfName,
+              onSwitchToMe: () => store.setLens(HouseholdLens.me),
+              onSwitchToHousehold: () => store.setLens(HouseholdLens.household),
+            ),
+          ] else
+            const SizedBox(height: 8),
           NaivesSegmentBar(
             labels: const ['Balance Sheet', 'Investments', 'Fixed Assets'],
             selectedIndex: sub,
@@ -517,36 +528,38 @@ class _PortfolioTabState extends State<PortfolioTab> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Wrap(
-          spacing: 7,
-          runSpacing: 6,
-          children: [
-            _PortfolioActionPill(
-              label: '+ Trade',
-              icon: Icons.swap_vert_rounded,
-              color: c.sage,
-              onTap: () => showTradeLoggerSheet(
-                context,
-                store: store,
-                onToast: onToast,
+        if (!store.isReadOnlyPartnerView) ...[
+          Wrap(
+            spacing: 7,
+            runSpacing: 6,
+            children: [
+              _PortfolioActionPill(
+                label: '+ Trade',
+                icon: Icons.swap_vert_rounded,
+                color: c.sage,
+                onTap: () => showTradeLoggerSheet(
+                  context,
+                  store: store,
+                  onToast: onToast,
+                ),
               ),
-            ),
-            _PortfolioActionPill(
-              label: summary != null && summary.staleHoldingsCount > 0
-                  ? 'Update Prices (${summary.staleHoldingsCount} stale)'
-                  : 'Update Prices',
-              icon: Icons.price_change_outlined,
-              color: summary != null && summary.staleHoldingsCount > 0
-                  ? c.ochre
-                  : c.indigo,
-              onTap: () => showBatchPriceUpdateSheet(
-                context,
-                store: store,
-                onToast: onToast,
+              _PortfolioActionPill(
+                label: summary != null && summary.staleHoldingsCount > 0
+                    ? 'Update Prices (${summary.staleHoldingsCount} stale)'
+                    : 'Update Prices',
+                icon: Icons.price_change_outlined,
+                color: summary != null && summary.staleHoldingsCount > 0
+                    ? c.ochre
+                    : c.indigo,
+                onTap: () => showBatchPriceUpdateSheet(
+                  context,
+                  store: store,
+                  onToast: onToast,
+                ),
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
+        ],
         if (summary != null && summary.hasRdnCashWarning) ...[
           const SizedBox(height: 9),
           NaivesSemanticCard(
@@ -894,6 +907,13 @@ class _PortfolioTabState extends State<PortfolioTab> {
                     final shortSym = h.symbol.length > 4
                         ? h.symbol.substring(0, 4)
                         : h.symbol;
+                    final canEditHolding =
+                        store.canEditOwnedRecord(h.ownerUserId);
+                    final ownerName = store.resolveAuthorName(
+                      createdByName: h.createdByName,
+                      createdByUserId: h.createdByUserId,
+                      ownerUserId: h.ownerUserId,
+                    );
                     return InkWell(
                       onTap: () => showHoldingHistorySheet(
                         context,
@@ -952,6 +972,13 @@ class _PortfolioTabState extends State<PortfolioTab> {
                                         WrapCrossAlignment.center,
                                     children: [
                                       NaivesPill(text: h.broker),
+                                      if (!canEditHolding &&
+                                          ownerName.isNotEmpty)
+                                        NaivesPill(
+                                          text: 'View only • $ownerName',
+                                          color: c.sakura,
+                                          background: c.sakuraBg,
+                                        ),
                                       if (days != null)
                                         NaivesPill(
                                           text: '${days}d',
@@ -1017,9 +1044,11 @@ class _PortfolioTabState extends State<PortfolioTab> {
                             ),
                             const SizedBox(width: 3),
                             Icon(
-                              Icons.chevron_right_rounded,
-                              color: c.ink3,
-                              size: 18,
+                              canEditHolding
+                                  ? Icons.chevron_right_rounded
+                                  : Icons.lock_outline_rounded,
+                              color: canEditHolding ? c.ink3 : c.sakura,
+                              size: canEditHolding ? 18 : 15,
                             ),
                           ],
                         ),
@@ -1116,11 +1145,13 @@ class _PortfolioTabState extends State<PortfolioTab> {
         if (assets.isEmpty)
           NaivesSemanticCard(
             padding: const EdgeInsets.all(22),
-            onTap: () => showFixedAssetCrudSheet(
-              context,
-              store: store,
-              onToast: onToast,
-            ),
+            onTap: () => store.isReadOnlyPartnerView
+                ? onToast(store.partnerReadOnlyMessage)
+                : showFixedAssetCrudSheet(
+                    context,
+                    store: store,
+                    onToast: onToast,
+                  ),
             child: Column(
               children: [
                 const Text('🏡', style: TextStyle(fontSize: 26)),
@@ -1135,7 +1166,9 @@ class _PortfolioTabState extends State<PortfolioTab> {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  'Tap + Fixed Asset to add Vehicles, Tech, Property, or Valuables (Owned, Cash/CC CapEx, or Loan + DP).',
+                  store.isReadOnlyPartnerView
+                      ? 'Switch to your ledger or Household to add fixed assets.'
+                      : 'Tap + Fixed Asset to add Vehicles, Tech, Property, or Valuables (Owned, Cash/CC CapEx, or Loan + DP).',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 11.5, color: c.ink2),
                 ),
@@ -1173,16 +1206,26 @@ class _PortfolioTabState extends State<PortfolioTab> {
                         fa,
                         todayIso,
                       );
+                      final canEditAsset =
+                          store.canEditOwnedRecord(fa.ownerUserId);
+                      final ownerName = store.resolveAuthorName(
+                        createdByName: fa.createdByName,
+                        createdByUserId: fa.createdByUserId,
+                        ownerUserId: fa.ownerUserId,
+                      );
                       final hasDepDelta =
+                          canEditAsset &&
                           fa.depreciationRateBps > 0 &&
                           suggested < fa.currentValueIdr;
                       return InkWell(
-                        onTap: () => showFixedAssetCrudSheet(
-                          context,
-                          store: store,
-                          onToast: onToast,
-                          editing: fa,
-                        ),
+                        onTap: () => canEditAsset
+                            ? showFixedAssetCrudSheet(
+                                context,
+                                store: store,
+                                onToast: onToast,
+                                editing: fa,
+                              )
+                            : onToast(store.partnerReadOnlyMessage),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 13,
@@ -1215,6 +1258,12 @@ class _PortfolioTabState extends State<PortfolioTab> {
                                       runSpacing: 2,
                                       children: [
                                         NaivesPill(text: 'SPT $code'),
+                                        if (!canEditAsset && ownerName.isNotEmpty)
+                                          NaivesPill(
+                                            text: 'View only • $ownerName',
+                                            color: c.sakura,
+                                            background: c.sakuraBg,
+                                          ),
                                         if (linkedDebt > 0)
                                           NaivesPill(
                                             text:
@@ -1278,9 +1327,11 @@ class _PortfolioTabState extends State<PortfolioTab> {
                               ),
                               const SizedBox(width: 3),
                               Icon(
-                                Icons.chevron_right_rounded,
-                                color: c.ink3,
-                                size: 18,
+                                canEditAsset
+                                    ? Icons.chevron_right_rounded
+                                    : Icons.lock_outline_rounded,
+                                color: canEditAsset ? c.ink3 : c.sakura,
+                                size: canEditAsset ? 18 : 15,
                               ),
                             ],
                           ),
