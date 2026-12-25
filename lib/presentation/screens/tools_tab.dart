@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/naives_auto_capture_service.dart';
 import '../../data/naives_ocr_service.dart';
 import '../../domain/idr_formatters.dart';
 import '../../domain/models.dart';
@@ -43,7 +44,7 @@ class ToolsTab extends StatefulWidget {
   State<ToolsTab> createState() => _ToolsTabState();
 }
 
-class _ToolsTabState extends State<ToolsTab> {
+class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
   final TextEditingController _csvCtrl = TextEditingController(
     text:
         'Date,Description,Amount,Ref\n22/12/2026,"PLANET BAN, Ceger","-Rp 35.000,00",REF276482\n22/12/2026,"Fore Coffee Bintaro","-Rp 29.000,00",REF991122',
@@ -51,9 +52,34 @@ class _ToolsTabState extends State<ToolsTab> {
   String _csvAccId = 'cc_bri';
   int? _sptTaxYearOverride;
   int? _sptFxOverride;
+  AutoCaptureStatus? _listenerStatus;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshAutoCaptureStatus();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshAutoCaptureStatus();
+    }
+  }
+
+  Future<void> _refreshAutoCaptureStatus({bool drain = false}) async {
+    final status = await widget.store.autoCapture.getStatus();
+    if (drain && widget.store.settings.autoCaptureEnabled) {
+      await widget.store.drainQueuedAutoCaptureAlerts();
+    }
+    if (!mounted) return;
+    setState(() => _listenerStatus = status);
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _csvCtrl.dispose();
     super.dispose();
   }
@@ -1005,13 +1031,72 @@ class _ToolsTabState extends State<ToolsTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Optional Automation (Feature-Flagged)',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w800,
-                  color: c.ink,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Optional Automation (Feature-Flagged)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: c.ink,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  () {
+                    final stInfo = _listenerStatus;
+                    final String label;
+                    final Color fg;
+                    final Color bg;
+                    if (kIsWeb ||
+                        defaultTargetPlatform != TargetPlatform.android) {
+                      label = 'Android Only';
+                      fg = c.ink2;
+                      bg = c.elevated;
+                    } else if (stInfo == null) {
+                      label = 'Checking…';
+                      fg = c.ink2;
+                      bg = c.elevated;
+                    } else if (!stInfo.declared) {
+                      label = 'Not in Clean APK';
+                      fg = c.vermilion;
+                      bg = c.vermilionBg;
+                    } else if (stInfo.granted && st.settings.autoCaptureEnabled) {
+                      label = 'Active & Listening';
+                      fg = c.sage;
+                      bg = c.sageBg;
+                    } else {
+                      label = 'Permission Needed';
+                      fg = c.ochre;
+                      bg = c.ochreBg;
+                    }
+                    return Container(
+                      key: const ValueKey('auto_capture_status_pill'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: bg,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: fg.withValues(alpha: 0.45)),
+                      ),
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: fg,
+                        ),
+                      ),
+                    );
+                  }(),
+                ],
               ),
               SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,
@@ -1025,7 +1110,7 @@ class _ToolsTabState extends State<ToolsTab> {
                   ),
                 ),
                 subtitle: Text(
-                  'Whitelisted: BRImo, myBCA, Livin\', Krom, GoPay, ShopeePay -> Approval Inbox only.',
+                  'Whitelisted: BRImo, myBCA, Livin\', Krom, Jago, SeaBank, GoPay, ShopeePay, OVO, DANA -> Approval Inbox only.',
                   style: TextStyle(fontSize: 10.5, color: c.ink2),
                 ),
                 value: st.settings.autoCaptureEnabled,
@@ -1033,37 +1118,106 @@ class _ToolsTabState extends State<ToolsTab> {
                   await st.updateSettings(
                     st.settings.copyWith(autoCaptureEnabled: v),
                   );
+                  await _refreshAutoCaptureStatus(drain: v);
+                  if (!mounted) return;
                   widget.onToast(
                     v
                         ? (kIsWeb
                             ? 'Auto-Capture preference saved (live notification listener runs on Android app)'
-                            : 'Auto-Capture ON (10s Android 16 step: App Info -> Menu -> Allow restricted settings -> Enable Listener)')
+                            : 'Auto-Capture ON — follow the 2-step Android 16 / HyperOS guide below')
                         : 'Auto-Capture OFF (App remains 100% functional)',
                   );
                 },
               ),
               if (st.settings.autoCaptureEnabled)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () =>
-                              st.autoCapture.openNotificationListenerSettings(),
-                          child: const Text(
-                            'Notification Access',
-                            style: TextStyle(fontSize: 11),
+                      if (!kIsWeb &&
+                          defaultTargetPlatform == TargetPlatform.android &&
+                          (_listenerStatus?.declared == false))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            'This APK was built without the Notification Listener service. Install the standard release APK (auto-capture enabled) so "naives accountant" appears in Notification Access.',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.vermilion,
+                            ),
+                          ),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            'Android 16 / HyperOS 3.1: (1) Open App Info -> ⋮ Menu -> Allow restricted settings. (2) Open Notification Access -> toggle "naives accountant" ON.${(_listenerStatus?.queuedCount ?? 0) > 0 ? ' (${_listenerStatus!.queuedCount} queued)' : ''}',
+                            style: TextStyle(fontSize: 10.5, color: c.ink2),
                           ),
                         ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () =>
+                                  st.autoCapture.openAppDetailsSettings(),
+                              child: const Text(
+                                '1. Allow Restricted (A16)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 10.5),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () => st.autoCapture
+                                  .openNotificationListenerSettings(),
+                              child: const Text(
+                                '2. Notification Access',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 10.5),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () =>
-                              st.autoCapture.openAppDetailsSettings(),
-                          child: const Text(
-                            'Allow Restricted (A16)',
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          onPressed: () async {
+                            await _refreshAutoCaptureStatus(drain: true);
+                            if (!mounted) return;
+                            final info = _listenerStatus;
+                            if (info == null || !info.supported) {
+                              widget.onToast(
+                                'Notification listener runs on the Android APK.',
+                              );
+                            } else if (!info.declared) {
+                              widget.onToast(
+                                'Listener service missing in this clean APK.',
+                              );
+                            } else if (info.granted) {
+                              widget.onToast(
+                                'Notification Access active & listening.',
+                              );
+                            } else {
+                              widget.onToast(
+                                'Still waiting for Notification Access toggle in Android Settings.',
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.refresh_rounded, size: 14),
+                          label: const Text(
+                            'Check Status',
                             style: TextStyle(fontSize: 11),
                           ),
                         ),
@@ -1373,7 +1527,7 @@ class _ToolsTabState extends State<ToolsTab> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Version: v5.5.1+551 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
+                    'Version: v5.6.0+560 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
                     style: NaivesTypography.money(
                       ctx,
                       fontSize: 10.5,

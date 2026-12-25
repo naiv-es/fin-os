@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../domain/csv_dedupe_engine.dart';
 import '../../domain/idr_formatters.dart';
+import '../../domain/merchant_suggester.dart';
 import '../../domain/models.dart';
 import '../../domain/uuid_v7.dart';
 import '../mascot/naives_mascot.dart';
@@ -100,6 +101,11 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   bool _ocrBusy = false;
   bool _principalTouched = false;
   bool _interestTouched = false;
+  bool _categoryTouchedByUser = false;
+  bool _sourceTagTouchedByUser = false;
+  bool _scopeTouchedByUser = false;
+  String? _acceptedMerchantText;
+  List<MerchantSuggestion> _merchantSuggestions = const [];
 
   late final TextEditingController _merchCtrl;
   late final TextEditingController _noteCtrl;
@@ -284,6 +290,9 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
           ? IdrFormatters.formatInt(ed.splits.first.amountIdr)
           : '',
     );
+    _categoryTouchedByUser = ed != null;
+    _sourceTagTouchedByUser = ed != null;
+    _scopeTouchedByUser = ed != null;
   }
 
   @override
@@ -317,6 +326,237 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       _mode == TxType.expense ||
       _mode.isInflow ||
       _mode == TxType.loanPayment;
+
+  Set<String> _validCategoryIdsForMode(TxType mode) {
+    final allUsableCats = widget.store.snapshot.categories
+        .where((cat) =>
+            !cat.isArchived &&
+            cat.id != 'transfer' &&
+            cat.id != 'reconcile')
+        .toList();
+    final groupFiltered = mode.isInflow
+        ? allUsableCats
+            .where((cat) => cat.categoryGroup == CategoryGroup.income)
+            .toList()
+        : allUsableCats
+            .where((cat) => cat.categoryGroup == CategoryGroup.expense)
+            .toList();
+    final cats = groupFiltered.isNotEmpty ? groupFiltered : allUsableCats;
+    return cats.map((cat) => cat.id).toSet();
+  }
+
+  List<MerchantSuggestion> _merchantIndexForMode(TxType mode) =>
+      MerchantSuggester.buildIndex(
+        transactions: widget.store.snapshot.transactions,
+        recurringRules: widget.store.snapshot.recurringRules,
+        txType: mode,
+        currentUserId: widget.store.currentUserId,
+        validCategoryIds: _validCategoryIdsForMode(mode),
+      );
+
+  List<MerchantSuggestion> _computeMerchantSuggestions(
+    String query,
+    TxType mode,
+  ) {
+    if (query.trim().isEmpty) return const [];
+    return MerchantSuggester.suggest(
+      query: query,
+      index: _merchantIndexForMode(mode),
+      limit: 4,
+    );
+  }
+
+  String _canonicalizeMerchantForSave(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || widget.editing != null) return trimmed;
+    final exact = MerchantSuggester.findExactNormalizedMatch(
+      query: trimmed,
+      index: _merchantIndexForMode(_mode),
+    );
+    return exact?.canonicalName ?? trimmed;
+  }
+
+  void _applyMerchantSuggestion(MerchantSuggestion suggestion) {
+    HapticFeedback.selectionClick();
+    final validCats = _validCategoryIdsForMode(_mode);
+    setState(() {
+      _merchCtrl.value = TextEditingValue(
+        text: suggestion.canonicalName,
+        selection: TextSelection.collapsed(
+          offset: suggestion.canonicalName.length,
+        ),
+      );
+      _acceptedMerchantText = suggestion.canonicalName;
+      _merchantSuggestions = const [];
+      if (!_needsTo && _mode != TxType.loanPayment) {
+        if (!_categoryTouchedByUser &&
+            suggestion.preferredCategoryId != null &&
+            validCats.contains(suggestion.preferredCategoryId!)) {
+          _catId = suggestion.preferredCategoryId!;
+        }
+        if (!_scopeTouchedByUser) {
+          _scope = suggestion.preferredScope;
+        }
+      }
+      if (_supportsSourceTag &&
+          !_sourceTagTouchedByUser &&
+          suggestion.preferredSourceTag != null &&
+          suggestion.preferredSourceTag!.isNotEmpty) {
+        _sourceTag = suggestion.preferredSourceTag;
+      }
+    });
+  }
+
+  Widget _buildMerchantSuggestionsTray(BuildContext context, NaivesColors c) {
+    final queryNorm = CsvDedupeEngine.normalizeMerchant(_merchCtrl.text);
+    return Container(
+      key: const ValueKey('merchant_suggestions_tray'),
+      margin: const EdgeInsets.only(top: 6),
+      decoration: BoxDecoration(
+        color: c.elevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.borderStrong),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(11, 7, 11, 4),
+            child: Text(
+              'Previously used • tap to auto-fill',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: NaivesTypography.uiText(
+                context,
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: c.ink3,
+              ),
+            ),
+          ),
+          for (var i = 0; i < _merchantSuggestions.length; i++) ...[
+            if (i > 0)
+              Divider(height: 1, thickness: 1, color: c.border),
+            () {
+              final s = _merchantSuggestions[i];
+              final cat = s.preferredCategoryId != null
+                  ? widget.store.categoryById(s.preferredCategoryId!)
+                  : null;
+              final metaParts = <String>[
+                if (cat != null && !_needsTo && _mode != TxType.loanPayment)
+                  cat.name,
+                if (_supportsSourceTag &&
+                    s.preferredSourceTag != null &&
+                    s.preferredSourceTag!.isNotEmpty)
+                  s.preferredSourceTag!,
+                '×${s.usageCount}',
+              ];
+              final name = s.canonicalName;
+              final matchIdx =
+                  queryNorm.isEmpty ? -1 : name.toLowerCase().indexOf(queryNorm);
+              final hasMatch = matchIdx >= 0 &&
+                  matchIdx + queryNorm.length <= name.length;
+              return Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: i == _merchantSuggestions.length - 1
+                      ? const BorderRadius.vertical(bottom: Radius.circular(12))
+                      : BorderRadius.zero,
+                  onTap: () => _applyMerchantSuggestion(s),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 7,
+                      ),
+                      child: Row(
+                        children: [
+                          Text(
+                            cat?.emoticon ?? '🏷️',
+                            style: const TextStyle(fontSize: 15),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                RichText(
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  text: hasMatch
+                                      ? TextSpan(
+                                          style: NaivesTypography.uiText(
+                                            context,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w500,
+                                            color: c.ink,
+                                          ),
+                                          children: [
+                                            TextSpan(
+                                              text: name.substring(0, matchIdx),
+                                            ),
+                                            TextSpan(
+                                              text: name.substring(
+                                                matchIdx,
+                                                matchIdx + queryNorm.length,
+                                              ),
+                                              style: TextStyle(
+                                                color: c.sage,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                            TextSpan(
+                                              text: name.substring(
+                                                matchIdx + queryNorm.length,
+                                              ),
+                                            ),
+                                          ],
+                                        )
+                                      : TextSpan(
+                                          text: name,
+                                          style: NaivesTypography.uiText(
+                                            context,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: c.ink,
+                                          ),
+                                        ),
+                                ),
+                                if (metaParts.isNotEmpty)
+                                  Text(
+                                    metaParts.join(' • '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: NaivesTypography.uiText(
+                                      context,
+                                      fontSize: 10.5,
+                                      color: c.ink2,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Icon(
+                            Icons.north_west_rounded,
+                            size: 15,
+                            color: c.ink3,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }(),
+          ],
+        ],
+      ),
+    );
+  }
 
   List<Account> _fromList() {
     final writable = widget.store.writableAccounts
@@ -607,7 +847,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
             feeIdr: feeIdr,
             txDate: _dateIso,
             merchant: _merchCtrl.text.trim().isNotEmpty
-                ? _merchCtrl.text.trim()
+                ? _canonicalizeMerchantForSave(_merchCtrl.text)
                 : 'Pay ${loan.name}',
             note: _noteCtrl.text.trim(),
             paymentSourceTag: _sourceTag,
@@ -661,7 +901,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
 
     final catObj = widget.store.categoryById(_catId);
     final merch = _merchCtrl.text.trim().isNotEmpty
-        ? _merchCtrl.text.trim()
+        ? _canonicalizeMerchantForSave(_merchCtrl.text)
         : (_needsTo
             ? (_mode == TxType.ccPayment
                 ? 'Pay CC'
@@ -791,11 +1031,22 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     HapticFeedback.selectionClick();
     setState(() {
       _mode = next;
-      _catId = CsvDedupeEngine.autoCategorize(
-        merchant: _merchCtrl.text,
-        txType: _mode,
-        categories: widget.store.snapshot.categories,
-      );
+      _acceptedMerchantText = null;
+      _categoryTouchedByUser = widget.editing != null;
+      final exact = widget.editing == null
+          ? MerchantSuggester.findExactNormalizedMatch(
+              query: _merchCtrl.text,
+              index: _merchantIndexForMode(_mode),
+            )
+          : null;
+      _catId = (exact != null && exact.preferredCategoryId != null)
+          ? exact.preferredCategoryId!
+          : CsvDedupeEngine.autoCategorize(
+              merchant: _merchCtrl.text,
+              txType: _mode,
+              categories: widget.store.snapshot.categories,
+            );
+      _merchantSuggestions = _computeMerchantSuggestions(_merchCtrl.text, _mode);
       final writable =
           widget.store.writableAccounts.where((a) => !a.isArchived).toList();
       final active = writable.isNotEmpty
@@ -1449,8 +1700,9 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                         label: 'Category',
                         onSelected: (id) {
                           setState(() {
+                            _categoryTouchedByUser = true;
                             _catId = id;
-                            if (id == 'family') {
+                            if (id == 'family' && !_scopeTouchedByUser) {
                               _scope = OwnerScope.familySupport;
                             }
                           });
@@ -1472,21 +1724,47 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                         hintText: 'Merchant (Fore Coffee, SPBU...)',
                       ),
                       onChanged: (txt) {
-                        if (!_needsTo) {
-                          final sug = CsvDedupeEngine.autoCategorize(
-                            merchant: txt,
-                            txType: _mode,
-                            categories: widget.store.snapshot.categories,
+                        final trimmed = txt.trim();
+                        final acceptedMatches =
+                            _acceptedMerchantText != null &&
+                                _acceptedMerchantText == trimmed;
+                        final suggestions = acceptedMatches
+                            ? const <MerchantSuggestion>[]
+                            : _computeMerchantSuggestions(txt, _mode);
+                        var nextCatId = _catId;
+                        var nextScope = _scope;
+                        if (!_needsTo &&
+                            _mode != TxType.loanPayment &&
+                            !_categoryTouchedByUser) {
+                          final exact =
+                              MerchantSuggester.findExactNormalizedMatch(
+                            query: txt,
+                            index: _merchantIndexForMode(_mode),
                           );
-                          if (sug != _catId) {
-                            setState(() {
-                              _catId = sug;
-                              if (sug == 'family') {
-                                _scope = OwnerScope.familySupport;
-                              }
-                            });
+                          if (exact != null &&
+                              exact.preferredCategoryId != null) {
+                            nextCatId = exact.preferredCategoryId!;
+                            if (!_scopeTouchedByUser) {
+                              nextScope = exact.preferredScope;
+                            }
+                          } else {
+                            final sug = CsvDedupeEngine.autoCategorize(
+                              merchant: txt,
+                              txType: _mode,
+                              categories: widget.store.snapshot.categories,
+                            );
+                            nextCatId = sug;
+                            if (sug == 'family' && !_scopeTouchedByUser) {
+                              nextScope = OwnerScope.familySupport;
+                            }
                           }
                         }
+                        setState(() {
+                          if (!acceptedMatches) _acceptedMerchantText = null;
+                          _merchantSuggestions = suggestions;
+                          _catId = nextCatId;
+                          _scope = nextScope;
+                        });
                       },
                     ),
                   ),
@@ -1525,6 +1803,9 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                   ),
                 ],
               ),
+              if (_merchantSuggestions.isNotEmpty &&
+                  _acceptedMerchantText != _merchCtrl.text.trim())
+                _buildMerchantSuggestionsTray(context, c),
 
               const SizedBox(height: 8),
               // Compact utility chips row: Note + Fee/Split/Scope + Shared/Private
@@ -1557,7 +1838,10 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                       tags: widget.store.availablePaymentSourceTags,
                       selectedTag: _sourceTag,
                       compact: true,
-                      onSelected: (tag) => setState(() => _sourceTag = tag),
+                      onSelected: (tag) => setState(() {
+                        _sourceTagTouchedByUser = true;
+                        _sourceTag = tag;
+                      }),
                     ),
                   if (!_needsTo && _mode != TxType.loanPayment)
                     ActionChip(
@@ -1577,6 +1861,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                       onPressed: () {
                         const order = OwnerScope.values;
                         setState(() {
+                          _scopeTouchedByUser = true;
                           _scope =
                               order[(order.indexOf(_scope) + 1) % order.length];
                         });

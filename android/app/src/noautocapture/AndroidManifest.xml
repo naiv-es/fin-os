@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <!-- Stripped only when building with -PenableAutoCapture=false / ENABLE_AUTO_CAPTURE=false -->
+        <service
+            android:name="com.finos.fin_os.NaivesBankNotificationListener"
+            tools:node="remove" />
+    </application>
+</manifest>

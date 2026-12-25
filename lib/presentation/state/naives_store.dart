@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../data/naives_auto_capture_service.dart';
@@ -514,14 +516,37 @@ class NaivesStore extends ChangeNotifier {
 
   void _syncAutoCaptureBinding() {
     if (_snapshot == null) return;
+    final enabled = _snapshot!.settings.autoCaptureEnabled;
     autoCapture.attach(
-      enabled: _snapshot!.settings.autoCaptureEnabled,
+      enabled: enabled,
       getCategories: () => _snapshot?.categories ?? const [],
       onAlert: (alert) async {
         await repository.ingestNotificationAlert(alert);
         await reload();
       },
     );
+    if (enabled) {
+      unawaited(drainQueuedAutoCaptureAlerts());
+    }
+  }
+
+  /// Drains alerts buffered by the Android NotificationListenerService while Flutter was closed.
+  Future<int> drainQueuedAutoCaptureAlerts() async {
+    if (_snapshot == null || !_snapshot!.settings.autoCaptureEnabled) {
+      return 0;
+    }
+    var count = 0;
+    await autoCapture.drainQueuedAlerts(
+      getCategories: () => _snapshot?.categories ?? const [],
+      onAlert: (alert) async {
+        await repository.ingestNotificationAlert(alert);
+        count++;
+      },
+    );
+    if (count > 0) {
+      await reload();
+    }
+    return count;
   }
 
   void _recompute() {
@@ -565,6 +590,7 @@ class NaivesStore extends ChangeNotifier {
   // --- HOUSEHOLD CLOUD SYNC & ONBOARDING ---
   Future<SyncRunReport> onAppResumed() async {
     final report = await syncEngine.onAppResumed();
+    unawaited(drainQueuedAutoCaptureAlerts());
     await _refreshPendingOpsCount();
     notifyListeners();
     return report;

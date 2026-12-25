@@ -18,7 +18,7 @@ val appIdOverride = providers.gradleProperty("appId").orNull?.trim().orEmpty()
 val enableAutoCapture =
     providers.gradleProperty("enableAutoCapture").orNull?.toBooleanStrictOrNull()
         ?: System.getenv("ENABLE_AUTO_CAPTURE")?.toBooleanStrictOrNull()
-        ?: false
+        ?: true
 
 android {
     namespace = "com.finos.fin_os"
@@ -43,11 +43,11 @@ android {
     }
 
     sourceSets {
-        if (enableAutoCapture) {
-            // Opt-in bank NotificationListenerService overlay (excluded by default to avoid
-            // Google Play Protect fraud blocks on sideloaded APKs in Indonesia).
+        if (!enableAutoCapture) {
+            // Optional clean APK overlay removing NotificationListenerService when
+            // -PenableAutoCapture=false or ENABLE_AUTO_CAPTURE=false is explicitly requested.
             getByName("release") {
-                manifest.srcFile("src/autocapture/AndroidManifest.xml")
+                manifest.srcFile("src/noautocapture/AndroidManifest.xml")
             }
         }
     }

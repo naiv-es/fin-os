@@ -6,10 +6,9 @@ This guide stops Google Play Protect and Android Developer Verification (active 
 1. **Fresh package ID (`id.vian.naivesaccountant`):**
    - `android/app/build.gradle.kts` sets `applicationId = "id.vian.naivesaccountant"` (overridable via `-PappId=...`) while keeping `namespace = "com.finos.fin_os"` so Kotlin classes and ProGuard rules keep working unchanged.
    - Required because Google's **\$0 Limited Distribution** account only accepts package names never previously sideloaded on Android (`com.finos.fin_os` was already sideloaded).
-2. **Clean default APK (no `BIND_NOTIFICATION_LISTENER_SERVICE`):**
-   - `NaivesBankNotificationListener` moved from `android/app/src/main/AndroidManifest.xml` to the opt-in overlay `android/app/src/autocapture/AndroidManifest.xml`.
-   - Default builds omit `BIND_NOTIFICATION_LISTENER_SERVICE` completely, avoiding Play Protect's sideloaded fraud blocks.
-   - Opt back in only when needed: run `ENABLE_AUTO_CAPTURE=true flutter build apk --release` (or pass `-PenableAutoCapture=true` directly to Gradle, or toggle `enable_auto_capture` in GitHub Actions).
+2. **Optional clean APK strip (`ENABLE_AUTO_CAPTURE=false`):**
+   - `NaivesBankNotificationListener` lives in `android/app/src/main/AndroidManifest.xml` by default (strictly off at runtime until the user enables it in **Tools → Vault** + grants Android Notification Access) so `naives accountant` appears in Android's Notification Access list out of the box.
+   - To produce a Play Protect-minimal clean APK without `BIND_NOTIFICATION_LISTENER_SERVICE`, build with `ENABLE_AUTO_CAPTURE=false flutter build apk --release` (or `-PenableAutoCapture=false`, or set `enable_auto_capture=false` in GitHub Actions), which applies `android/app/src/noautocapture/AndroidManifest.xml` (`tools:node="remove"`).
 3. **Signing certificate fingerprint in CI summary:**
    - `release_dual_platform.yml` prints whether the APK is **Release-signed** or **Debug-signed** plus its exact **SHA-256 certificate fingerprint** for Google Developer Console registration.
 
