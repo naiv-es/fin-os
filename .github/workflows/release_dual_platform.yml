@@ -22,10 +22,10 @@ on:
         type: boolean
         default: true
       enable_auto_capture:
-        description: 'Include bank NotificationListenerService (off by default to prevent Play Protect blocks)'
+        description: 'Include bank NotificationListenerService (on by default; set false for clean Play Protect APK)'
         required: false
         type: boolean
-        default: false
+        default: true
       require_release_signing:
         description: 'Fail the APK job if ANDROID_KEYSTORE_* secrets are missing (turn on once keystore is added)'
         required: false
@@ -163,6 +163,7 @@ jobs:
       signing_mode: ${{ steps.build_apk.outputs.signing_mode }}
       cert_sha256: ${{ steps.build_apk.outputs.cert_sha256 }}
       app_id: ${{ steps.build_apk.outputs.app_id }}
+      auto_capture_enabled: ${{ steps.build_apk.outputs.auto_capture_enabled }}
     env:
       APP_VERSION: ${{ needs.verify_and_version.outputs.app_version }}
       BUILD_NAME: ${{ needs.verify_and_version.outputs.build_name }}
@@ -228,7 +229,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-          ENABLE_AUTO_CAPTURE: ${{ inputs.enable_auto_capture || false }}
+          ENABLE_AUTO_CAPTURE: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.enable_auto_capture) || 'true' }}
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
           set -euo pipefail
@@ -266,10 +267,20 @@ jobs:
           APP_ID="unknown"
           if [[ -n "${APKANALYZER}" ]]; then
             APP_ID="$("${APKANALYZER}" manifest application-id "${APK_DEST}" 2>/dev/null || echo 'unknown')"
-            HAS_LISTENER="$("${APKANALYZER}" manifest print "${APK_DEST}" 2>/dev/null | grep -c 'BIND_NOTIFICATION_LISTENER_SERVICE' || true)"
-            if [[ "${ENABLE_AUTO_CAPTURE}" != "true" && "${HAS_LISTENER}" -gt 0 ]]; then
-              echo "::error::Clean APK unexpectedly contains BIND_NOTIFICATION_LISTENER_SERVICE!"
-              exit 1
+            MANIFEST_XML="$("${APKANALYZER}" manifest print "${APK_DEST}" 2>/dev/null || true)"
+            HAS_LISTENER="$(printf '%s\n' "${MANIFEST_XML}" | grep -c 'BIND_NOTIFICATION_LISTENER_SERVICE' || true)"
+            HAS_SERVICE="$(printf '%s\n' "${MANIFEST_XML}" | grep -c 'com.finos.fin_os.NaivesBankNotificationListener' || true)"
+            HAS_ACTION="$(printf '%s\n' "${MANIFEST_XML}" | grep -c 'android.service.notification.NotificationListenerService' || true)"
+            if [[ "${ENABLE_AUTO_CAPTURE}" == "true" ]]; then
+              if [[ "${HAS_LISTENER}" -eq 0 || "${HAS_SERVICE}" -eq 0 || "${HAS_ACTION}" -eq 0 ]]; then
+                echo "::error::Auto-capture APK is missing NaivesBankNotificationListener declaration!"
+                exit 1
+              fi
+            else
+              if [[ "${HAS_LISTENER}" -gt 0 || "${HAS_SERVICE}" -gt 0 ]]; then
+                echo "::error::Clean APK unexpectedly contains BIND_NOTIFICATION_LISTENER_SERVICE or NaivesBankNotificationListener!"
+                exit 1
+              fi
             fi
           fi
 
@@ -284,6 +295,7 @@ jobs:
             echo "signing_mode=${SIGNING_MODE}"
             echo "cert_sha256=${CERT_SHA256}"
             echo "app_id=${APP_ID}"
+            echo "auto_capture_enabled=${ENABLE_AUTO_CAPTURE}"
           } >> "${GITHUB_OUTPUT}"
 
           echo "Built ${APK_DEST} (appId=${APP_ID}, ${APK_MB} MB, signing=${SIGNING_MODE}, autoCapture=${ENABLE_AUTO_CAPTURE}, certSha256=${CERT_SHA256})"
@@ -546,6 +558,7 @@ jobs:
       SIGNING_MODE: ${{ needs.build_android_arm64.outputs.signing_mode }}
       CERT_SHA256: ${{ needs.build_android_arm64.outputs.cert_sha256 }}
       APP_ID: ${{ needs.build_android_arm64.outputs.app_id }}
+      AUTO_CAPTURE_ENABLED: ${{ needs.build_android_arm64.outputs.auto_capture_enabled }}
       DEPLOY_URL: ${{ needs.build_and_deploy_web_pwa.outputs.deploy_url }}
       SMOKE_STATUS: ${{ needs.build_and_deploy_web_pwa.outputs.smoke_status }}
     steps:
@@ -561,6 +574,11 @@ jobs:
           TAG="v${BUILD_NAME}"
           NOTES_FILE="/tmp/release_notes.md"
           PWA_LINE="${DEPLOY_URL:-Not deployed in this run}"
+          if [[ "${AUTO_CAPTURE_ENABLED}" == "true" ]]; then
+            LISTENER_NOTE="Enabled (opt-in at runtime; Android 16: App Info → ⋮ → Allow restricted settings → Notification Access → toggle **naives accountant** ON)"
+          else
+            LISTENER_NOTE="Disabled (clean Play Protect build; NotificationListenerService stripped)"
+          fi
 
           cat > "${NOTES_FILE}" <<EOF
           ## Naives Accountant \`${APP_VERSION}\` — Dual-Platform Release
@@ -571,7 +589,7 @@ jobs:
           - **Signing Mode:** \`${SIGNING_MODE}\`
           - **APK SHA-256:** \`${APK_SHA256}\`
           - **Signing Cert SHA-256:** \`${CERT_SHA256}\`
-          - **Play Protect:** Clean build (notification listener disabled by default)
+          - **Auto-Capture Listener:** \`${AUTO_CAPTURE_ENABLED}\` — ${LISTENER_NOTE}
 
           Verify download checksum before installing:
           \`\`\`bash

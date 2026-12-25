@@ -84,10 +84,14 @@ class CsvDedupeEngine {
     'com.bca': 'bca',
     'id.bmri.livin': 'mandiri',
     'id.krom.android': 'krom',
+    'com.jago.digitalBanking': 'jago',
+    'id.co.bankbkemobile.digitalbank': 'seabank',
     'com.gojek.gopay': 'gopay',
     'com.gojek.app': 'gopay',
     'com.shopee.id': 'shopeepay',
     'com.shopeepay.id': 'shopeepay',
+    'ovo.id': 'ovo',
+    'id.dana': 'dana',
   };
 
   /// Strict RFC-4180 single-row CSV parser handling quoted commas and escaped quotes `""`.

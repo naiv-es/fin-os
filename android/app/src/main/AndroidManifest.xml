@@ -51,7 +51,17 @@
             </intent-filter>
         </receiver>
 
-        <!-- Bank NotificationListenerService moved to src/autocapture/AndroidManifest.xml (opt-in via -PenableAutoCapture=true) -->
+        <!-- On-device Indonesian bank/e-wallet NotificationListenerService (opt-in at runtime;
+             strip at build time with -PenableAutoCapture=false via src/noautocapture overlay). -->
+        <service
+            android:name="com.finos.fin_os.NaivesBankNotificationListener"
+            android:label="naives accountant"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <meta-data
             android:name="flutterEmbedding"
