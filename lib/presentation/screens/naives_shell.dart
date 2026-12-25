@@ -105,12 +105,12 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
     );
   }
 
-  void _openQuickRecord({
+  Future<void> _openQuickRecord({
     TxType presetType = TxType.expense,
     LedgerTransaction? editing,
     String? targetCcId,
     String? targetLoanId,
-  }) {
+  }) async {
     if (widget.store.isReadOnlyPartnerView && editing == null) {
       _showToast(widget.store.partnerReadOnlyMessage);
       return;
@@ -118,6 +118,10 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
     if (editing != null && !widget.store.canEditTransaction(editing)) {
       _showToast(widget.store.partnerReadOnlyMessage);
       return;
+    }
+    if (editing == null && widget.store.writableAccounts.isEmpty) {
+      await widget.store.ensureOwnCashPoolIfNeeded();
+      if (!mounted) return;
     }
     showQuickRecordSheet(
       context,

@@ -1373,7 +1373,7 @@ class _ToolsTabState extends State<ToolsTab> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Version: v5.5.0+550 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
+                    'Version: v5.5.1+551 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
                     style: NaivesTypography.money(
                       ctx,
                       fontSize: 10.5,

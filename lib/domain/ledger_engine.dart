@@ -429,26 +429,76 @@ class NaivesLedgerEngine {
     }).toList();
   }
 
+  /// Canonical profile owner of a transaction: prefers explicit transaction
+  /// owner/author (`ownerUserId`, then `createdByUserId`) so expenses logged by
+  /// a spouse are ALWAYS attributed to that spouse even if funded from a legacy
+  /// shared-origin account. Falls back to the funding account's owner only when
+  /// the transaction itself carries no owner/creator metadata.
+  static String? resolveTransactionOwnerId({
+    required LedgerTransaction tx,
+    Map<String, Account>? accountById,
+  }) {
+    final owner = tx.ownerUserId?.trim() ?? '';
+    if (owner.isNotEmpty) return owner;
+    final creator = tx.createdByUserId?.trim() ?? '';
+    if (creator.isNotEmpty) return creator;
+    if (accountById != null) {
+      final accOwner = accountById[tx.accountId]?.ownerUserId?.trim() ?? '';
+      if (accOwner.isNotEmpty) return accOwner;
+    }
+    return null;
+  }
+
   static List<LedgerTransaction> filterTransactionsForLens({
     required List<LedgerTransaction> transactions,
     required Set<String> visibleAccountIds,
     required HouseholdLens lens,
     String? currentUserId,
+    Map<String, Account>? accountById,
   }) {
     if (lens == HouseholdLens.household) return transactions;
     return transactions.where((t) {
-      if (currentUserId != null && currentUserId.isNotEmpty) {
-        final authorId = (t.createdByUserId != null && t.createdByUserId!.isNotEmpty)
-            ? t.createdByUserId
-            : t.ownerUserId;
-        if (authorId != null &&
-            authorId.isNotEmpty &&
-            matchesOwnerLens(
-              ownerUserId: authorId,
-              lens: lens,
-              currentUserId: currentUserId,
-            )) {
+      // Inter-spouse transfers remain visible to BOTH sender and receiver so
+      // each spouse sees their outflow/inflow leg in their personal ledger.
+      if (t.txType == TxType.spouseTransfer) {
+        if (visibleAccountIds.contains(t.accountId)) return true;
+        if (t.toAccountId != null && visibleAccountIds.contains(t.toAccountId)) {
           return true;
+        }
+        final authorId = resolveTransactionOwnerId(
+          tx: t,
+          accountById: accountById,
+        );
+        return matchesOwnerLens(
+          ownerUserId: authorId,
+          lens: lens,
+          currentUserId: currentUserId,
+        );
+      }
+
+      // Strictly attribute non-spouse-transfer entries to the user who logged /
+      // owns them when explicit owner/author metadata exists (never bleed a
+      // spouse's logged expense into the partner's lens via funding account).
+      final explicitOwner = (t.ownerUserId?.trim().isNotEmpty ?? false)
+          ? t.ownerUserId!.trim()
+          : ((t.createdByUserId?.trim().isNotEmpty ?? false)
+              ? t.createdByUserId!.trim()
+              : null);
+      if (explicitOwner != null) {
+        return matchesOwnerLens(
+          ownerUserId: explicitOwner,
+          lens: lens,
+          currentUserId: currentUserId,
+        );
+      }
+      if (accountById != null) {
+        final accOwner = accountById[t.accountId]?.ownerUserId?.trim() ?? '';
+        if (accOwner.isNotEmpty) {
+          return matchesOwnerLens(
+            ownerUserId: accOwner,
+            lens: lens,
+            currentUserId: currentUserId,
+          );
         }
       }
       if (visibleAccountIds.contains(t.accountId)) return true;
@@ -554,6 +604,7 @@ class NaivesLedgerEngine {
       visibleAccountIds: visibleAccountIds,
       lens: lens,
       currentUserId: resolvedUserId,
+      accountById: accountById,
     );
     final positions = <String, AccountPosition>{};
 
@@ -713,6 +764,9 @@ class NaivesLedgerEngine {
     var maxCcUtil = 0;
 
     for (final a in visibleAccounts) {
+      // Archived accounts remain in `positions` for historical lookup and
+      // unarchive preview, but NEVER inject ghost balances into live totals.
+      if (a.isArchived) continue;
       final p = positions[a.id]!;
       switch (a.accountType) {
         case AccountType.cc:
@@ -969,17 +1023,23 @@ class NaivesLedgerEngine {
         continue;
       }
 
-      // Lens scoping for all non-spouse-transfer transactions.
-      var effectiveAmount = t.amountIdr;
+      // Lens scoping for all non-spouse-transfer transactions:
+      // Strictly attribute by transaction owner/creator (`ownerUserId ?? createdByUserId`)
+      // with fallback to funding account owner, so expenses logged by Shella are
+      // ALWAYS reported under Shella (never counted for Vian), and
+      // UserA + UserB - SpouseTransfer == Household holds identically.
+      final effectiveAmount = t.amountIdr;
       var includeFee = true;
       if (lens != HouseholdLens.household) {
-        if (t.splits.isNotEmpty) {
-          effectiveAmount = t.splits
-              .where((sp) => !sp.isDeleted && visibleAccountIds.contains(sp.accountId))
-              .fold(0, (s, sp) => s + sp.amountIdr);
-          includeFee = visibleAccountIds.contains(t.accountId);
-          if (effectiveAmount == 0 && (!includeFee || t.feeIdr == 0)) continue;
-        } else if (!visibleAccountIds.contains(t.accountId)) {
+        final txOwner = resolveTransactionOwnerId(
+          tx: t,
+          accountById: accountById,
+        );
+        if (!matchesOwnerLens(
+          ownerUserId: txOwner,
+          lens: lens,
+          currentUserId: resolvedUserId,
+        )) {
           continue;
         }
       }
@@ -1002,10 +1062,6 @@ class NaivesLedgerEngine {
         if (hasSplitCategories) {
           for (final sp in t.splits) {
             if (sp.isDeleted) continue;
-            if (lens != HouseholdLens.household &&
-                !visibleAccountIds.contains(sp.accountId)) {
-              continue;
-            }
             final spCatId = (sp.categoryId != null && sp.categoryId!.isNotEmpty)
                 ? sp.categoryId!
                 : t.categoryId;
@@ -1128,6 +1184,8 @@ class NaivesLedgerEngine {
         lens: lens,
         periodYm: periodYm,
         categoryById: categoryById,
+        currentUserId: resolvedUserId,
+        accountById: accountById,
       );
       if (trailing30 > 0) {
         avgCoreBurn = trailing30;
@@ -1246,6 +1304,8 @@ class NaivesLedgerEngine {
     required HouseholdLens lens,
     required String periodYm,
     required Map<String, CategoryItem> categoryById,
+    String? currentUserId,
+    Map<String, Account>? accountById,
   }) {
     String? latestDateStr;
     for (final t in transactions) {
@@ -1274,16 +1334,18 @@ class NaivesLedgerEngine {
         }
         continue;
       }
-      var effectiveAmount = t.amountIdr;
-      var includeFee = true;
+      final effectiveAmount = t.amountIdr;
+      const includeFee = true;
       if (lens != HouseholdLens.household) {
-        if (t.splits.isNotEmpty) {
-          effectiveAmount = t.splits
-              .where((sp) => !sp.isDeleted && visibleAccountIds.contains(sp.accountId))
-              .fold(0, (s, sp) => s + sp.amountIdr);
-          includeFee = visibleAccountIds.contains(t.accountId);
-          if (effectiveAmount == 0 && (!includeFee || t.feeIdr == 0)) continue;
-        } else if (!visibleAccountIds.contains(t.accountId)) {
+        final txOwner = resolveTransactionOwnerId(
+          tx: t,
+          accountById: accountById,
+        );
+        if (!matchesOwnerLens(
+          ownerUserId: txOwner,
+          lens: lens,
+          currentUserId: currentUserId,
+        )) {
           continue;
         }
       }
@@ -1291,9 +1353,7 @@ class NaivesLedgerEngine {
         burn += effectiveAmount;
       } else if (t.txType == TxType.loanPayment) {
         if (t.interestIdr > 0) {
-          burn += (effectiveAmount == t.amountIdr || t.amountIdr == 0)
-              ? t.interestIdr
-              : ((t.interestIdr * effectiveAmount) / t.amountIdr).round();
+          burn += t.interestIdr;
         }
       } else if (t.txType == TxType.reconciliationAdj) {
         final signed = t.reconciliationSignedDeltaIdr;
@@ -1324,8 +1384,21 @@ class NaivesLedgerEngine {
       if (t.txDate.length < 7) continue;
       final ym = t.txDate.substring(0, 7);
       if (!prevYms.contains(ym)) continue;
-      prevTotals[t.categoryId] = (prevTotals[t.categoryId] ?? 0) + t.amountIdr;
-      prevMonthPresence.putIfAbsent(t.categoryId, () => <String>{}).add(ym);
+      final hasSplitCats = t.splits
+          .any((sp) => !sp.isDeleted && (sp.categoryId?.isNotEmpty ?? false));
+      if (hasSplitCats) {
+        for (final sp in t.splits) {
+          if (sp.isDeleted) continue;
+          final cid = (sp.categoryId != null && sp.categoryId!.isNotEmpty)
+              ? sp.categoryId!
+              : t.categoryId;
+          prevTotals[cid] = (prevTotals[cid] ?? 0) + sp.amountIdr;
+          prevMonthPresence.putIfAbsent(cid, () => <String>{}).add(ym);
+        }
+      } else {
+        prevTotals[t.categoryId] = (prevTotals[t.categoryId] ?? 0) + t.amountIdr;
+        prevMonthPresence.putIfAbsent(t.categoryId, () => <String>{}).add(ym);
+      }
     }
 
     final callouts = <MomCategoryDrift>[];

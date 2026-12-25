@@ -90,6 +90,8 @@ class NaivesStore extends ChangeNotifier {
   String _ledgerFilterType = 'all';
   String _ledgerAuthorFilter = 'all';
   String _ledgerFilterSourceTag = 'all';
+  bool _ledgerMonthOnly = true;
+  bool _autoProvisioningPool = false;
   final Map<TxType, String> _lastUsedAccountByMode = {};
   String? _pendingDeepLink;
 
@@ -185,19 +187,28 @@ class NaivesStore extends ChangeNotifier {
         currentUserId: currentUserId,
       );
 
+  List<Account> get visibleArchivedAccounts =>
+      visibleAccounts.where((a) => a.isArchived).toList();
+
+  Set<String> get _visibleActiveAccountIds => {
+        for (final a in visibleAccounts)
+          if (!a.isArchived) a.id,
+      };
+
   List<CicilanPlan> get visibleCicilanPlans =>
       NaivesLedgerEngine.filterCicilanForLens(
         plans: snapshot.cicilanPlans,
-        visibleAccountIds: {for (final a in visibleAccounts) a.id},
+        visibleAccountIds: _visibleActiveAccountIds,
         lens: _activeLens,
       );
 
   List<LedgerTransaction> get visibleTransactions =>
       NaivesLedgerEngine.filterTransactionsForLens(
         transactions: snapshot.transactions,
-        visibleAccountIds: {for (final a in visibleAccounts) a.id},
+        visibleAccountIds: _visibleActiveAccountIds,
         lens: _activeLens,
         currentUserId: currentUserId,
+        accountById: {for (final a in snapshot.accounts) a.id: a},
       );
 
   List<PortfolioHolding> get visibleHoldings =>
@@ -375,6 +386,7 @@ class NaivesStore extends ChangeNotifier {
   String get ledgerFilterType => _ledgerFilterType;
   String get ledgerAuthorFilter => _ledgerAuthorFilter;
   String get ledgerFilterSourceTag => _ledgerFilterSourceTag;
+  bool get ledgerMonthOnly => _ledgerMonthOnly;
   String? get pendingDeepLink => _pendingDeepLink;
 
   String? lastUsedAccountForMode(TxType mode) => _lastUsedAccountByMode[mode];
@@ -467,6 +479,9 @@ class NaivesStore extends ChangeNotifier {
     );
     _syncAutoCaptureBinding();
     await syncEngine.init();
+    if (syncEngine.session?.hasHousehold == true && writableAccounts.isEmpty) {
+      await ensureOwnCashPoolIfNeeded();
+    }
     await _refreshPendingOpsCount();
     notifyListeners();
   }
@@ -557,6 +572,9 @@ class NaivesStore extends ChangeNotifier {
 
   Future<SyncRunReport> syncHouseholdNow() async {
     final report = await syncEngine.syncNow(reason: 'manual_vault');
+    if (syncEngine.session?.hasHousehold == true && writableAccounts.isEmpty) {
+      await ensureOwnCashPoolIfNeeded();
+    }
     await _refreshPendingOpsCount();
     notifyListeners();
     return report;
@@ -568,6 +586,9 @@ class NaivesStore extends ChangeNotifier {
   }) async {
     final s = await syncEngine.signIn(email: email, password: password);
     await reload(scheduleRemotePush: false);
+    if (s.hasHousehold && writableAccounts.isEmpty) {
+      await ensureOwnCashPoolIfNeeded();
+    }
     return s;
   }
 
@@ -582,6 +603,9 @@ class NaivesStore extends ChangeNotifier {
       displayName: displayName.trim().isEmpty ? identity.selfName : displayName,
     );
     await reload(scheduleRemotePush: false);
+    if (s.hasHousehold && writableAccounts.isEmpty) {
+      await ensureOwnCashPoolIfNeeded();
+    }
     return s;
   }
 
@@ -594,6 +618,9 @@ class NaivesStore extends ChangeNotifier {
       preferredRole: preferredRole ?? identity.preferredRole,
     );
     await reload(scheduleRemotePush: false);
+    if (s.hasHousehold && writableAccounts.isEmpty) {
+      await ensureOwnCashPoolIfNeeded();
+    }
     return s;
   }
 
@@ -626,6 +653,9 @@ class NaivesStore extends ChangeNotifier {
     );
     _activeInvite = null;
     await reload(scheduleRemotePush: false);
+    if (s.hasHousehold && writableAccounts.isEmpty) {
+      await ensureOwnCashPoolIfNeeded();
+    }
     return s;
   }
 
@@ -680,6 +710,7 @@ class NaivesStore extends ChangeNotifier {
     _activeLens = lens;
     _selectedDonutCat = null;
     _ledgerFilterAcc = 'all';
+    _ledgerAuthorFilter = 'all';
     _ledgerFilterSourceTag = 'all';
     _recompute();
     notifyListeners();
@@ -727,6 +758,12 @@ class NaivesStore extends ChangeNotifier {
 
   void setLedgerSourceTagFilter(String tag) {
     _ledgerFilterSourceTag = tag;
+    notifyListeners();
+  }
+
+  void setLedgerMonthOnly(bool monthOnly) {
+    if (_ledgerMonthOnly == monthOnly) return;
+    _ledgerMonthOnly = monthOnly;
     notifyListeners();
   }
 
@@ -783,14 +820,24 @@ class NaivesStore extends ChangeNotifier {
       .where((r) => r.isActive && r.lastPostedYm != _selectedYm)
       .toList();
 
-  void openLedgerFilteredByCategory(String categoryName) {
-    _ledgerSearch = categoryName;
+  void openLedgerForOverview({
+    String? categoryName,
+    String? txTypeFilter,
+    bool monthOnly = true,
+  }) {
+    _ledgerSearch = categoryName ?? '';
     _ledgerFilterAcc = 'all';
-    _ledgerFilterType = 'all';
+    _ledgerFilterType = txTypeFilter ?? 'all';
+    _ledgerAuthorFilter = 'all';
+    _ledgerFilterSourceTag = 'all';
+    _ledgerMonthOnly = monthOnly;
     _tabIndex = 1;
     _cashSubIndex = 2;
     notifyListeners();
   }
+
+  void openLedgerFilteredByCategory(String categoryName) =>
+      openLedgerForOverview(categoryName: categoryName, monthOnly: true);
 
   Future<void> setCoreMonthlyBudget(int budgetIdr) async {
     _assertCanWriteInLens();
@@ -1218,6 +1265,28 @@ class NaivesStore extends ChangeNotifier {
     );
     await reload();
     return pool;
+  }
+
+  /// Auto-provisions a personal `Main Cash Pool` for a signed-in spouse who has
+  /// zero own active accounts (e.g. second household member joining after the
+  /// first member adopted all default banks). Idempotent and safe to call on
+  /// household sync or right before opening Quick Record.
+  Future<Account?> ensureOwnCashPoolIfNeeded() async {
+    if (isReadOnlyPartnerView || _autoProvisioningPool) return null;
+    final uid = currentUserId;
+    if (uid == null || uid.isEmpty) return null;
+    if (writableAccounts.isNotEmpty) return ownPoolMaster;
+    _autoProvisioningPool = true;
+    try {
+      final pool = await repository.ensureMainCashPoolAccount(
+        userKey: uid,
+        ownerUserId: uid,
+      );
+      await reload();
+      return pool;
+    } finally {
+      _autoProvisioningPool = false;
+    }
   }
 
   Future<void> saveFixedAsset(FixedAsset asset) async {

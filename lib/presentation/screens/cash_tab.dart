@@ -2,7 +2,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../domain/idr_formatters.dart';
+import '../../domain/ledger_engine.dart';
 import '../../domain/models.dart';
+import '../../domain/wib_clock.dart';
 import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
@@ -42,6 +44,7 @@ class CashTab extends StatefulWidget {
 
 class _CashTabState extends State<CashTab> {
   bool _sourceExpanded = false;
+  bool _archivedExpanded = false;
 
   @override
   Widget build(BuildContext context) {
@@ -53,10 +56,15 @@ class _CashTabState extends State<CashTab> {
     final masked = store.settings.privacyMode;
     final activeAccounts =
         store.visibleAccounts.where((a) => !a.isArchived).toList();
+    final archivedAccounts = store.visibleArchivedAccounts;
     final pooledAccs = store.visiblePooledAccounts;
     final reserveAccs = store.visibleReserveAccounts;
     final ccAccs =
         activeAccounts.where((a) => a.accountType == AccountType.cc).toList();
+    final ccUsedTotal = ccAccs.fold<int>(
+      0,
+      (s, a) => s + (comp.positions[a.id]?.balanceIdr ?? 0),
+    );
     final transitAccs = activeAccounts
         .where((a) =>
             a.accountType == AccountType.clearing ||
@@ -268,6 +276,20 @@ class _CashTabState extends State<CashTab> {
                                 ),
                               ),
                             ),
+                            if (comp.shortTermDebtIdr != 0) ...[
+                              const SizedBox(height: 1),
+                              Text(
+                                comp.shortTermPersonalPayablesIdr > 0 &&
+                                        ccUsedTotal != 0
+                                    ? 'CC ${IdrFormatters.formatCompactRp(ccUsedTotal, masked: masked)} • ST ${IdrFormatters.formatCompactRp(comp.shortTermPersonalPayablesIdr, masked: masked)}'
+                                    : (comp.shortTermPersonalPayablesIdr > 0
+                                        ? 'ST Loans ${IdrFormatters.formatCompactRp(comp.shortTermPersonalPayablesIdr, masked: masked)}'
+                                        : 'Credit Cards'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 9.5, color: c.ink3),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -965,6 +987,132 @@ class _CashTabState extends State<CashTab> {
                 ),
               );
             }),
+            if (archivedAccounts.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              KakeiboPaperSheet(
+                children: [
+                  InkWell(
+                    onTap: () => setState(
+                      () => _archivedExpanded = !_archivedExpanded,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.inventory_2_outlined,
+                            size: 16,
+                            color: c.ink2,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Archived Accounts (${archivedAccounts.length})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: c.ink2,
+                                  ),
+                                ),
+                                Text(
+                                  'Excluded from live totals • Tap to inspect or restore',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 9.5, color: c.ink3),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            _archivedExpanded
+                                ? Icons.expand_less_rounded
+                                : Icons.expand_more_rounded,
+                            size: 18,
+                            color: c.ink2,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_archivedExpanded)
+                    for (final a in archivedAccounts)
+                      Builder(
+                        builder: (_) {
+                          final bal = comp.positions[a.id]?.balanceIdr ?? 0;
+                          final canRestore =
+                              store.canEditOwnedRecord(a.ownerUserId);
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 9,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        a.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: c.ink2,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${a.institution} • ${a.accountType.label}',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          color: c.ink3,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  IdrFormatters.formatRp(bal, masked: masked),
+                                  style: NaivesTypography.money(
+                                    context,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: c.ink2,
+                                  ),
+                                ),
+                                if (canRestore) ...[
+                                  const SizedBox(width: 8),
+                                  _SmallChipBtn(
+                                    label: 'Restore',
+                                    accent: c.sage,
+                                    onTap: () async {
+                                      await store.archiveAccount(
+                                        a.id,
+                                        archived: false,
+                                      );
+                                      onToast('Restored ${a.name}');
+                                    },
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                ],
+              ),
+            ],
           ] else if (store.cashSubIndex == 1) ...[
             // Atomic Cicilan Tab
             NaivesSemanticCard(
@@ -1345,8 +1493,10 @@ class _LedgerSubView extends StatelessWidget {
     final c = NaivesColors.of(context);
     final masked = store.settings.privacyMode;
     final q = store.ledgerSearch.trim().toLowerCase();
-    final visibleAccs = store.visibleAccounts;
+    final visibleAccs =
+        store.visibleAccounts.where((a) => !a.isArchived).toList();
     final validAccIds = {for (final a in visibleAccs) a.id};
+    final allAccountsById = {for (final a in store.snapshot.accounts) a.id: a};
     final activeFilterAcc =
         store.ledgerFilterAcc == 'all' || validAccIds.contains(store.ledgerFilterAcc)
             ? store.ledgerFilterAcc
@@ -1358,12 +1508,17 @@ class _LedgerSubView extends StatelessWidget {
       for (final n in store.memberNames.values)
         if (n.trim().isNotEmpty) n.trim(),
     }.toList();
-    final activeAuthor = store.ledgerAuthorFilter == 'all' ||
-            authorOptions.contains(store.ledgerAuthorFilter)
-        ? store.ledgerAuthorFilter
-        : 'all';
+    final isHouseholdLens = store.activeLens == HouseholdLens.household;
+    final activeAuthor = (!isHouseholdLens ||
+            store.ledgerAuthorFilter == 'all' ||
+            !authorOptions.contains(store.ledgerAuthorFilter))
+        ? 'all'
+        : store.ledgerAuthorFilter;
 
     final filtered = store.visibleTransactions.where((t) {
+      if (store.ledgerMonthOnly && !t.txDate.startsWith(store.selectedYm)) {
+        return false;
+      }
       if (activeFilterAcc != 'all' &&
           t.accountId != activeFilterAcc &&
           t.toAccountId != activeFilterAcc) {
@@ -1403,8 +1558,177 @@ class _LedgerSubView extends StatelessWidget {
       return true;
     }).toList();
 
+    // Live reconciled totals matching Overview → Monthly Kakeibo exactly.
+    var sumInflow = 0;
+    var sumSpend = 0;
+    for (final t in filtered) {
+      final isRdnPortfolioLeg =
+          allAccountsById[t.accountId]?.accountType == AccountType.rdn &&
+              (t.txType == TxType.assetPurchase ||
+                  (t.refNo?.startsWith('RDN_PORTFOLIO_') ?? false));
+      if (t.txType == TxType.spouseTransfer) {
+        if (isHouseholdLens) {
+          if (t.feeIdr > 0) sumSpend += t.feeIdr;
+        } else {
+          final fromOwned = validAccIds.contains(t.accountId);
+          final toOwned =
+              t.toAccountId != null && validAccIds.contains(t.toAccountId);
+          if (fromOwned && !toOwned) {
+            sumSpend += t.amountIdr + t.feeIdr;
+          } else if (toOwned && !fromOwned) {
+            sumInflow += t.amountIdr;
+          } else if (t.feeIdr > 0) {
+            sumSpend += t.feeIdr;
+          }
+        }
+        continue;
+      }
+      if (t.txType.isInflow) {
+        sumInflow += t.amountIdr;
+      } else if (t.txType == TxType.expense ||
+          t.txType == TxType.installmentBill) {
+        sumSpend += t.amountIdr;
+      } else if (t.txType == TxType.loanPayment) {
+        if (t.interestIdr > 0) sumSpend += t.interestIdr;
+      } else if (t.txType == TxType.reconciliationAdj) {
+        final signed = t.reconciliationSignedDeltaIdr;
+        if (signed < 0) sumSpend += signed.abs();
+      }
+      if (!isRdnPortfolioLeg && t.feeIdr > 0) {
+        sumSpend += t.feeIdr;
+      }
+    }
+
+    final noExtraFilter = activeFilterAcc == 'all' &&
+        store.ledgerFilterType == 'all' &&
+        activeAuthor == 'all' &&
+        store.ledgerFilterSourceTag == 'all' &&
+        q.isEmpty;
+    final matchesOverviewMonth = store.ledgerMonthOnly && noExtraFilter;
+    final monthLabel = WibClock.formatMonthLabel(store.selectedYm);
+    final profileLabel = store.activeLens == HouseholdLens.household
+        ? 'Household'
+        : (store.activeLens == HouseholdLens.me
+            ? store.identity.selfName
+            : store.identity.partnerName);
+
     return Column(
       children: [
+        // Period & Live Reconciled Totals Bar (connects Cash Ledger directly to Overview)
+        NaivesSemanticCard(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ChoiceChip(
+                    label: Text(
+                      monthLabel,
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    selected: store.ledgerMonthOnly,
+                    onSelected: (_) => store.setLedgerMonthOnly(true),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  ChoiceChip(
+                    label: const Text(
+                      'All Months',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    selected: !store.ledgerMonthOnly,
+                    onSelected: (_) => store.setLedgerMonthOnly(false),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  if (matchesOverviewMonth)
+                    NaivesPill(
+                      text: '✓ Matches Overview ($profileLabel)',
+                      color: c.sage,
+                      background: c.sageBg,
+                    )
+                  else
+                    NaivesPill(
+                      text: '$profileLabel • ${filtered.length} entries',
+                      color: c.indigo,
+                      background: c.indigoBg,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Divider(height: 1, color: c.border),
+              const SizedBox(height: 7),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${filtered.length} ${filtered.length == 1 ? 'entry' : 'entries'} • Inflow',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 9.5, color: c.ink2),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          IdrFormatters.formatRp(sumInflow, masked: masked),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: NaivesTypography.money(
+                            context,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: c.sage,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          store.ledgerMonthOnly
+                              ? '$monthLabel Spend'
+                              : 'Filtered Spend',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 9.5, color: c.ink2),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          IdrFormatters.formatRp(sumSpend, masked: masked),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: NaivesTypography.money(
+                            context,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: c.vermilion,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
         TextFormField(
           initialValue: store.ledgerSearch,
           decoration: const InputDecoration(
@@ -1447,27 +1771,32 @@ class _LedgerSubView extends StatelessWidget {
           height: 44,
           onSelected: (v) => store.setLedgerSourceTagFilter(v ?? 'all'),
         ),
-        const SizedBox(height: 7),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              for (final opt in ['all', ...authorOptions])
-                ChoiceChip(
-                  label: Text(
-                    opt == 'all' ? 'All Entries' : 'By $opt',
-                    style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+        if (isHouseholdLens) ...[
+          const SizedBox(height: 7),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final opt in ['all', ...authorOptions])
+                  ChoiceChip(
+                    label: Text(
+                      opt == 'all' ? 'All Entries' : 'By $opt',
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    selected: activeAuthor == opt,
+                    onSelected: (_) => store.setLedgerAuthorFilter(opt),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  selected: activeAuthor == opt,
-                  onSelected: (_) => store.setLedgerAuthorFilter(opt),
-                  visualDensity: VisualDensity.compact,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-            ],
+              ],
+            ),
           ),
-        ),
+        ],
         const SizedBox(height: 10),
         if (filtered.isEmpty)
           NaivesSemanticCard(
@@ -1491,7 +1820,10 @@ class _LedgerSubView extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  'Clear filters or tap + below to trace a rupiah.',
+                  store.ledgerMonthOnly
+                      ? 'No $profileLabel entries in $monthLabel — try All Months or clear filters.'
+                      : 'Clear filters or tap + below to trace a rupiah.',
+                  textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 11.5, color: c.ink2),
                 ),
               ],
@@ -1510,6 +1842,27 @@ class _LedgerSubView extends StatelessWidget {
                       createdByUserId: t.createdByUserId,
                       ownerUserId: t.ownerUserId,
                     );
+                    final txOwnerId = NaivesLedgerEngine.resolveTransactionOwnerId(
+                      tx: t,
+                      accountById: allAccountsById,
+                    );
+                    final accOwnerId = acc?.ownerUserId?.trim() ?? '';
+                    final isCrossOwnerAccount = acc != null &&
+                        accOwnerId.isNotEmpty &&
+                        txOwnerId != null &&
+                        txOwnerId.isNotEmpty &&
+                        accOwnerId != txOwnerId;
+                    final accOwnerName = isCrossOwnerAccount
+                        ? store.resolveAuthorName(
+                            createdByName: acc.createdByName,
+                            createdByUserId: acc.createdByUserId,
+                            ownerUserId: acc.ownerUserId,
+                          )
+                        : '';
+                    final accountPillLabel = isCrossOwnerAccount &&
+                            accOwnerName.isNotEmpty
+                        ? "via $accOwnerName's ${acc.institution}"
+                        : (acc?.institution ?? t.accountId);
                     final isSpouse = t.txType == TxType.spouseTransfer;
                     final isIn = t.txType.isInflow ||
                         (isSpouse &&
@@ -1566,7 +1919,15 @@ class _LedgerSubView extends StatelessWidget {
                                     runSpacing: 3,
                                     crossAxisAlignment: WrapCrossAlignment.center,
                                     children: [
-                                      NaivesPill(text: acc?.institution ?? t.accountId),
+                                      NaivesPill(
+                                        text: accountPillLabel,
+                                        color: isCrossOwnerAccount
+                                            ? c.ochre
+                                            : null,
+                                        background: isCrossOwnerAccount
+                                            ? c.ochreBg
+                                            : null,
+                                      ),
                                       Text(
                                         t.txDate,
                                         style: NaivesTypography.money(
