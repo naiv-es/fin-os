@@ -953,115 +953,178 @@ class OverviewTab extends StatelessWidget {
                 const SizedBox(height: 10),
                 Divider(color: c.border, height: 1),
                 const SizedBox(height: 8),
-                _CfLine(
-                  label: 'Income & Dividends',
-                  value: IdrFormatters.formatRp(
-                    comp.earnedIncomeIdr,
-                    masked: masked,
-                  ),
-                  valueColor: c.sage,
-                ),
-                _CfLine(
-                  label: 'Core Living (+ Fees & Cicilan)',
-                  value: IdrFormatters.formatRp(
-                    comp.coreExpenseIdr,
-                    masked: masked,
-                  ),
-                  valueColor: c.vermilion,
-                ),
-                if (comp.loanInterestPaidIdr > 0)
-                  _CfLine(
-                    label: 'Loan Interest Paid',
-                    value: IdrFormatters.formatRp(
-                      comp.loanInterestPaidIdr,
-                      masked: masked,
-                    ),
-                    valueColor: c.vermilion,
-                  ),
-                _CfLine(
-                  label: 'Family Support (Separated)',
-                  value: IdrFormatters.formatRp(
-                    comp.familySupportIdr,
-                    masked: masked,
-                  ),
-                  valueColor: c.ochre,
-                ),
-                Divider(color: c.border, height: 14),
-                _CfLine(
-                  label: 'Net Economic Surplus',
-                  value: IdrFormatters.formatRp(
-                    comp.economicSurplusIdr,
-                    masked: masked,
-                  ),
-                  valueColor:
-                      comp.economicSurplusIdr >= 0 ? c.sage : c.vermilion,
-                  boldLabel: true,
-                ),
-                if (comp.debtPrincipalPaidIdr > 0)
-                  _CfLine(
-                    label: '− Loan Principal Repaid',
-                    value: IdrFormatters.formatRp(
-                      comp.debtPrincipalPaidIdr,
-                      masked: masked,
-                    ),
-                    valueColor: c.indigo,
-                  ),
-                _CfLine(
-                  label: '− Net Invested (RDN)',
-                  value: IdrFormatters.formatRp(
-                    comp.netInvestedIdr,
-                    masked: masked,
-                  ),
-                  valueColor: c.indigo,
-                ),
-                if (comp.capExAssetPurchaseIdr > 0)
-                  _CfLine(
-                    label: '− CapEx Asset Purchase',
-                    value: IdrFormatters.formatRp(
-                      comp.capExAssetPurchaseIdr,
-                      masked: masked,
-                    ),
-                    valueColor: c.ochre,
-                  ),
-                if (comp.eliminatedSpouseTransferIdr > 0)
-                  _CfLine(
-                    label: 'Spouse Transfers (Net Rp 0)',
-                    value: IdrFormatters.formatRp(
-                      comp.eliminatedSpouseTransferIdr,
-                      masked: masked,
-                    ),
-                    valueColor: c.indigo,
-                  ),
-                if (comp.lens != HouseholdLens.household &&
-                    comp.spouseTransferInIdr > 0)
-                  _CfLine(
-                    label: '↳ Spouse Transfer In',
-                    value: IdrFormatters.formatRp(
-                      comp.spouseTransferInIdr,
-                      masked: masked,
-                      showPlus: true,
-                    ),
-                    valueColor: c.sage,
-                  ),
-                if (comp.lens != HouseholdLens.household &&
-                    comp.spouseTransferOutIdr > 0)
-                  _CfLine(
-                    label: '↳ Spouse Transfer Out',
-                    value: IdrFormatters.formatRp(
-                      comp.spouseTransferOutIdr,
-                      masked: masked,
-                    ),
-                    valueColor: c.ochre,
-                  ),
-                Divider(color: c.border, height: 14),
-                _CfLine(
-                  label: 'Free Cash Flow',
-                  value: IdrFormatters.formatRp(
-                    comp.freeCashFlowIdr,
-                    masked: masked,
-                  ),
-                  valueColor: comp.freeCashFlowIdr >= 0 ? c.sage : c.vermilion,
-                  boldLabel: true,
+                Builder(
+                  builder: (_) {
+                    final pureCoreLiving =
+                        comp.coreExpenseIdr - comp.loanInterestPaidIdr;
+                    final pureFamilySupport =
+                        comp.familySupportIdr - comp.spouseTransferOutIdr;
+                    final monthShort = WibClock.formatMonthLabel(
+                      store.selectedYm,
+                    );
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _CfLine(
+                          label: 'Income & Dividends',
+                          value: IdrFormatters.formatRp(
+                            comp.earnedIncomeIdr,
+                            masked: masked,
+                          ),
+                          valueColor: c.sage,
+                          onTap: () => store.openLedgerForOverview(
+                            txTypeFilter: 'income',
+                          ),
+                        ),
+                        _CfLine(
+                          label: 'Core Living (+ Fees & Cicilan)',
+                          value: IdrFormatters.formatRp(
+                            pureCoreLiving,
+                            masked: masked,
+                          ),
+                          valueColor: c.vermilion,
+                          onTap: () => store.openLedgerForOverview(
+                            txTypeFilter: 'expense',
+                          ),
+                        ),
+                        if (comp.loanInterestPaidIdr > 0)
+                          _CfLine(
+                            label: 'Loan Interest Paid',
+                            value: IdrFormatters.formatRp(
+                              comp.loanInterestPaidIdr,
+                              masked: masked,
+                            ),
+                            valueColor: c.vermilion,
+                            onTap: () => store.openLedgerForOverview(
+                              txTypeFilter: 'loan_payment',
+                            ),
+                          ),
+                        _CfLine(
+                          label: 'Family Support (Separated)',
+                          value: IdrFormatters.formatRp(
+                            pureFamilySupport,
+                            masked: masked,
+                          ),
+                          valueColor: c.ochre,
+                          onTap: pureFamilySupport > 0
+                              ? () => store.openLedgerForOverview(
+                                    categoryName: 'Household & Family',
+                                  )
+                              : null,
+                        ),
+                        Divider(color: c.border, height: 14),
+                        _CfLine(
+                          label: 'Net Economic Surplus',
+                          value: IdrFormatters.formatRp(
+                            comp.economicSurplusIdr,
+                            masked: masked,
+                          ),
+                          valueColor: comp.economicSurplusIdr >= 0
+                              ? c.sage
+                              : c.vermilion,
+                          boldLabel: true,
+                        ),
+                        if (comp.eliminatedSpouseTransferIdr > 0)
+                          _CfLine(
+                            label: 'Spouse Transfers (Net Rp 0)',
+                            value: IdrFormatters.formatRp(
+                              comp.eliminatedSpouseTransferIdr,
+                              masked: masked,
+                            ),
+                            valueColor: c.indigo,
+                            onTap: () => store.openLedgerForOverview(
+                              txTypeFilter: 'spouse_transfer',
+                            ),
+                          ),
+                        if (comp.lens != HouseholdLens.household &&
+                            comp.spouseTransferInIdr > 0)
+                          _CfLine(
+                            label: '+ Spouse Transfer In',
+                            value: IdrFormatters.formatRp(
+                              comp.spouseTransferInIdr,
+                              masked: masked,
+                              showPlus: true,
+                            ),
+                            valueColor: c.sage,
+                            onTap: () => store.openLedgerForOverview(
+                              txTypeFilter: 'spouse_transfer',
+                            ),
+                          ),
+                        if (comp.lens != HouseholdLens.household &&
+                            comp.spouseTransferOutIdr > 0)
+                          _CfLine(
+                            label: '− Spouse Transfer Out',
+                            value: IdrFormatters.formatRp(
+                              comp.spouseTransferOutIdr,
+                              masked: masked,
+                            ),
+                            valueColor: c.ochre,
+                            onTap: () => store.openLedgerForOverview(
+                              txTypeFilter: 'spouse_transfer',
+                            ),
+                          ),
+                        if (comp.debtPrincipalPaidIdr > 0)
+                          _CfLine(
+                            label: '− Loan Principal Repaid',
+                            value: IdrFormatters.formatRp(
+                              comp.debtPrincipalPaidIdr,
+                              masked: masked,
+                            ),
+                            valueColor: c.indigo,
+                            onTap: () => store.openLedgerForOverview(
+                              txTypeFilter: 'loan_payment',
+                            ),
+                          ),
+                        _CfLine(
+                          label: '− Net Invested (RDN)',
+                          value: IdrFormatters.formatRp(
+                            comp.netInvestedIdr,
+                            masked: masked,
+                          ),
+                          valueColor: c.indigo,
+                          onTap: comp.netInvestedIdr != 0
+                              ? () => store.openLedgerForOverview(
+                                    txTypeFilter: 'investment_funding',
+                                  )
+                              : null,
+                        ),
+                        if (comp.capExAssetPurchaseIdr > 0)
+                          _CfLine(
+                            label: '− CapEx Asset Purchase',
+                            value: IdrFormatters.formatRp(
+                              comp.capExAssetPurchaseIdr,
+                              masked: masked,
+                            ),
+                            valueColor: c.ochre,
+                          ),
+                        Divider(color: c.border, height: 14),
+                        _CfLine(
+                          label: 'Free Cash Flow',
+                          value: IdrFormatters.formatRp(
+                            comp.freeCashFlowIdr,
+                            masked: masked,
+                          ),
+                          valueColor: comp.freeCashFlowIdr >= 0
+                              ? c.sage
+                              : c.vermilion,
+                          boldLabel: true,
+                        ),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () => store.openLedgerForOverview(),
+                            child: NaivesPill(
+                              text: 'Inspect $monthShort Ledger →',
+                              color: c.indigo,
+                              background: c.indigoBg,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 10),
                 CashflowSixMonthBars(months: barMonths, masked: masked),
@@ -1369,17 +1432,19 @@ class _CfLine extends StatelessWidget {
     required this.value,
     required this.valueColor,
     this.boldLabel = false,
+    this.onTap,
   });
 
   final String label;
   final String value;
   final Color valueColor;
   final bool boldLabel;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
-    return Padding(
+    final content = Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
@@ -1406,8 +1471,18 @@ class _CfLine extends StatelessWidget {
               color: valueColor,
             ),
           ),
+          if (onTap != null) ...[
+            const SizedBox(width: 2),
+            Icon(Icons.chevron_right_rounded, size: 15, color: c.ink3),
+          ],
         ],
       ),
+    );
+    if (onTap == null) return content;
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: content,
     );
   }
 }

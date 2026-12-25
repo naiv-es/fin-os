@@ -5,6 +5,7 @@ import 'package:fin_os/domain/idr_formatters.dart';
 import 'package:fin_os/domain/ledger_engine.dart';
 import 'package:fin_os/domain/models.dart';
 import 'package:fin_os/domain/seed_data.dart';
+import 'package:fin_os/domain/sync_rules.dart';
 import 'package:fin_os/domain/wib_clock.dart';
 import 'package:fin_os/presentation/screens/overview_tab.dart';
 import 'package:fin_os/presentation/state/naives_store.dart';
@@ -339,6 +340,274 @@ void main() {
       expect(find.text('All Debt'), findsOneWidget);
       expect(find.textContaining('Excl. Fixed'), findsNothing);
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('v5.5.1 Forensic Attribution, Archived Ghost Elimination & Cash-Overview Sync', () {
+    test(
+      'Shella expenses logged on Vian legacy accounts are reported strictly under Shella (never Vian) and sum cleanly to Household',
+      () {
+        const vianId = 'user-vian';
+        const shellaId = 'user-shella';
+        final snap = NaivesLedgerSnapshot(
+          settings: const NaivesSettings(usdIdr: 16200, ownerUserId: vianId),
+          accounts: const [
+            Account(
+              id: 'krom',
+              name: 'Krom Tabungan Utama',
+              institution: 'Krom Bank',
+              accountType: AccountType.bank,
+              openingBalanceIdr: 10000000,
+              openingBalanceDate: '2026-12-01',
+              isInCashPool: true,
+              createdAt: nowTs,
+              updatedAt: nowTs,
+              ownerUserId: vianId,
+            ),
+            Account(
+              id: 'gopay',
+              name: 'GoPay',
+              institution: 'GoPay',
+              accountType: AccountType.ewallet,
+              openingBalanceIdr: 1000000,
+              openingBalanceDate: '2026-12-01',
+              isInCashPool: true,
+              createdAt: nowTs,
+              updatedAt: nowTs,
+              ownerUserId: vianId,
+            ),
+          ],
+          categories: NaivesSeedData.defaultCategories(),
+          cicilanPlans: const [],
+          transactions: const [
+            LedgerTransaction(
+              id: 'tx_s_1',
+              txDate: '2026-12-25',
+              txType: TxType.expense,
+              accountId: 'krom',
+              amountIdr: 115653,
+              categoryId: 'mobility',
+              merchant: 'oli papio',
+              createdAt: nowTs,
+              updatedAt: nowTs,
+              ownerUserId: shellaId,
+              createdByUserId: shellaId,
+              createdByName: 'Shella',
+            ),
+            LedgerTransaction(
+              id: 'tx_s_2',
+              txDate: '2026-12-25',
+              txType: TxType.expense,
+              accountId: 'krom',
+              amountIdr: 475000,
+              categoryId: 'telco',
+              merchant: 'listrik',
+              createdAt: nowTs,
+              updatedAt: nowTs,
+              ownerUserId: shellaId,
+              createdByUserId: shellaId,
+              createdByName: 'Shella',
+            ),
+            LedgerTransaction(
+              id: 'tx_s_3',
+              txDate: '2026-12-25',
+              txType: TxType.expense,
+              accountId: 'krom',
+              amountIdr: 66000,
+              categoryId: 'meals',
+              merchant: 'beef slice',
+              createdAt: nowTs,
+              updatedAt: nowTs,
+              ownerUserId: shellaId,
+              createdByUserId: shellaId,
+              createdByName: 'Shella',
+            ),
+            LedgerTransaction(
+              id: 'tx_s_4',
+              txDate: '2026-12-25',
+              txType: TxType.expense,
+              accountId: 'gopay',
+              amountIdr: 50250,
+              categoryId: 'family',
+              merchant: 'tokped',
+              createdAt: nowTs,
+              updatedAt: nowTs,
+              ownerUserId: shellaId,
+              createdByUserId: shellaId,
+              createdByName: 'Shella',
+            ),
+            LedgerTransaction(
+              id: 'tx_v_1',
+              txDate: '2026-12-25',
+              txType: TxType.expense,
+              accountId: 'krom',
+              amountIdr: 35000,
+              categoryId: 'coffee',
+              merchant: 'Vian Kopi',
+              createdAt: nowTs,
+              updatedAt: nowTs,
+              ownerUserId: vianId,
+              createdByUserId: vianId,
+              createdByName: 'Vian',
+            ),
+          ],
+          recurringRules: const [],
+          holdings: const [],
+          activities: const [],
+          reconciliationLogs: const [],
+          monthlyClosings: const [],
+          pendingCaptures: const [],
+        );
+
+        final vianComp = NaivesLedgerEngine.compute(
+          snapshot: snap,
+          periodYm: '2026-12',
+          lens: HouseholdLens.me,
+          currentUserId: vianId,
+        );
+        final shellaComp = NaivesLedgerEngine.compute(
+          snapshot: snap,
+          periodYm: '2026-12',
+          lens: HouseholdLens.partner,
+          currentUserId: vianId,
+        );
+        final hhComp = NaivesLedgerEngine.compute(
+          snapshot: snap,
+          periodYm: '2026-12',
+          lens: HouseholdLens.household,
+          currentUserId: vianId,
+        );
+
+        // Shella's 4 logged expenses (706,903 total: 656,653 core + 50,250 family) belong ONLY to Shella!
+        expect(shellaComp.coreExpenseIdr, 115653 + 475000 + 66000);
+        expect(shellaComp.familySupportIdr, 50250);
+        expect(shellaComp.totalExpenseIdr, 706903);
+
+        // Vian's Overview counts ONLY Vian's own 35,000 coffee (ZERO of Shella's spending!).
+        expect(vianComp.coreExpenseIdr, 35000);
+        expect(vianComp.totalExpenseIdr, 35000);
+
+        // Exact consolidation invariant: Vian + Shella == Household
+        expect(vianComp.totalExpenseIdr + shellaComp.totalExpenseIdr, hhComp.totalExpenseIdr);
+        expect(hhComp.totalExpenseIdr, 741903);
+
+        // Cash Ledger filter matches Overview partition 100% (zero cross-bleed).
+        final accMap = {for (final a in snap.accounts) a.id: a};
+        final vianVisibleAccIds = {
+          for (final a in NaivesLedgerEngine.filterAccountsForLens(
+            accounts: snap.accounts,
+            lens: HouseholdLens.me,
+            currentUserId: vianId,
+          ))
+            a.id,
+        };
+        final vianLedger = NaivesLedgerEngine.filterTransactionsForLens(
+          transactions: snap.transactions,
+          visibleAccountIds: vianVisibleAccIds,
+          lens: HouseholdLens.me,
+          currentUserId: vianId,
+          accountById: accMap,
+        );
+        final shellaLedger = NaivesLedgerEngine.filterTransactionsForLens(
+          transactions: snap.transactions,
+          visibleAccountIds: const {},
+          lens: HouseholdLens.partner,
+          currentUserId: vianId,
+          accountById: accMap,
+        );
+        expect(vianLedger.map((t) => t.id).toList(), ['tx_v_1']);
+        expect(
+          shellaLedger.map((t) => t.id).toSet(),
+          {'tx_s_1', 'tx_s_2', 'tx_s_3', 'tx_s_4'},
+        );
+      },
+    );
+
+    test('Archived credit card never injects ghost Short-Term Bills into Cash Pool or Investable Net Worth', () {
+      const shellaId = 'user-shella';
+      final snap = NaivesLedgerSnapshot(
+        settings: const NaivesSettings(usdIdr: 16200, ownerUserId: shellaId),
+        accounts: const [
+          Account(
+            id: 'cc_archived',
+            name: 'Old Archived CC',
+            institution: 'BRI',
+            accountType: AccountType.cc,
+            openingBalanceIdr: 962500,
+            openingBalanceDate: '2026-12-01',
+            creditLimitIdr: 10000000,
+            isArchived: true,
+            createdAt: nowTs,
+            updatedAt: nowTs,
+            ownerUserId: shellaId,
+          ),
+        ],
+        categories: NaivesSeedData.defaultCategories(),
+        cicilanPlans: const [],
+        transactions: const [],
+        recurringRules: const [],
+        holdings: const [],
+        activities: const [],
+        reconciliationLogs: const [],
+        monthlyClosings: const [],
+        pendingCaptures: const [],
+      );
+
+      final comp = NaivesLedgerEngine.compute(
+        snapshot: snap,
+        periodYm: '2026-12',
+        lens: HouseholdLens.me,
+        currentUserId: shellaId,
+      );
+      // Historical balance still accessible in positions for unarchive preview...
+      expect(comp.positions['cc_archived']?.balanceIdr, 962500);
+      // ...but live Short-Term Bills & Net Free Spend Pool are 0 (no ghost -Rp 962.500!).
+      expect(comp.shortTermDebtIdr, 0);
+      expect(comp.netFreePoolCashIdr, 0);
+      expect(comp.investableNetWorthIdr, 0);
+    });
+
+    test('Second spouse with 0 own accounts auto-provisions personal Main Cash Pool', () async {
+      const vianId = 'user-vian';
+      const shellaId = 'user-shella';
+      const hhId = 'hh-1';
+      final repo = NaivesRepository.inMemory(clock: fixedClock);
+      await repo.init();
+      final seeded = await repo.loadOrSeed(includeDemoData: false);
+      // Simulate Vian having adopted all household default accounts first; Shella has 0 own accounts.
+      for (final a in seeded.accounts) {
+        await repo.upsertAccount(
+          a.copyWith(householdId: hhId, ownerUserId: vianId),
+        );
+      }
+      final store = NaivesStore(
+        repository: repo,
+        notifications: NaivesNotificationService(
+          clock: fixedClock,
+          enabledForPlatform: false,
+        ),
+        clock: fixedClock,
+        identityOverride: HouseholdIdentity.shellaWeb,
+      );
+      await store.init(includeDemoData: false, startWithSplash: false);
+      await store.repository.saveSettings(
+        store.settings.copyWith(
+          ownerUserId: shellaId,
+          householdId: hhId,
+          actorDisplayName: 'Shella',
+        ),
+      );
+      await store.reload();
+
+      expect(store.writableAccounts, isEmpty);
+      final createdPool = await store.ensureOwnCashPoolIfNeeded();
+      expect(createdPool, isNotNull);
+      expect(createdPool!.isPoolMaster, isTrue);
+      expect(createdPool.ownerUserId, shellaId);
+      expect(store.writableAccounts.any((a) => a.id == createdPool.id), isTrue);
+
+      await store.repository.close();
+      store.dispose();
     });
   });
 }
