@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../domain/idr_formatters.dart';
 import '../../domain/ledger_engine.dart';
 import '../../domain/models.dart';
+import '../../domain/uuid_v7.dart';
 import '../../domain/wib_clock.dart';
 import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
@@ -79,77 +80,105 @@ class _CashTabState extends State<CashTab> {
 
     return NaivesTabStage(
       key: ValueKey('cash_${store.cashSubIndex}_${store.activeLens.name}'),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(15, 13, 15, 100),
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Cashflow & Cards',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: NaivesTypography.display(
-                    context,
-                    fontSize: 19,
-                    fontWeight: FontWeight.w700,
+      child: CustomScrollView(
+        key: PageStorageKey('cash_scroll_${store.cashSubIndex}'),
+        scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(15, 13, 15, 12),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Cashflow & Cards',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: NaivesTypography.display(
+                            context,
+                            fontSize: 19,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (!store.isReadOnlyPartnerView)
+                        TextButton(
+                          onPressed: () {
+                            if (store.cashSubIndex == 1) {
+                              showCicilanCrudSheet(
+                                context,
+                                store: store,
+                                onToast: onToast,
+                              );
+                            } else {
+                              showAccountCrudSheet(
+                                context,
+                                store: store,
+                                onToast: onToast,
+                              );
+                            }
+                          },
+                          child: Text(
+                            store.cashSubIndex == 1 ? '+ Cicilan' : '+ Account',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: c.sage,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-              ),
-              if (!store.isReadOnlyPartnerView)
-                TextButton(
-                  onPressed: () {
-                    if (store.cashSubIndex == 1) {
-                      showCicilanCrudSheet(
-                        context,
-                        store: store,
-                        onToast: onToast,
-                      );
-                    } else {
-                      showAccountCrudSheet(
-                        context,
-                        store: store,
-                        onToast: onToast,
-                      );
-                    }
-                  },
-                  child: Text(
-                    store.cashSubIndex == 1 ? '+ Cicilan' : '+ Account',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: c.sage,
+                  const SizedBox(height: 8),
+                  HouseholdLensSwitcher(
+                    activeLens: store.activeLens,
+                    onChanged: store.setLens,
+                    eliminatedSpouseTransferIdr: comp.eliminatedSpouseTransferIdr,
+                    meLabel: store.identity.selfName,
+                    partnerLabel: store.identity.partnerName,
+                  ),
+                  if (store.isReadOnlyPartnerView) ...[
+                    const SizedBox(height: 8),
+                    PartnerReadOnlyBanner(
+                      partnerName: store.identity.partnerName,
+                      selfName: store.identity.selfName,
+                      onSwitchToMe: () => store.setLens(HouseholdLens.me),
+                      onSwitchToHousehold: () =>
+                          store.setLens(HouseholdLens.household),
                     ),
+                  ] else
+                    const SizedBox(height: 8),
+                  NaivesSegmentBar(
+                    labels: const ['Cash & Bills', 'Cicilan', 'Ledger'],
+                    selectedIndex: store.cashSubIndex,
+                    onChanged: store.setCashSub,
                   ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          HouseholdLensSwitcher(
-            activeLens: store.activeLens,
-            onChanged: store.setLens,
-            eliminatedSpouseTransferIdr: comp.eliminatedSpouseTransferIdr,
-            meLabel: store.identity.selfName,
-            partnerLabel: store.identity.partnerName,
-          ),
-          if (store.isReadOnlyPartnerView) ...[
-            const SizedBox(height: 8),
-            PartnerReadOnlyBanner(
-              partnerName: store.identity.partnerName,
-              selfName: store.identity.selfName,
-              onSwitchToMe: () => store.setLens(HouseholdLens.me),
-              onSwitchToHousehold: () => store.setLens(HouseholdLens.household),
+                ],
+              ),
             ),
-          ] else
-            const SizedBox(height: 8),
-          NaivesSegmentBar(
-            labels: const ['Cash & Bills', 'Cicilan', 'Ledger'],
-            selectedIndex: store.cashSubIndex,
-            onChanged: store.setCashSub,
           ),
-          const SizedBox(height: 12),
 
-          if (store.cashSubIndex == 0) ...[
+          if (store.cashSubIndex == 2)
+            ..._buildLedgerSlivers(
+              context,
+              store: store,
+              onToast: onToast,
+              onEditTx: (tx) => store.canEditTransaction(tx)
+                  ? onOpenQuickRecord(
+                      presetType: tx.txType,
+                      editing: tx,
+                    )
+                  : onToast(store.partnerReadOnlyMessage),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(15, 0, 15, 100),
+              sliver: SliverList(
+                delegate: SliverChildListDelegate([
+                  if (store.cashSubIndex == 0) ...[
             // Hero Contra-Liquidity Card: Cash Pool − Short-Term Bills = Net Free Spend Pool
             NaivesSemanticCard(
               stripColor:
@@ -1282,18 +1311,10 @@ class _CashTabState extends State<CashTab> {
                 ),
               );
             }),
-          ] else ...[
-            // Searchable & Filterable Ledger
-            _LedgerSubView(
-              store: store,
-              onEditTx: (tx) => store.canEditTransaction(tx)
-                  ? onOpenQuickRecord(
-                      presetType: tx.txType,
-                      editing: tx,
-                    )
-                  : onToast(store.partnerReadOnlyMessage),
-            ),
           ],
+                ]),
+              ),
+            ),
         ],
       ),
     );
@@ -1482,324 +1503,348 @@ class _CashTabState extends State<CashTab> {
   }
 }
 
-class _LedgerSubView extends StatelessWidget {
-  const _LedgerSubView({required this.store, required this.onEditTx});
+List<Widget> _buildLedgerSlivers(
+  BuildContext context, {
+  required NaivesStore store,
+  required ToastCallback onToast,
+  required ValueChanged<LedgerTransaction> onEditTx,
+}) {
+  final c = NaivesColors.of(context);
+  final masked = store.settings.privacyMode;
+  final q = store.ledgerSearch.trim().toLowerCase();
+  final visibleAccs =
+      store.visibleAccounts.where((a) => !a.isArchived).toList();
+  final validAccIds = {for (final a in visibleAccs) a.id};
+  final allAccountsById = store.accountMap.isNotEmpty
+      ? store.accountMap
+      : {for (final a in store.snapshot.accounts) a.id: a};
+  final activeFilterAcc =
+      store.ledgerFilterAcc == 'all' || validAccIds.contains(store.ledgerFilterAcc)
+          ? store.ledgerFilterAcc
+          : 'all';
 
-  final NaivesStore store;
-  final ValueChanged<LedgerTransaction> onEditTx;
+  final authorOptions = <String>{
+    store.identity.selfName,
+    store.identity.partnerName,
+    for (final n in store.memberNames.values)
+      if (n.trim().isNotEmpty) n.trim(),
+  }.toList();
+  final isHouseholdLens = store.activeLens == HouseholdLens.household;
+  final activeAuthor = (!isHouseholdLens ||
+          store.ledgerAuthorFilter == 'all' ||
+          !authorOptions.contains(store.ledgerAuthorFilter))
+      ? 'all'
+      : store.ledgerAuthorFilter;
 
-  @override
-  Widget build(BuildContext context) {
-    final c = NaivesColors.of(context);
-    final masked = store.settings.privacyMode;
-    final q = store.ledgerSearch.trim().toLowerCase();
-    final visibleAccs =
-        store.visibleAccounts.where((a) => !a.isArchived).toList();
-    final validAccIds = {for (final a in visibleAccs) a.id};
-    final allAccountsById = {for (final a in store.snapshot.accounts) a.id: a};
-    final activeFilterAcc =
-        store.ledgerFilterAcc == 'all' || validAccIds.contains(store.ledgerFilterAcc)
-            ? store.ledgerFilterAcc
-            : 'all';
-
-    final authorOptions = <String>{
-      store.identity.selfName,
-      store.identity.partnerName,
-      for (final n in store.memberNames.values)
-        if (n.trim().isNotEmpty) n.trim(),
-    }.toList();
-    final isHouseholdLens = store.activeLens == HouseholdLens.household;
-    final activeAuthor = (!isHouseholdLens ||
-            store.ledgerAuthorFilter == 'all' ||
-            !authorOptions.contains(store.ledgerAuthorFilter))
-        ? 'all'
-        : store.ledgerAuthorFilter;
-
-    final filtered = store.visibleTransactions.where((t) {
-      if (store.ledgerMonthOnly && !t.txDate.startsWith(store.selectedYm)) {
+  final filtered = store.visibleTransactions.where((t) {
+    if (store.ledgerMonthOnly && !t.txDate.startsWith(store.selectedYm)) {
+      return false;
+    }
+    if (activeFilterAcc != 'all' &&
+        t.accountId != activeFilterAcc &&
+        t.toAccountId != activeFilterAcc) {
+      return false;
+    }
+    if (store.ledgerFilterType == 'untraced') {
+      if (!t.isUntraced) return false;
+    } else if (store.ledgerFilterType != 'all' &&
+        t.txType.dbValue != store.ledgerFilterType) {
+      return false;
+    }
+    if (activeAuthor != 'all') {
+      final author = store.resolveAuthorName(
+        createdByName: t.createdByName,
+        createdByUserId: t.createdByUserId,
+        ownerUserId: t.ownerUserId,
+      );
+      if (author.toLowerCase() != activeAuthor.toLowerCase()) {
         return false;
-      }
-      if (activeFilterAcc != 'all' &&
-          t.accountId != activeFilterAcc &&
-          t.toAccountId != activeFilterAcc) {
-        return false;
-      }
-      if (store.ledgerFilterType == 'untraced') {
-        if (!t.isUntraced) return false;
-      } else if (store.ledgerFilterType != 'all' &&
-          t.txType.dbValue != store.ledgerFilterType) {
-        return false;
-      }
-      if (activeAuthor != 'all') {
-        final author = store.resolveAuthorName(
-          createdByName: t.createdByName,
-          createdByUserId: t.createdByUserId,
-          ownerUserId: t.ownerUserId,
-        );
-        if (author.toLowerCase() != activeAuthor.toLowerCase()) {
-          return false;
-        }
-      }
-      if (store.ledgerFilterSourceTag != 'all') {
-        final tag = t.paymentSourceTag?.trim() ?? '';
-        if (tag.toLowerCase() != store.ledgerFilterSourceTag.toLowerCase()) {
-          return false;
-        }
-      }
-      if (q.isNotEmpty) {
-        final catName = store.categoryById(t.categoryId).name.toLowerCase();
-        final tag = t.paymentSourceTag?.toLowerCase() ?? '';
-        if (!t.merchant.toLowerCase().contains(q) &&
-            !catName.contains(q) &&
-            !tag.contains(q)) {
-          return false;
-        }
-      }
-      return true;
-    }).toList();
-
-    // Live reconciled totals matching Overview → Monthly Kakeibo exactly.
-    var sumInflow = 0;
-    var sumSpend = 0;
-    for (final t in filtered) {
-      final isRdnPortfolioLeg =
-          allAccountsById[t.accountId]?.accountType == AccountType.rdn &&
-              (t.txType == TxType.assetPurchase ||
-                  (t.refNo?.startsWith('RDN_PORTFOLIO_') ?? false));
-      if (t.txType == TxType.spouseTransfer) {
-        if (isHouseholdLens) {
-          if (t.feeIdr > 0) sumSpend += t.feeIdr;
-        } else {
-          final fromOwned = validAccIds.contains(t.accountId);
-          final toOwned =
-              t.toAccountId != null && validAccIds.contains(t.toAccountId);
-          if (fromOwned && !toOwned) {
-            sumSpend += t.amountIdr + t.feeIdr;
-          } else if (toOwned && !fromOwned) {
-            sumInflow += t.amountIdr;
-          } else if (t.feeIdr > 0) {
-            sumSpend += t.feeIdr;
-          }
-        }
-        continue;
-      }
-      if (t.txType.isInflow) {
-        sumInflow += t.amountIdr;
-      } else if (t.txType == TxType.expense ||
-          t.txType == TxType.installmentBill) {
-        sumSpend += t.amountIdr;
-      } else if (t.txType == TxType.loanPayment) {
-        if (t.interestIdr > 0) sumSpend += t.interestIdr;
-      } else if (t.txType == TxType.reconciliationAdj) {
-        final signed = t.reconciliationSignedDeltaIdr;
-        if (signed < 0) sumSpend += signed.abs();
-      }
-      if (!isRdnPortfolioLeg && t.feeIdr > 0) {
-        sumSpend += t.feeIdr;
       }
     }
+    if (store.ledgerFilterSourceTag != 'all') {
+      final tag = t.paymentSourceTag?.trim() ?? '';
+      if (tag.toLowerCase() != store.ledgerFilterSourceTag.toLowerCase()) {
+        return false;
+      }
+    }
+    if (q.isNotEmpty) {
+      final catName = store.categoryById(t.categoryId).name.toLowerCase();
+      final tag = t.paymentSourceTag?.toLowerCase() ?? '';
+      if (!t.merchant.toLowerCase().contains(q) &&
+          !catName.contains(q) &&
+          !tag.contains(q)) {
+        return false;
+      }
+    }
+    return true;
+  }).toList();
 
-    final noExtraFilter = activeFilterAcc == 'all' &&
-        store.ledgerFilterType == 'all' &&
-        activeAuthor == 'all' &&
-        store.ledgerFilterSourceTag == 'all' &&
-        q.isEmpty;
-    final matchesOverviewMonth = store.ledgerMonthOnly && noExtraFilter;
-    final monthLabel = WibClock.formatMonthLabel(store.selectedYm);
-    final profileLabel = store.activeLens == HouseholdLens.household
-        ? 'Household'
-        : (store.activeLens == HouseholdLens.me
-            ? store.identity.selfName
-            : store.identity.partnerName);
+  var sumInflow = 0;
+  var sumSpend = 0;
+  for (final t in filtered) {
+    final isRdnPortfolioLeg =
+        allAccountsById[t.accountId]?.accountType == AccountType.rdn &&
+            (t.txType == TxType.assetPurchase ||
+                (t.refNo?.startsWith('RDN_PORTFOLIO_') ?? false));
+    if (t.txType == TxType.spouseTransfer) {
+      if (isHouseholdLens) {
+        if (t.feeIdr > 0) sumSpend += t.feeIdr;
+      } else {
+        final fromOwned = validAccIds.contains(t.accountId);
+        final toOwned =
+            t.toAccountId != null && validAccIds.contains(t.toAccountId);
+        if (fromOwned && !toOwned) {
+          sumSpend += t.amountIdr + t.feeIdr;
+        } else if (toOwned && !fromOwned) {
+          sumInflow += t.amountIdr;
+        } else if (t.feeIdr > 0) {
+          sumSpend += t.feeIdr;
+        }
+      }
+      continue;
+    }
+    if (t.txType.isInflow) {
+      sumInflow += t.amountIdr;
+    } else if (t.txType == TxType.expense ||
+        t.txType == TxType.installmentBill) {
+      sumSpend += t.amountIdr;
+    } else if (t.txType == TxType.loanPayment) {
+      if (t.interestIdr > 0) sumSpend += t.interestIdr;
+    } else if (t.txType == TxType.reconciliationAdj) {
+      final signed = t.reconciliationSignedDeltaIdr;
+      if (signed < 0) sumSpend += signed.abs();
+    }
+    if (!isRdnPortfolioLeg && t.feeIdr > 0) {
+      sumSpend += t.feeIdr;
+    }
+  }
 
-    return Column(
-      children: [
-        // Period & Live Reconciled Totals Bar (connects Cash Ledger directly to Overview)
-        NaivesSemanticCard(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  ChoiceChip(
-                    label: Text(
-                      monthLabel,
-                      style: const TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    selected: store.ledgerMonthOnly,
-                    onSelected: (_) => store.setLedgerMonthOnly(true),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  ChoiceChip(
-                    label: const Text(
-                      'All Months',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    selected: !store.ledgerMonthOnly,
-                    onSelected: (_) => store.setLedgerMonthOnly(false),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  if (matchesOverviewMonth)
-                    NaivesPill(
-                      text: '✓ Matches Overview ($profileLabel)',
-                      color: c.sage,
-                      background: c.sageBg,
-                    )
-                  else
-                    NaivesPill(
-                      text: '$profileLabel • ${filtered.length} entries',
-                      color: c.indigo,
-                      background: c.indigoBg,
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Divider(height: 1, color: c.border),
-              const SizedBox(height: 7),
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${filtered.length} ${filtered.length == 1 ? 'entry' : 'entries'} • Inflow',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 9.5, color: c.ink2),
-                        ),
-                        const SizedBox(height: 1),
-                        Text(
-                          IdrFormatters.formatRp(sumInflow, masked: masked),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: NaivesTypography.money(
-                            context,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: c.sage,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(
-                          store.ledgerMonthOnly
-                              ? '$monthLabel Spend'
-                              : 'Filtered Spend',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 9.5, color: c.ink2),
-                        ),
-                        const SizedBox(height: 1),
-                        Text(
-                          IdrFormatters.formatRp(sumSpend, masked: masked),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: NaivesTypography.money(
-                            context,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: c.vermilion,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        TextFormField(
-          initialValue: store.ledgerSearch,
-          decoration: const InputDecoration(
-            prefixIcon: Icon(Icons.search_rounded, size: 18),
-            hintText: 'Search merchant, category, or source tag...',
-          ),
-          onChanged: store.setLedgerSearch,
-        ),
-        const SizedBox(height: 8),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Expanded(
-              child: AccountDropdownField(
-                accounts: visibleAccs,
-                selectedId: activeFilterAcc,
-                positions: store.computed.positions,
-                masked: masked,
-                label: 'Account',
-                allowAllOption: true,
-                height: 48,
-                onSelected: store.setLedgerFilterAcc,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _LedgerTypePickerPill(
-                selectedType: store.ledgerFilterType,
-                onSelected: store.setLedgerFilterType,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 7),
-        PaymentSourceTagDropdownField(
-          tags: store.availablePaymentSourceTags,
-          selectedTag: store.ledgerFilterSourceTag,
-          allowAllOption: true,
-          label: 'Source Rail',
-          height: 44,
-          onSelected: (v) => store.setLedgerSourceTagFilter(v ?? 'all'),
-        ),
-        if (isHouseholdLens) ...[
-          const SizedBox(height: 7),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 4,
+  final noExtraFilter = activeFilterAcc == 'all' &&
+      store.ledgerFilterType == 'all' &&
+      activeAuthor == 'all' &&
+      store.ledgerFilterSourceTag == 'all' &&
+      q.isEmpty;
+  final matchesOverviewMonth = store.ledgerMonthOnly && noExtraFilter;
+  final monthLabel = WibClock.formatMonthLabel(store.selectedYm);
+  final profileLabel = store.activeLens == HouseholdLens.household
+      ? 'Household'
+      : (store.activeLens == HouseholdLens.me
+          ? store.identity.selfName
+          : store.identity.partnerName);
+
+  final todayIso = store.clock.todayIso();
+  final parsedToday = DateTime.tryParse(todayIso) ?? store.clock.nowWib();
+  final yesterdayIso = WibClock.formatIsoDate(
+    parsedToday.subtract(const Duration(days: 1)),
+  );
+  final groupedItems = NaivesLedgerEngine.groupTransactionsByDate(
+    transactions: filtered,
+    todayIso: todayIso,
+    yesterdayIso: yesterdayIso,
+    isHouseholdLens: isHouseholdLens,
+    validAccountIds: validAccIds,
+    allAccountsById: allAccountsById,
+  );
+
+  final headerSliver = SliverPadding(
+    padding: const EdgeInsets.fromLTRB(15, 0, 15, 10),
+    sliver: SliverToBoxAdapter(
+      child: Column(
+        children: [
+          NaivesSemanticCard(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (final opt in ['all', ...authorOptions])
-                  ChoiceChip(
-                    label: Text(
-                      opt == 'all' ? 'All Entries' : 'By $opt',
-                      style: const TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    ChoiceChip(
+                      label: Text(
+                        monthLabel,
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      selected: store.ledgerMonthOnly,
+                      onSelected: (_) => store.setLedgerMonthOnly(true),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    ChoiceChip(
+                      label: const Text(
+                        'All Months',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      selected: !store.ledgerMonthOnly,
+                      onSelected: (_) => store.setLedgerMonthOnly(false),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    if (matchesOverviewMonth)
+                      NaivesPill(
+                        text: '✓ Matches Overview ($profileLabel)',
+                        color: c.sage,
+                        background: c.sageBg,
+                      )
+                    else
+                      NaivesPill(
+                        text: '$profileLabel • ${filtered.length} entries',
+                        color: c.indigo,
+                        background: c.indigoBg,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Divider(height: 1, color: c.border),
+                const SizedBox(height: 7),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${filtered.length} ${filtered.length == 1 ? 'entry' : 'entries'} • Inflow',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 9.5, color: c.ink2),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            IdrFormatters.formatRp(sumInflow, masked: masked),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: NaivesTypography.money(
+                              context,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: c.sage,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    selected: activeAuthor == opt,
-                    onSelected: (_) => store.setLedgerAuthorFilter(opt),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            store.ledgerMonthOnly
+                                ? '$monthLabel Spend'
+                                : 'Filtered Spend',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 9.5, color: c.ink2),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            IdrFormatters.formatRp(sumSpend, masked: masked),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: NaivesTypography.money(
+                              context,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: c.vermilion,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
+          const SizedBox(height: 8),
+          TextFormField(
+            initialValue: store.ledgerSearch,
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search_rounded, size: 18),
+              hintText: 'Search merchant, category, or source tag...',
+            ),
+            onChanged: store.setLedgerSearch,
+          ),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: AccountDropdownField(
+                  accounts: visibleAccs,
+                  selectedId: activeFilterAcc,
+                  positions: store.computed.positions,
+                  masked: masked,
+                  label: 'Account',
+                  allowAllOption: true,
+                  height: 48,
+                  onSelected: store.setLedgerFilterAcc,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _LedgerTypePickerPill(
+                  selectedType: store.ledgerFilterType,
+                  onSelected: store.setLedgerFilterType,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          PaymentSourceTagDropdownField(
+            tags: store.availablePaymentSourceTags,
+            selectedTag: store.ledgerFilterSourceTag,
+            allowAllOption: true,
+            label: 'Source Rail',
+            height: 44,
+            onSelected: (v) => store.setLedgerSourceTagFilter(v ?? 'all'),
+          ),
+          if (isHouseholdLens) ...[
+            const SizedBox(height: 7),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final opt in ['all', ...authorOptions])
+                    ChoiceChip(
+                      label: Text(
+                        opt == 'all' ? 'All Entries' : 'By $opt',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      selected: activeAuthor == opt,
+                      onSelected: (_) => store.setLedgerAuthorFilter(opt),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                ],
+              ),
+            ),
+          ],
         ],
-        const SizedBox(height: 10),
-        if (filtered.isEmpty)
-          NaivesSemanticCard(
+      ),
+    ),
+  );
+
+  if (groupedItems.isEmpty) {
+    return [
+      headerSliver,
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(15, 0, 15, 100),
+        sliver: SliverToBoxAdapter(
+          child: NaivesSemanticCard(
             padding: const EdgeInsets.all(22),
             child: Column(
               children: [
@@ -1828,199 +1873,476 @@ class _LedgerSubView extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  return [
+    headerSliver,
+    SliverPadding(
+      padding: const EdgeInsets.fromLTRB(15, 0, 15, 100),
+      sliver: SliverList.builder(
+        itemCount: groupedItems.length,
+        itemBuilder: (ctx, idx) {
+          final item = groupedItems[idx];
+          if (item is LedgerDateHeaderItem) {
+            return _LedgerDateHeaderWidget(
+              item: item,
+              masked: masked,
+              topSpacing: idx == 0 ? 2 : 12,
+            );
+          }
+          final row = item as LedgerTxRowItem;
+          return _SwipeableLedgerRowWidget(
+            store: store,
+            row: row,
+            todayIso: todayIso,
+            masked: masked,
+            validAccIds: validAccIds,
+            allAccountsById: allAccountsById,
+            onToast: onToast,
+            onEditTx: onEditTx,
+          );
+        },
+      ),
+    ),
+  ];
+}
+
+class _LedgerDateHeaderWidget extends StatelessWidget {
+  const _LedgerDateHeaderWidget({
+    required this.item,
+    required this.masked,
+    required this.topSpacing,
+  });
+
+  final LedgerDateHeaderItem item;
+  final bool masked;
+  final double topSpacing;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Padding(
+      key: ValueKey('ledger_date_header_${item.dateIso}'),
+      padding: EdgeInsets.fromLTRB(2, topSpacing, 2, 6),
+      child: Row(
+        children: [
+          Flexible(
+            child: Text(
+              '${item.label} • ${item.count}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: NaivesTypography.uiText(
+                context,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: c.ink2,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Divider(height: 1, thickness: 0.75, color: c.border),
+          ),
+          if (item.inflowIdr > 0) ...[
+            const SizedBox(width: 8),
+            Text(
+              '+${IdrFormatters.formatRp(item.inflowIdr, masked: masked)}',
+              style: NaivesTypography.money(
+                context,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: c.sage,
+              ),
+            ),
+          ],
+          if (item.spendIdr > 0) ...[
+            const SizedBox(width: 8),
+            Text(
+              '-${IdrFormatters.formatRp(item.spendIdr, masked: masked)}',
+              style: NaivesTypography.money(
+                context,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: c.vermilion,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SwipeableLedgerRowWidget extends StatelessWidget {
+  const _SwipeableLedgerRowWidget({
+    required this.store,
+    required this.row,
+    required this.todayIso,
+    required this.masked,
+    required this.validAccIds,
+    required this.allAccountsById,
+    required this.onToast,
+    required this.onEditTx,
+  });
+
+  final NaivesStore store;
+  final LedgerTxRowItem row;
+  final String todayIso;
+  final bool masked;
+  final Set<String> validAccIds;
+  final Map<String, Account> allAccountsById;
+  final ToastCallback onToast;
+  final ValueChanged<LedgerTransaction> onEditTx;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    final t = row.tx;
+    final cat = store.categoryById(t.categoryId);
+    final acc = store.accountById(t.accountId);
+    final authorName = store.resolveAuthorName(
+      createdByName: t.createdByName,
+      createdByUserId: t.createdByUserId,
+      ownerUserId: t.ownerUserId,
+    );
+    final txOwnerId = NaivesLedgerEngine.resolveTransactionOwnerId(
+      tx: t,
+      accountById: allAccountsById,
+    );
+    final accOwnerId = acc?.ownerUserId?.trim() ?? '';
+    final isCrossOwnerAccount = acc != null &&
+        accOwnerId.isNotEmpty &&
+        txOwnerId != null &&
+        txOwnerId.isNotEmpty &&
+        accOwnerId != txOwnerId;
+    final accOwnerName = isCrossOwnerAccount
+        ? store.resolveAuthorName(
+            createdByName: acc.createdByName,
+            createdByUserId: acc.createdByUserId,
+            ownerUserId: acc.ownerUserId,
           )
-        else
-          KakeiboPaperSheet(
-            children: [
-              for (final t in filtered)
-                Builder(
-                  builder: (_) {
-                    final cat = store.categoryById(t.categoryId);
-                    final acc = store.accountById(t.accountId);
-                    final authorName = store.resolveAuthorName(
-                      createdByName: t.createdByName,
-                      createdByUserId: t.createdByUserId,
-                      ownerUserId: t.ownerUserId,
-                    );
-                    final txOwnerId = NaivesLedgerEngine.resolveTransactionOwnerId(
-                      tx: t,
-                      accountById: allAccountsById,
-                    );
-                    final accOwnerId = acc?.ownerUserId?.trim() ?? '';
-                    final isCrossOwnerAccount = acc != null &&
-                        accOwnerId.isNotEmpty &&
-                        txOwnerId != null &&
-                        txOwnerId.isNotEmpty &&
-                        accOwnerId != txOwnerId;
-                    final accOwnerName = isCrossOwnerAccount
-                        ? store.resolveAuthorName(
-                            createdByName: acc.createdByName,
-                            createdByUserId: acc.createdByUserId,
-                            ownerUserId: acc.ownerUserId,
-                          )
-                        : '';
-                    final accountPillLabel = isCrossOwnerAccount &&
-                            accOwnerName.isNotEmpty
-                        ? "via $accOwnerName's ${acc.institution}"
-                        : (acc?.institution ?? t.accountId);
-                    final isSpouse = t.txType == TxType.spouseTransfer;
-                    final isIn = t.txType.isInflow ||
-                        (isSpouse &&
-                            store.activeLens != HouseholdLens.household &&
-                            t.toAccountId != null &&
-                            validAccIds.contains(t.toAccountId) &&
-                            !validAccIds.contains(t.accountId));
-                    final isNeutral = t.txType.isBalanceSheetTransfer ||
-                        (isSpouse && store.activeLens == HouseholdLens.household);
-                    final strip = isIn
-                        ? c.sage
-                        : isNeutral
-                            ? c.indigo
-                            : t.isUntraced
-                                ? c.ochre
-                                : c.vermilion;
-                    final prefix = isIn
-                        ? '+'
-                        : isNeutral
-                            ? ''
-                            : (t.txType == TxType.reconciliationAdj &&
-                                    t.reconciliationSignedDeltaIdr > 0
-                                ? '+'
-                                : '-');
-                    final isMarshella = authorName.toLowerCase().contains('shella');
-                    return InkWell(
-                      onTap: () => onEditTx(t),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 11,
-                        ),
-                        child: Row(
+        : '';
+    final accountPillLabel = isCrossOwnerAccount && accOwnerName.isNotEmpty
+        ? "via $accOwnerName's ${acc.institution}"
+        : (acc?.institution ?? t.accountId);
+    final isSpouse = t.txType == TxType.spouseTransfer;
+    final isIn = t.txType.isInflow ||
+        (isSpouse &&
+            store.activeLens != HouseholdLens.household &&
+            t.toAccountId != null &&
+            validAccIds.contains(t.toAccountId) &&
+            !validAccIds.contains(t.accountId));
+    final isNeutral = t.txType.isBalanceSheetTransfer ||
+        (isSpouse && store.activeLens == HouseholdLens.household);
+    final strip = isIn
+        ? c.sage
+        : isNeutral
+            ? c.indigo
+            : t.isUntraced
+                ? c.ochre
+                : c.vermilion;
+    final prefix = isIn
+        ? '+'
+        : isNeutral
+            ? ''
+            : (t.txType == TxType.reconciliationAdj &&
+                    t.reconciliationSignedDeltaIdr > 0
+                ? '+'
+                : '-');
+    final isMarshella = authorName.toLowerCase().contains('shella');
+    final isPartnerUnread = !store.isOwnedByCurrentUser(t.ownerUserId) &&
+        t.updatedAtMs > store.settings.lastSeenPartnerTxMs &&
+        ((store.householdSession?.hasHousehold ?? false) ||
+            store.settings.lastSeenPartnerTxMs > 0);
+
+    final radius = BorderRadius.vertical(
+      top: row.isFirstInGroup ? const Radius.circular(16) : Radius.zero,
+      bottom: row.isLastInGroup ? const Radius.circular(16) : Radius.zero,
+    );
+
+    return Dismissible(
+      key: ValueKey('ledger_row_${t.id}'),
+      direction: DismissDirection.horizontal,
+      background: Container(
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.only(left: 16),
+        decoration: BoxDecoration(color: c.sageBg, borderRadius: radius),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.copy_rounded, size: 17, color: c.sage),
+            const SizedBox(width: 6),
+            Text(
+              'Duplicate',
+              style: NaivesTypography.uiText(
+                context,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: c.sage,
+              ),
+            ),
+          ],
+        ),
+      ),
+      secondaryBackground: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 16),
+        decoration: BoxDecoration(color: c.vermilionBg, borderRadius: radius),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Delete',
+              style: NaivesTypography.uiText(
+                context,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: c.vermilion,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(Icons.delete_outline_rounded, size: 17, color: c.vermilion),
+          ],
+        ),
+      ),
+      confirmDismiss: (direction) async {
+        if (direction == DismissDirection.startToEnd) {
+          if (store.isReadOnlyPartnerView) {
+            onToast(store.partnerReadOnlyMessage);
+            return false;
+          }
+          if (t.txType != TxType.expense && !t.txType.isInflow) {
+            onToast('Swipe Duplicate supports expenses and inflows.');
+            return false;
+          }
+          final todayYm = todayIso.substring(0, 7);
+          if (store.isPeriodLocked(todayYm)) {
+            onToast('Period $todayYm is locked. Unlock in Tools -> Close first.');
+            return false;
+          }
+          try {
+            final newId = UuidV7.generate();
+            final compact = newId.replaceAll('-', '');
+            final suffix = compact.length >= 8
+                ? compact.substring(compact.length - 8).toUpperCase()
+                : compact.toUpperCase();
+            final nowTs = store.clock.nowIsoTimestamp();
+            final actor = store.effectiveActorName;
+            final targetAccId = store.isOwnedByCurrentUser(acc?.ownerUserId)
+                ? t.accountId
+                : (store.ownPoolMaster?.id ??
+                    (store.ownPooledAccounts.isNotEmpty
+                        ? store.ownPooledAccounts.first.id
+                        : t.accountId));
+            final dup = LedgerTransaction(
+              id: newId,
+              txDate: todayIso,
+              txType: t.txType,
+              accountId: targetAccId,
+              amountIdr: t.amountIdr,
+              feeIdr: t.feeIdr,
+              categoryId: t.categoryId,
+              merchant: t.merchant,
+              note: t.note,
+              refNo: 'DUP$suffix',
+              source: TxSource.manual,
+              paymentSourceTag: t.paymentSourceTag,
+              ownerScope: t.ownerScope,
+              visibility: t.visibility,
+              ownerUserId: store.currentUserId,
+              createdByUserId: store.currentUserId,
+              createdByName: actor,
+              updatedByName: actor,
+              createdAt: nowTs,
+              updatedAt: nowTs,
+            );
+            await store.saveTransaction(dup);
+            HapticFeedback.mediumImpact();
+            onToast(
+              'Duplicated ${dup.merchant} to Today',
+              onUndo: () => store.deleteTransaction(dup),
+            );
+          } catch (e) {
+            onToast('Could not duplicate: $e');
+          }
+          return false;
+        }
+
+        // Swipe Left -> Delete (with ownership & lock guard + 5s Undo)
+        if (!store.canEditTransaction(t)) {
+          onToast(store.partnerReadOnlyMessage);
+          return false;
+        }
+        final txYm = t.txDate.length >= 7 ? t.txDate.substring(0, 7) : store.selectedYm;
+        if (store.isPeriodLocked(txYm)) {
+          onToast('Period $txYm is locked. Unlock in Tools -> Close first.');
+          return false;
+        }
+        try {
+          await store.deleteTransaction(t);
+          HapticFeedback.mediumImpact();
+          onToast(
+            'Deleted "${t.merchant}"',
+            onUndo: () => store.saveTransaction(t),
+          );
+        } catch (e) {
+          onToast('Could not delete: $e');
+        }
+        return false;
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: radius,
+          border: Border(
+            left: BorderSide(color: c.border),
+            right: BorderSide(color: c.border),
+            top: row.isFirstInGroup
+                ? BorderSide(color: c.border)
+                : BorderSide(color: c.border, width: 0.7),
+            bottom: row.isLastInGroup
+                ? BorderSide(color: c.border)
+                : BorderSide.none,
+          ),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: radius,
+            onTap: () => onEditTx(t),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              child: Row(
+                children: [
+                  _EmoBadge(isSpouse ? '💞' : cat.emoticon),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
                           children: [
-                            _EmoBadge(isSpouse ? '💞' : cat.emoticon),
-                            const SizedBox(width: 10),
                             Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    t.merchant,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: NaivesTypography.uiText(
-                                      context,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Wrap(
-                                    spacing: 5,
-                                    runSpacing: 3,
-                                    crossAxisAlignment: WrapCrossAlignment.center,
-                                    children: [
-                                      NaivesPill(
-                                        text: accountPillLabel,
-                                        color: isCrossOwnerAccount
-                                            ? c.ochre
-                                            : null,
-                                        background: isCrossOwnerAccount
-                                            ? c.ochreBg
-                                            : null,
-                                      ),
-                                      Text(
-                                        t.txDate,
-                                        style: NaivesTypography.money(
-                                          context,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w500,
-                                          color: c.ink2,
-                                        ),
-                                      ),
-                                      if (authorName.isNotEmpty)
-                                        NaivesPill(
-                                          text: authorName,
-                                          color: isMarshella ? c.sakura : c.sage,
-                                          background: isMarshella
-                                              ? c.sakuraBg
-                                              : c.sageBg,
-                                        ),
-                                      if (t.visibility == RecordVisibility.private)
-                                        NaivesPill(
-                                          text: 'Private',
-                                          color: c.ochre,
-                                          background: c.ochreBg,
-                                        ),
-                                      if (isSpouse)
-                                        NaivesPill(
-                                          text: store.activeLens ==
-                                                  HouseholdLens.household
-                                              ? 'Spouse • Net Rp 0'
-                                              : 'Spouse',
-                                          color: c.indigo,
-                                          background: c.indigoBg,
-                                        ),
-                                      if (t.splits.isNotEmpty)
-                                        NaivesPill(
-                                          text: 'Split',
-                                          color: c.indigo,
-                                          background: c.indigoBg,
-                                        ),
-                                      if (t.paymentSourceTag != null &&
-                                          t.paymentSourceTag!.trim().isNotEmpty)
-                                        NaivesPill(
-                                          text: '🏷 ${t.paymentSourceTag!.trim()}',
-                                          color: c.indigo,
-                                          background: c.indigoBg,
-                                        ),
-                                      if (t.txType == TxType.loanPayment &&
-                                          (t.principalIdr > 0 ||
-                                              t.interestIdr > 0))
-                                        NaivesPill(
-                                          text:
-                                              'P ${IdrFormatters.formatCompactRp(t.principalIdr, masked: masked)} • I ${IdrFormatters.formatCompactRp(t.interestIdr, masked: masked)}',
-                                          color: c.ochre,
-                                          background: c.ochreBg,
-                                        ),
-                                      if (t.feeIdr > 0)
-                                        NaivesPill(
-                                          text:
-                                              'Fee ${IdrFormatters.formatCompactRp(t.feeIdr, masked: masked)}',
-                                          color: c.ochre,
-                                          background: c.ochreBg,
-                                        ),
-                                      if (t.isUntraced)
-                                        NaivesPill(
-                                          text: 'Untraced',
-                                          color: c.ochre,
-                                          background: c.ochreBg,
-                                        ),
-                                    ],
-                                  ),
-                                ],
+                              child: Text(
+                                t.merchant,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: NaivesTypography.uiText(
+                                  context,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
-                            const SizedBox(width: 6),
-                            Text(
-                              '$prefix${IdrFormatters.formatRp(t.amountIdr, masked: masked)}',
-                              style: NaivesTypography.money(
-                                context,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: strip,
+                            if (isPartnerUnread) ...[
+                              const SizedBox(width: 5),
+                              Container(
+                                key: ValueKey('partner_unread_dot_${t.id}'),
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: isMarshella ? c.sakura : c.sage,
+                                  shape: BoxShape.circle,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 3),
-                            Icon(Icons.chevron_right_rounded, color: c.ink3, size: 18),
+                            ],
                           ],
                         ),
-                      ),
-                    );
-                  },
-                ),
-            ],
+                        const SizedBox(height: 3),
+                        Wrap(
+                          spacing: 5,
+                          runSpacing: 3,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            NaivesPill(
+                              text: accountPillLabel,
+                              color: isCrossOwnerAccount ? c.ochre : null,
+                              background:
+                                  isCrossOwnerAccount ? c.ochreBg : null,
+                            ),
+                            if (authorName.isNotEmpty)
+                              NaivesPill(
+                                text: authorName,
+                                color: isMarshella ? c.sakura : c.sage,
+                                background:
+                                    isMarshella ? c.sakuraBg : c.sageBg,
+                              ),
+                            if (t.visibility == RecordVisibility.private)
+                              NaivesPill(
+                                text: 'Private',
+                                color: c.ochre,
+                                background: c.ochreBg,
+                              ),
+                            if (isSpouse)
+                              NaivesPill(
+                                text: store.activeLens ==
+                                        HouseholdLens.household
+                                    ? 'Spouse • Net Rp 0'
+                                    : 'Spouse',
+                                color: c.indigo,
+                                background: c.indigoBg,
+                              ),
+                            if (t.splits.isNotEmpty)
+                              NaivesPill(
+                                text: 'Split',
+                                color: c.indigo,
+                                background: c.indigoBg,
+                              ),
+                            if (t.paymentSourceTag != null &&
+                                t.paymentSourceTag!.trim().isNotEmpty)
+                              NaivesPill(
+                                text: '🏷 ${t.paymentSourceTag!.trim()}',
+                                color: c.indigo,
+                                background: c.indigoBg,
+                              ),
+                            if (t.txType == TxType.loanPayment &&
+                                (t.principalIdr > 0 || t.interestIdr > 0))
+                              NaivesPill(
+                                text:
+                                    'P ${IdrFormatters.formatCompactRp(t.principalIdr, masked: masked)} • I ${IdrFormatters.formatCompactRp(t.interestIdr, masked: masked)}',
+                                color: c.ochre,
+                                background: c.ochreBg,
+                              ),
+                            if (t.feeIdr > 0)
+                              NaivesPill(
+                                text:
+                                    'Fee ${IdrFormatters.formatCompactRp(t.feeIdr, masked: masked)}',
+                                color: c.ochre,
+                                background: c.ochreBg,
+                              ),
+                            if (t.isUntraced)
+                              NaivesPill(
+                                text: 'Untraced',
+                                color: c.ochre,
+                                background: c.ochreBg,
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '$prefix${IdrFormatters.formatRp(t.amountIdr, masked: masked)}',
+                    style: NaivesTypography.money(
+                      context,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: strip,
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  Icon(Icons.chevron_right_rounded, color: c.ink3, size: 18),
+                ],
+              ),
+            ),
           ),
-      ],
+        ),
+      ),
     );
   }
 }

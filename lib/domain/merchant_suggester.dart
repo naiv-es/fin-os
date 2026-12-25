@@ -406,4 +406,15 @@ class MerchantSuggester {
     }
     return null;
   }
+
+  /// Returns top [limit] frequent/recent merchants from a pre-sorted [index]
+  /// for zero-keystroke routine chips when the Merchant field is empty.
+  static List<MerchantSuggestion> topRoutines(
+    List<MerchantSuggestion> index, {
+    int limit = 3,
+  }) {
+    if (index.isEmpty || limit <= 0) return const [];
+    if (index.length <= limit) return List<MerchantSuggestion>.of(index);
+    return index.take(limit).toList(growable: false);
+  }
 }

@@ -5,12 +5,33 @@ import 'package:material_ui/material_ui.dart';
 
 import 'naives_theme.dart';
 
-/// Strict 3-role Tokyo Kakeibo typographic hierarchy:
+/// Strict 3-role Tokyo Kakeibo typographic hierarchy with cached base [TextStyle]s
+/// so every widget build calls lightweight `.copyWith(...)` instead of hitting
+/// the `GoogleFonts` registry per frame.
 /// 1. Editorial Serif (`Shippori Mincho` 600/700): brand wordmark, screen titles, hero greeting, grade stamps.
 /// 2. UI Sans (`Plus Jakarta Sans` 400/500/600/700): labels, buttons, dropdowns, body copy.
 /// 3. Financial Metrics (`Plus Jakarta Sans` + mandatory `FontFeature.tabularFigures()`).
 class NaivesTypography {
   NaivesTypography._();
+
+  static final Map<int, TextStyle> _serifCache = {};
+  static final Map<int, TextStyle> _sansCache = {};
+  static final Map<int, TextStyle> _moneyCache = {};
+
+  static TextStyle _baseSerif(FontWeight weight) =>
+      _serifCache[weight.value] ??= GoogleFonts.shipporiMincho(
+        fontWeight: weight,
+      );
+
+  static TextStyle _baseSans(FontWeight weight) =>
+      _sansCache[weight.value] ??= GoogleFonts.plusJakartaSans(
+        fontWeight: weight,
+      );
+
+  static TextStyle _baseMoney(FontWeight weight) =>
+      _moneyCache[weight.value] ??= _baseSans(weight).copyWith(
+        fontFeatures: const [ui.FontFeature.tabularFigures()],
+      );
 
   static TextStyle display(
     BuildContext context, {
@@ -22,9 +43,8 @@ class NaivesTypography {
     FontStyle? fontStyle,
   }) {
     final c = NaivesColors.of(context);
-    return GoogleFonts.shipporiMincho(
+    return _baseSerif(fontWeight).copyWith(
       fontSize: fontSize,
-      fontWeight: fontWeight,
       color: color ?? c.ink,
       letterSpacing: letterSpacing ?? (-0.02 * fontSize),
       height: height,
@@ -42,9 +62,8 @@ class NaivesTypography {
     FontStyle? fontStyle,
   }) {
     final c = NaivesColors.of(context);
-    return GoogleFonts.plusJakartaSans(
+    return _baseSans(fontWeight).copyWith(
       fontSize: fontSize,
-      fontWeight: fontWeight,
       color: color ?? c.ink,
       letterSpacing: letterSpacing,
       height: height,
@@ -60,43 +79,46 @@ class NaivesTypography {
     double? letterSpacing,
   }) {
     final c = NaivesColors.of(context);
-    return GoogleFonts.plusJakartaSans(
+    return _baseMoney(fontWeight).copyWith(
       fontSize: fontSize,
-      fontWeight: fontWeight,
       color: color ?? c.ink,
       letterSpacing: letterSpacing ?? (fontSize >= 24 ? -0.03 * fontSize : null),
-      fontFeatures: const [ui.FontFeature.tabularFigures()],
     );
   }
 
   static TextTheme buildTextTheme(NaivesColors c) {
     final base = GoogleFonts.plusJakartaSansTextTheme();
     return base.copyWith(
-      displaySmall: GoogleFonts.shipporiMincho(
+      displaySmall: _baseSerif(FontWeight.w700).copyWith(
         color: c.ink,
         fontSize: 22,
-        fontWeight: FontWeight.w700,
         letterSpacing: -0.44,
       ),
-      titleLarge: GoogleFonts.shipporiMincho(
+      titleLarge: _baseSerif(FontWeight.w700).copyWith(
         color: c.ink,
         fontSize: 18,
-        fontWeight: FontWeight.w700,
         letterSpacing: -0.36,
       ),
-      titleMedium: GoogleFonts.plusJakartaSans(
+      titleMedium: _baseSans(FontWeight.w700).copyWith(
         color: c.ink,
         fontSize: 14.5,
-        fontWeight: FontWeight.w700,
       ),
       // >= 16px default TextField / TextFormField font prevents iOS Safari auto-zoom.
-      bodyLarge: GoogleFonts.plusJakartaSans(color: c.ink, fontSize: 16),
-      bodyMedium: GoogleFonts.plusJakartaSans(color: c.ink, fontSize: 13),
-      bodySmall: GoogleFonts.plusJakartaSans(color: c.ink2, fontSize: 11.5),
-      labelLarge: GoogleFonts.plusJakartaSans(
+      bodyLarge: _baseSans(FontWeight.w400).copyWith(
+        color: c.ink,
+        fontSize: 16,
+      ),
+      bodyMedium: _baseSans(FontWeight.w400).copyWith(
+        color: c.ink,
+        fontSize: 13,
+      ),
+      bodySmall: _baseSans(FontWeight.w400).copyWith(
+        color: c.ink2,
+        fontSize: 11.5,
+      ),
+      labelLarge: _baseSans(FontWeight.w700).copyWith(
         color: c.ink,
         fontSize: 12.5,
-        fontWeight: FontWeight.w700,
       ),
     );
   }

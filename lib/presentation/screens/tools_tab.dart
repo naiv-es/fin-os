@@ -368,6 +368,11 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                         onTap: () async {
                           await st.toggleLockMonth(st.selectedYm);
                           final nowLocked = st.isPeriodLocked(st.selectedYm);
+                          if (nowLocked) {
+                            HapticFeedback.heavyImpact();
+                          } else {
+                            HapticFeedback.mediumImpact();
+                          }
                           widget.onToast(
                             nowLocked
                                 ? 'Closed & locked ${WibClock.formatMonthLabel(st.selectedYm)} (Grade ${comp.grade})'
@@ -1527,7 +1532,7 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Version: v5.6.0+560 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
+                    'Version: v5.7.0+570 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
                     style: NaivesTypography.money(
                       ctx,
                       fontSize: 10.5,

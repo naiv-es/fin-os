@@ -22,6 +22,33 @@ import '../../domain/sync_rules.dart';
 import '../../domain/wib_clock.dart';
 import '../mascot/naives_mascot.dart';
 
+/// Compact immutable state for the header sync status dot so background sync
+/// ticks never force full-tree chart or list rebuilds.
+class SyncBadgeState {
+  const SyncBadgeState({
+    required this.enabled,
+    required this.pendingOps,
+    required this.failedOps,
+    required this.syncing,
+  });
+
+  final bool enabled;
+  final int pendingOps;
+  final int failedOps;
+  final bool syncing;
+
+  @override
+  bool operator ==(Object other) =>
+      other is SyncBadgeState &&
+      other.enabled == enabled &&
+      other.pendingOps == pendingOps &&
+      other.failedOps == failedOps &&
+      other.syncing == syncing;
+
+  @override
+  int get hashCode => Object.hash(enabled, pendingOps, failedOps, syncing);
+}
+
 /// Unified presentation state controller coordinating pure Dart domain math,
 /// transactional Drift SQLite v4 persistence, 4-channel notifications, BYOK OCR,
 /// opt-in M4 auto-capture, and Supabase Household v4 delta sync.
@@ -53,6 +80,7 @@ class NaivesStore extends ChangeNotifier {
           onLocalDataChanged: () => reload(scheduleRemotePush: false),
           onStateChanged: () {
             if (_ready) {
+              _updateSyncBadge();
               _refreshPendingOpsCount();
               notifyListeners();
             }
@@ -70,11 +98,30 @@ class NaivesStore extends ChangeNotifier {
   final WibClock clock;
   final HouseholdIdentity identity;
 
+  /// Granular notifier for the quiet header sync dot (avoids rebuilding charts).
+  final ValueNotifier<SyncBadgeState> syncBadgeNotifier = ValueNotifier(
+    const SyncBadgeState(
+      enabled: false,
+      pendingOps: 0,
+      failedOps: 0,
+      syncing: false,
+    ),
+  );
+  Timer? _notifDebounceTimer;
+
   bool _ready = false;
   bool _locked = false;
   bool _showSplash = true;
   NaivesLedgerSnapshot? _snapshot;
   LedgerComputation? _computed;
+  Map<String, Account> _accountById = const {};
+  Map<String, CategoryItem> _categoryById = const {};
+  List<Account> _visibleAccountsCache = const [];
+  Set<String> _visibleActiveAccountIdsCache = const {};
+  List<LedgerTransaction> _visibleTransactionsCache = const [];
+  List<MonthlyCashflowPoint> _cashflowHistory6m = const [];
+  List<({String label, int valueIdr})> _netWorthTrendFire = const [];
+  List<({String label, int valueIdr})> _netWorthTrendFamily = const [];
   int _pendingOpsCount = 0;
   int _failedOpsCount = 0;
   HouseholdInviteResult? _activeInvite;
@@ -102,6 +149,11 @@ class NaivesStore extends ChangeNotifier {
   bool get showSplash => _showSplash;
   NaivesLedgerSnapshot get snapshot => _snapshot!;
   LedgerComputation get computed => _computed!;
+  List<MonthlyCashflowPoint> get cashflowHistory6m => _cashflowHistory6m;
+  List<({String label, int valueIdr})> netWorthTrend(bool fullFamilyMode) =>
+      fullFamilyMode ? _netWorthTrendFamily : _netWorthTrendFire;
+  Map<String, Account> get accountMap => _accountById;
+  Map<String, CategoryItem> get categoryMap => _categoryById;
   NaivesSettings get settings => snapshot.settings;
   int get pendingOpsCount => _pendingOpsCount;
   int get failedOpsCount => _failedOpsCount;
@@ -183,19 +235,23 @@ class NaivesStore extends ChangeNotifier {
         memberNamesById: syncEngine.memberNames,
       );
 
-  List<Account> get visibleAccounts => NaivesLedgerEngine.filterAccountsForLens(
-        accounts: snapshot.accounts,
-        lens: _activeLens,
-        currentUserId: currentUserId,
-      );
+  List<Account> get visibleAccounts => _computed != null
+      ? _visibleAccountsCache
+      : NaivesLedgerEngine.filterAccountsForLens(
+          accounts: snapshot.accounts,
+          lens: _activeLens,
+          currentUserId: currentUserId,
+        );
 
   List<Account> get visibleArchivedAccounts =>
       visibleAccounts.where((a) => a.isArchived).toList();
 
-  Set<String> get _visibleActiveAccountIds => {
-        for (final a in visibleAccounts)
-          if (!a.isArchived) a.id,
-      };
+  Set<String> get _visibleActiveAccountIds => _computed != null
+      ? _visibleActiveAccountIdsCache
+      : {
+          for (final a in visibleAccounts)
+            if (!a.isArchived) a.id,
+        };
 
   List<CicilanPlan> get visibleCicilanPlans =>
       NaivesLedgerEngine.filterCicilanForLens(
@@ -204,14 +260,17 @@ class NaivesStore extends ChangeNotifier {
         lens: _activeLens,
       );
 
-  List<LedgerTransaction> get visibleTransactions =>
-      NaivesLedgerEngine.filterTransactionsForLens(
-        transactions: snapshot.transactions,
-        visibleAccountIds: _visibleActiveAccountIds,
-        lens: _activeLens,
-        currentUserId: currentUserId,
-        accountById: {for (final a in snapshot.accounts) a.id: a},
-      );
+  List<LedgerTransaction> get visibleTransactions => _computed != null
+      ? _visibleTransactionsCache
+      : NaivesLedgerEngine.filterTransactionsForLens(
+          transactions: snapshot.transactions,
+          visibleAccountIds: _visibleActiveAccountIds,
+          lens: _activeLens,
+          currentUserId: currentUserId,
+          accountById: _accountById.isNotEmpty
+              ? _accountById
+              : {for (final a in snapshot.accounts) a.id: a},
+        );
 
   List<PortfolioHolding> get visibleHoldings =>
       NaivesLedgerEngine.filterHoldingsForLens(
@@ -439,13 +498,46 @@ class NaivesStore extends ChangeNotifier {
     return seen.toList();
   }
 
+  void _updateSyncBadge() {
+    final enabled = (syncEngine.session?.hasHousehold ?? false) ||
+        (_snapshot?.settings.householdSyncEnabled ?? false);
+    syncBadgeNotifier.value = SyncBadgeState(
+      enabled: enabled,
+      pendingOps: _pendingOpsCount,
+      failedOps: _failedOpsCount,
+      syncing: syncEngine.state == SyncEngineState.syncing,
+    );
+  }
+
   Future<void> _refreshPendingOpsCount() async {
     try {
       _pendingOpsCount = await repository.countUnflushedOps();
       _failedOpsCount = await repository.countPendingOps(
         status: PendingOpStatus.failed,
       );
+      _updateSyncBadge();
     } catch (_) {}
+  }
+
+  void _scheduleNotificationSync({bool checkAnomalies = false}) {
+    if (!notifications.enabledForPlatform ||
+        kIsWeb ||
+        _snapshot == null ||
+        _computed == null) {
+      return;
+    }
+    _notifDebounceTimer?.cancel();
+    _notifDebounceTimer = Timer(const Duration(milliseconds: 350), () {
+      final snap = _snapshot;
+      final comp = _computed;
+      if (snap == null || comp == null) return;
+      unawaited(notifications.syncSchedules(snapshot: snap, computed: comp));
+      if (checkAnomalies) {
+        unawaited(
+          notifications.checkAndFireAnomalies(snapshot: snap, computed: comp),
+        );
+      }
+    });
   }
 
   Future<int> discardFailedOps() async {
@@ -490,6 +582,8 @@ class NaivesStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _notifDebounceTimer?.cancel();
+    syncBadgeNotifier.dispose();
     syncEngine.dispose();
     super.dispose();
   }
@@ -550,13 +644,58 @@ class NaivesStore extends ChangeNotifier {
   }
 
   void _recompute() {
-    if (_snapshot == null) return;
-    _computed = NaivesLedgerEngine.compute(
-      snapshot: _snapshot!,
+    final snap = _snapshot;
+    if (snap == null) return;
+    final uid = currentUserId;
+    final todayIso = clock.todayIso();
+    _accountById = {for (final a in snap.accounts) a.id: a};
+    _categoryById = {for (final c in snap.categories) c.id: c};
+    _visibleAccountsCache = NaivesLedgerEngine.filterAccountsForLens(
+      accounts: snap.accounts,
+      lens: _activeLens,
+      currentUserId: uid,
+    );
+    _visibleActiveAccountIdsCache = {
+      for (final a in _visibleAccountsCache)
+        if (!a.isArchived) a.id,
+    };
+    _visibleTransactionsCache = NaivesLedgerEngine.filterTransactionsForLens(
+      transactions: snap.transactions,
+      visibleAccountIds: _visibleActiveAccountIdsCache,
+      lens: _activeLens,
+      currentUserId: uid,
+      accountById: _accountById,
+    );
+    final comp = NaivesLedgerEngine.compute(
+      snapshot: snap,
       periodYm: _selectedYm,
       lens: _activeLens,
-      currentUserId: currentUserId,
-      asOfDateIso: clock.todayIso(),
+      currentUserId: uid,
+      asOfDateIso: todayIso,
+    );
+    _computed = comp;
+    final history = NaivesLedgerEngine.computeCashflowHistory(
+      snapshot: snap,
+      selectedYm: _selectedYm,
+      lens: _activeLens,
+      currentUserId: uid,
+    );
+    _cashflowHistory6m = history;
+    _netWorthTrendFire = NaivesLedgerEngine.computeNetWorthTrend(
+      snapshot: snap,
+      current: comp,
+      fullFamilyMode: false,
+      todayIso: todayIso,
+      currentUserId: uid,
+      cachedHistory: history,
+    );
+    _netWorthTrendFamily = NaivesLedgerEngine.computeNetWorthTrend(
+      snapshot: snap,
+      current: comp,
+      fullFamilyMode: true,
+      todayIso: todayIso,
+      currentUserId: uid,
+      cachedHistory: history,
     );
   }
 
@@ -572,16 +711,7 @@ class NaivesStore extends ChangeNotifier {
     _recompute();
     await _refreshPendingOpsCount();
     notifyListeners();
-    await notifications.syncSchedules(
-      snapshot: _snapshot!,
-      computed: _computed!,
-    );
-    if (checkAnomalies) {
-      await notifications.checkAndFireAnomalies(
-        snapshot: _snapshot!,
-        computed: _computed!,
-      );
-    }
+    _scheduleNotificationSync(checkAnomalies: checkAnomalies);
     if (scheduleRemotePush) {
       syncEngine.schedulePush();
     }
@@ -703,7 +833,11 @@ class NaivesStore extends ChangeNotifier {
   }
 
   void setTab(int idx) {
-    _tabIndex = idx.clamp(0, 3);
+    final next = idx.clamp(0, 3);
+    if (_tabIndex == 1 && _cashSubIndex == 2 && next != 1) {
+      unawaited(markPartnerActivitySeen());
+    }
+    _tabIndex = next;
     notifyListeners();
   }
 
@@ -711,7 +845,11 @@ class NaivesStore extends ChangeNotifier {
   bool get showFullFamilyNetWorth => _showFullFamilyNetWorth;
 
   void setCashSub(int idx) {
-    _cashSubIndex = idx.clamp(0, 2);
+    final next = idx.clamp(0, 2);
+    if (_tabIndex == 1 && _cashSubIndex == 2 && next != 2) {
+      unawaited(markPartnerActivitySeen());
+    }
+    _cashSubIndex = next;
     notifyListeners();
   }
 
@@ -820,6 +958,8 @@ class NaivesStore extends ChangeNotifier {
         isCoreLiving: false,
       );
     }
+    final cached = _categoryById[id];
+    if (cached != null) return cached;
     return snapshot.categories.firstWhere(
       (c) => c.id == id,
       orElse: () => const CategoryItem(
@@ -832,6 +972,8 @@ class NaivesStore extends ChangeNotifier {
   }
 
   Account? accountById(String id) {
+    final cached = _accountById[id];
+    if (cached != null) return cached;
     for (final a in snapshot.accounts) {
       if (a.id == id) return a;
     }
@@ -874,9 +1016,56 @@ class NaivesStore extends ChangeNotifier {
 
   // --- SETTINGS MUTATIONS ---
   Future<void> updateSettings(NaivesSettings next) async {
+    final prev = settings;
     await repository.saveSettings(next);
-    await reload();
-    _syncAutoCaptureBinding();
+    _snapshot = _snapshot!.copyWith(settings: next);
+
+    final needsRecompute = prev.usdIdr != next.usdIdr ||
+        prev.fireAnnualExpenseIdr != next.fireAnnualExpenseIdr ||
+        prev.coreMonthlyBudgetIdr != next.coreMonthlyBudgetIdr ||
+        prev.fireSwrBps != next.fireSwrBps ||
+        prev.netWorthBasis != next.netWorthBasis ||
+        prev.portfolioBenchmarkBps != next.portfolioBenchmarkBps ||
+        prev.sharedPotMode != next.sharedPotMode ||
+        prev.sharedPotRatioPct != next.sharedPotRatioPct ||
+        prev.sharedPotMonthlyTargetIdr != next.sharedPotMonthlyTargetIdr ||
+        prev.ipsTargetsJson != next.ipsTargetsJson ||
+        prev.ipsInflowPlanIdr != next.ipsInflowPlanIdr ||
+        prev.excludeFamilyFromFire != next.excludeFamilyFromFire ||
+        prev.householdId != next.householdId ||
+        prev.ownerUserId != next.ownerUserId ||
+        prev.actorDisplayName != next.actorDisplayName;
+
+    if (needsRecompute) {
+      _recompute();
+    }
+    if (prev.autoCaptureEnabled != next.autoCaptureEnabled) {
+      _syncAutoCaptureBinding();
+    }
+    if (prev.notificationsEnabled != next.notificationsEnabled) {
+      _scheduleNotificationSync();
+    }
+    _updateSyncBadge();
+    notifyListeners();
+    if (prev.lastSeenPartnerTxMs == next.lastSeenPartnerTxMs) {
+      syncEngine.schedulePush();
+    }
+  }
+
+  /// Advances the local partner-activity watermark without reload or remote push.
+  Future<void> markPartnerActivitySeen() async {
+    if (_snapshot == null) return;
+    var maxMs = settings.lastSeenPartnerTxMs;
+    for (final t in _snapshot!.transactions) {
+      if (t.isDeleted) continue;
+      if (isOwnedByCurrentUser(t.ownerUserId)) continue;
+      if (t.updatedAtMs > maxMs) maxMs = t.updatedAtMs;
+    }
+    if (maxMs <= settings.lastSeenPartnerTxMs) return;
+    final next = settings.copyWith(lastSeenPartnerTxMs: maxMs);
+    await repository.saveSettings(next);
+    _snapshot = _snapshot!.copyWith(settings: next);
+    notifyListeners();
   }
 
   Future<void> toggleTheme() => updateSettings(
@@ -961,14 +1150,59 @@ class NaivesStore extends ChangeNotifier {
         ? tx.copyWith(ownerUserId: currentUserId)
         : tx;
     await repository.upsertTransaction(effectiveTx);
-    await reload(checkAnomalies: true);
+
+    // ACID-safe in-memory patch avoids 14-table reload after every Quick Record save.
+    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final actorName = effectiveActorName;
+    final patchedTx = effectiveTx.copyWith(
+      householdId: effectiveTx.householdId ?? repository.householdId,
+      ownerUserId: effectiveTx.ownerUserId ?? currentUserId,
+      createdByUserId: existing?.createdByUserId ?? currentUserId,
+      createdByName: (existing != null && existing.createdByName.isNotEmpty)
+          ? existing.createdByName
+          : (effectiveTx.createdByName.isNotEmpty
+              ? effectiveTx.createdByName
+              : actorName),
+      updatedByUserId: currentUserId,
+      updatedByName: actorName,
+      updatedAtMs: nowMs,
+      clearDeletedAtMs: true,
+    );
+    final nextTxs = List<LedgerTransaction>.of(_snapshot!.transactions);
+    final existingIdx = nextTxs.indexWhere((t) => t.id == patchedTx.id);
+    if (existingIdx >= 0) {
+      nextTxs[existingIdx] = patchedTx;
+    } else {
+      nextTxs.add(patchedTx);
+    }
+    nextTxs.sort((a, b) {
+      final byDate = b.txDate.compareTo(a.txDate);
+      if (byDate != 0) return byDate;
+      final byCreated = b.createdAt.compareTo(a.createdAt);
+      if (byCreated != 0) return byCreated;
+      return b.updatedAtMs.compareTo(a.updatedAtMs);
+    });
+    _snapshot = _snapshot!.copyWith(transactions: nextTxs);
+    _recompute();
+    await _refreshPendingOpsCount();
+    notifyListeners();
+    _scheduleNotificationSync(checkAnomalies: true);
+    syncEngine.schedulePush();
   }
 
   Future<void> deleteTransaction(LedgerTransaction tx) async {
     _assertOwnsRecord(tx.ownerUserId, 'transaction');
     _assertPeriodUnlocked(tx.txDate);
     await repository.deleteTransaction(tx.id);
-    await reload();
+    final nextTxs = _snapshot!.transactions
+        .where((t) => t.id != tx.id)
+        .toList(growable: false);
+    _snapshot = _snapshot!.copyWith(transactions: nextTxs);
+    _recompute();
+    await _refreshPendingOpsCount();
+    notifyListeners();
+    _scheduleNotificationSync();
+    syncEngine.schedulePush();
   }
 
   // --- ACCOUNTS CRUD ---

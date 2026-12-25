@@ -1,6 +1,6 @@
-# Dual-Platform Final Release Runbook (`v5.6.0`)
+# Dual-Platform Final Release Runbook (`v5.7.0`)
 
-Ship the **exact same `APP_VERSION` (`5.6.0+560`)** to both **Xiaomi 15T (Android `arm64-v8a` APK)** and **iPhone 16 (Flutter Web PWA on Cloudflare Workers Static Assets)** synced to one Supabase PostgreSQL household DB.
+Ship the **exact same `APP_VERSION` (`5.7.0+570`)** to both **Xiaomi 15T (Android `arm64-v8a` APK)** and **iPhone 16 (Flutter Web PWA on Cloudflare Workers Static Assets)** synced to one Supabase PostgreSQL household DB.
 
 ---
 
@@ -49,14 +49,14 @@ Configure under **GitHub Repo → Settings → Secrets and variables → Actions
 git checkout main
 git pull origin main
 
-git tag v5.6.0
-git push origin v5.6.0
+git tag v5.7.0
+git push origin v5.7.0
 ```
 
 ### Option B — Manual Workflow Dispatch
 1. Open **GitHub → Actions → Dual-Platform Final Release (Xiaomi 15T APK + iPhone 16 Web PWA)**.
 2. Click **Run workflow**:
-   - `app_version`: leave blank to use `pubspec.yaml` (`5.6.0+560`)
+   - `app_version`: leave blank to use `pubspec.yaml` (`5.7.0+570`)
    - `deploy_web`: `true`
    - `publish_github_release`: `true`
    - `enable_auto_capture`: `true` (default; set `false` for a clean Play Protect APK without notification listener)
@@ -64,29 +64,29 @@ git push origin v5.6.0
 
 The workflow executes 4 jobs in order:
 1. `verify_and_version` — Gate 1, Gate 5, mascot SHA-256 checksums, `flutter pub get`, `flutter analyze`, `flutter test`.
-2. `build_android_arm64` — Builds `naives-accountant-v5.6.0-560-arm64-v8a.apk` + `.sha256` checksum.
+2. `build_android_arm64` — Builds `naives-accountant-v5.7.0-570-arm64-v8a.apk` + `.sha256` checksum.
 3. `build_and_deploy_web_pwa` — Builds Web PWA, validates iPhone 16 fullscreen PWA meta tags (`black-translucent`, `height: 100vh`, `__naivesIosSafeAreaInsets`, no `100dvh`) & `version.json`, deploys to Cloudflare Workers Static Assets, and smoke-checks `/version.json`, `/`, `/manifest.json`, `/sqlite3.wasm`, `/drift_worker.js` (HTTP 200).
-4. `publish_dual_platform_release` — Creates/updates GitHub Release `v5.6.0` with APK, `.sha256`, signing fingerprint, and live PWA URL.
+4. `publish_dual_platform_release` — Creates/updates GitHub Release `v5.7.0` with APK, `.sha256`, signing fingerprint, and live PWA URL.
 
 ---
 
 ## 4. Install on Xiaomi 15T (Android 16 / HyperOS 3.1)
-1. Download `naives-accountant-v5.6.0-560-arm64-v8a.apk` and its `.sha256` file from the **v5.6.0 GitHub Release**.
+1. Download `naives-accountant-v5.7.0-570-arm64-v8a.apk` and its `.sha256` file from the **v5.7.0 GitHub Release**.
 2. Verify integrity and install over USB (or tap directly on phone):
    ```bash
-   sha256sum -c naives-accountant-v5.6.0-560-arm64-v8a.apk.sha256
-   adb install -r naives-accountant-v5.6.0-560-arm64-v8a.apk
+   sha256sum -c naives-accountant-v5.7.0-570-arm64-v8a.apk.sha256
+   adb install -r naives-accountant-v5.7.0-570-arm64-v8a.apk
    ```
 3. In **HyperOS 3.1 Settings → Apps → naives accountant → Battery saver**, select **No restrictions** so background sync/reminders stay reliable.
 4. *(Optional Bank Auto-Capture)* In **Tools → Vault → Opt-In Bank Notification Listener**, toggle **ON**, tap **1. Allow Restricted (A16)** → `⋮` Menu → **Allow restricted settings**, then tap **2. Notification Access** → toggle **naives accountant** ON.
-5. Open **Vault → Build & Diagnostics** to verify `v5.6.0+560` and confirm no ochre pre-v5.1 warning banner appears.
+5. Open **Vault → Build & Diagnostics** to verify `v5.7.0+570` and confirm no ochre pre-v5.1 warning banner appears.
 
 ---
 
 ## 5. Install on iPhone 16 (iOS Safari Standalone PWA)
 1. Confirm **Tools → Household Sync** shows **0 pending** on any older Home Screen icon.
 2. **Delete the old Home Screen icon** (iOS caches `manifest.json` + status-bar presentation at install time).
-3. Open **Safari** (not Chrome), visit the **Live URL** from the `v5.6.0` GitHub Release, and tap **Share → Add to Home Screen → Add**.
+3. Open **Safari** (not Chrome), visit the **Live URL** from the `v5.7.0` GitHub Release, and tap **Share → Add to Home Screen → Add**.
 4. Launch **naives accountant** from the home screen (runs true edge-to-edge fullscreen with `black-translucent` + `viewport-fit=cover` + `100vh` + live DOM safe-area probe and no-cache headers).
-5. Open **Tools → Vault → Build & Diagnostics** to confirm **`v5.6.0+560`** and inspect live `Web PWA` viewport & SafeArea inset readouts.
+5. Open **Tools → Vault → Build & Diagnostics** to confirm **`v5.7.0+570`** and inspect live `Web PWA` viewport & SafeArea inset readouts.
 6. Sign into the exact same Household email/code and verify cross-device sync and strict partner read-only isolation.
