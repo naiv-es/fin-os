@@ -609,14 +609,38 @@ class NaivesLedgerEngine {
     final positions = <String, AccountPosition>{};
 
     // 1. Account balances with strict opening_balance_date cutoff anchor.
+    // Pre-bucket active transactions in ONE O(T) pass so balance computation scales
+    // linearly instead of O(A x T). Each tx is added at most once per account ID.
+    final txsByAccount = <String, List<LedgerTransaction>>{};
+    for (final t in activeTransactions) {
+      if (t.splits.isEmpty) {
+        txsByAccount.putIfAbsent(t.accountId, () => []).add(t);
+        final toId = t.toAccountId;
+        if (toId != null && toId.isNotEmpty && toId != t.accountId) {
+          txsByAccount.putIfAbsent(toId, () => []).add(t);
+        }
+      } else {
+        final seen = <String>{t.accountId};
+        final toId = t.toAccountId;
+        if (toId != null && toId.isNotEmpty) seen.add(toId);
+        for (final sp in t.splits) {
+          if (!sp.isDeleted) seen.add(sp.accountId);
+        }
+        for (final accId in seen) {
+          txsByAccount.putIfAbsent(accId, () => []).add(t);
+        }
+      }
+    }
+
     // Compute positions across ALL active accounts so individual account lookup
     // never misses, while balance-sheet totals strictly sum `visibleAccounts`.
     for (final a in activeAccounts) {
       final cutoff = a.openingBalanceDate;
+      final accTxs = txsByAccount[a.id] ?? const <LedgerTransaction>[];
 
       if (a.accountType == AccountType.cc) {
         var stmtDebt = a.openingBalanceIdr;
-        for (final t in activeTransactions) {
+        for (final t in accTxs) {
           if (t.txDate.compareTo(cutoff) < 0) continue;
 
           if (t.splits.isNotEmpty) {
@@ -686,7 +710,7 @@ class NaivesLedgerEngine {
         );
       } else if (a.accountType == AccountType.loan) {
         var remaining = a.openingBalanceIdr;
-        for (final t in activeTransactions) {
+        for (final t in accTxs) {
           if (t.txDate.compareTo(cutoff) < 0) continue;
           if (t.toAccountId == a.id &&
               (t.txType == TxType.transfer || t.txType == TxType.ccPayment)) {
@@ -707,7 +731,7 @@ class NaivesLedgerEngine {
       } else {
         // bank | ewallet | cash | clearing | rdn
         var bal = a.openingBalanceIdr;
-        for (final t in activeTransactions) {
+        for (final t in accTxs) {
           if (t.txDate.compareTo(cutoff) < 0) continue;
 
           if (t.splits.isNotEmpty) {
@@ -1648,7 +1672,8 @@ class NaivesLedgerEngine {
   }
 
   /// Computes trailing [months] monthly cashflow strictly from ledger transactions
-  /// under [lens] — always populated and lens-consistent even before Monthly Close.
+  /// under [lens] in a SINGLE O(T) pass — mathematically identical to calling
+  /// [compute] per month, even before Monthly Close.
   static List<MonthlyCashflowPoint> computeCashflowHistory({
     required NaivesLedgerSnapshot snapshot,
     required String selectedYm,
@@ -1657,34 +1682,144 @@ class NaivesLedgerEngine {
     int months = 6,
   }) {
     final safeMonths = math.max(1, months);
-    final points = <MonthlyCashflowPoint>[];
-    for (var i = safeMonths - 1; i >= 0; i--) {
-      final ym = WibClock.shiftYm(selectedYm, -i);
-      final comp = compute(
-        snapshot: snapshot,
-        periodYm: ym,
-        lens: lens,
-        currentUserId: currentUserId,
-      );
-      points.add(
-        MonthlyCashflowPoint(
-          periodYm: ym,
-          label: WibClock.shortMonthName(ym),
-          incomeIdr: comp.earnedIncomeIdr,
-          expenseIdr: comp.livingAndInterestExpenseIdr,
-          investedIdr: math.max(0, comp.netInvestedIdr),
-          surplusIdr: comp.economicSurplusIdr,
-          isCurrent: ym == selectedYm,
-        ),
-      );
+    final targetYms = <String>[
+      for (var i = safeMonths - 1; i >= 0; i--)
+        WibClock.shiftYm(selectedYm, -i),
+    ];
+    final ymIndex = <String, int>{
+      for (var i = 0; i < targetYms.length; i++) targetYms[i]: i,
+    };
+
+    final resolvedUserId = currentUserId ?? snapshot.settings.ownerUserId;
+    final categoryById = {for (final c in snapshot.categories) c.id: c};
+    final accountById = {for (final a in snapshot.accounts) a.id: a};
+    final activeAccounts =
+        snapshot.accounts.where((a) => !a.isDeleted).toList();
+    final visibleAccounts = filterAccountsForLens(
+      accounts: activeAccounts,
+      lens: lens,
+      currentUserId: resolvedUserId,
+    );
+    final visibleAccountIds = {for (final a in visibleAccounts) a.id};
+
+    final income = List<int>.filled(safeMonths, 0);
+    final coreExp = List<int>.filled(safeMonths, 0);
+    final familyExp = List<int>.filled(safeMonths, 0);
+    final grossInvested = List<int>.filled(safeMonths, 0);
+    final rdnWithdrawn = List<int>.filled(safeMonths, 0);
+    final spouseOut = List<int>.filled(safeMonths, 0);
+    final spouseIn = List<int>.filled(safeMonths, 0);
+
+    for (final t in snapshot.transactions) {
+      if (t.isDeleted || t.txDate.length < 7) continue;
+      final idx = ymIndex[t.txDate.substring(0, 7)];
+      if (idx == null) continue;
+
+      if (t.txType == TxType.spouseTransfer) {
+        if (lens == HouseholdLens.household) {
+          if (t.feeIdr > 0) coreExp[idx] += t.feeIdr;
+        } else {
+          final fromOwned = visibleAccountIds.contains(t.accountId);
+          final toOwned =
+              t.toAccountId != null && visibleAccountIds.contains(t.toAccountId);
+          if (fromOwned && !toOwned) {
+            spouseOut[idx] += t.amountIdr;
+            familyExp[idx] += t.amountIdr;
+            if (t.feeIdr > 0) coreExp[idx] += t.feeIdr;
+          } else if (toOwned && !fromOwned) {
+            spouseIn[idx] += t.amountIdr;
+            income[idx] += t.amountIdr;
+          } else if (fromOwned && toOwned && t.feeIdr > 0) {
+            coreExp[idx] += t.feeIdr;
+          }
+        }
+        continue;
+      }
+
+      if (lens != HouseholdLens.household) {
+        final txOwner = resolveTransactionOwnerId(
+          tx: t,
+          accountById: accountById,
+        );
+        if (!matchesOwnerLens(
+          ownerUserId: txOwner,
+          lens: lens,
+          currentUserId: resolvedUserId,
+        )) {
+          continue;
+        }
+      }
+
+      final isRdnPortfolioLeg =
+          accountById[t.accountId]?.accountType == AccountType.rdn &&
+              (t.txType == TxType.assetPurchase ||
+                  (t.refNo?.startsWith('RDN_PORTFOLIO_') ?? false));
+      final includeFee = !isRdnPortfolioLeg;
+
+      if (t.txType.isInflow) {
+        income[idx] += t.amountIdr;
+      } else if (t.txType == TxType.expense ||
+          t.txType == TxType.installmentBill) {
+        final hasSplitCategories = t.splits
+            .any((sp) => !sp.isDeleted && (sp.categoryId?.isNotEmpty ?? false));
+        if (hasSplitCategories) {
+          for (final sp in t.splits) {
+            if (sp.isDeleted) continue;
+            final spCatId = (sp.categoryId != null && sp.categoryId!.isNotEmpty)
+                ? sp.categoryId!
+                : t.categoryId;
+            final isCore = t.ownerScope != OwnerScope.familySupport &&
+                (categoryById[spCatId]?.isCoreLiving ?? true);
+            if (isCore) {
+              coreExp[idx] += sp.amountIdr;
+            } else {
+              familyExp[idx] += sp.amountIdr;
+            }
+          }
+        } else {
+          if (_isCoreExpenseTx(t, categoryById)) {
+            coreExp[idx] += t.amountIdr;
+          } else {
+            familyExp[idx] += t.amountIdr;
+          }
+        }
+      } else if (t.txType == TxType.loanPayment) {
+        final hasSplit = t.principalIdr > 0 || t.interestIdr > 0;
+        final iAmt = hasSplit ? t.interestIdr : 0;
+        if (iAmt > 0) coreExp[idx] += iAmt;
+      } else if (t.txType == TxType.reconciliationAdj) {
+        final signed = t.reconciliationSignedDeltaIdr;
+        if (signed < 0) coreExp[idx] += signed.abs();
+      } else if (t.txType == TxType.investmentFunding) {
+        grossInvested[idx] += t.amountIdr;
+      } else if (t.txType == TxType.rdnWithdrawal) {
+        rdnWithdrawn[idx] += t.amountIdr;
+      }
+
+      if (includeFee && t.feeIdr > 0) {
+        coreExp[idx] += t.feeIdr;
+      }
     }
-    return points;
+
+    return [
+      for (var i = 0; i < safeMonths; i++)
+        MonthlyCashflowPoint(
+          periodYm: targetYms[i],
+          label: WibClock.shortMonthName(targetYms[i]),
+          incomeIdr: income[i] - spouseIn[i],
+          expenseIdr: (coreExp[i] + familyExp[i]) - spouseOut[i],
+          investedIdr: math.max(0, grossInvested[i] - rdnWithdrawn[i]),
+          surplusIdr: (income[i] - spouseIn[i]) -
+              ((coreExp[i] + familyExp[i]) - spouseOut[i]),
+          isCurrent: targetYms[i] == selectedYm,
+        ),
+    ];
   }
 
   /// Builds a truthful Net Worth trend matching [current.lens] and [fullFamilyMode]:
   /// - In Household + FIRE mode with saved closings, uses closed snapshots + current NW.
   /// - Otherwise reconstructs backwards from today's active NW using lens-scoped
-  ///   monthly economic surplus deltas so personal lenses never show cross-lens crashes.
+  ///   monthly economic surplus deltas (reusing [cachedHistory] when provided).
   static List<({String label, int valueIdr})> computeNetWorthTrend({
     required NaivesLedgerSnapshot snapshot,
     required LedgerComputation current,
@@ -1692,6 +1827,7 @@ class NaivesLedgerEngine {
     required String todayIso,
     String? currentUserId,
     int months = 6,
+    List<MonthlyCashflowPoint>? cachedHistory,
   }) {
     final activeNw = fullFamilyMode
         ? current.totalFamilyNetWorthIdr
@@ -1720,13 +1856,14 @@ class NaivesLedgerEngine {
       return points;
     }
 
-    final history = computeCashflowHistory(
-      snapshot: snapshot,
-      selectedYm: current.periodYm,
-      lens: current.lens,
-      currentUserId: currentUserId,
-      months: months,
-    );
+    final history = cachedHistory ??
+        computeCashflowHistory(
+          snapshot: snapshot,
+          selectedYm: current.periodYm,
+          lens: current.lens,
+          currentUserId: currentUserId,
+          months: months,
+        );
     if (history.isEmpty) {
       return [(label: todayIso, valueIdr: activeNw)];
     }
@@ -1748,6 +1885,185 @@ class NaivesLedgerEngine {
         ),
     ];
   }
+
+  /// Flattens a date-descending ledger list into alternating date headers (with
+  /// exact daily spend & inflow subtotals) and transaction row items for lazy rendering.
+  static List<LedgerListItem> groupTransactionsByDate({
+    required List<LedgerTransaction> transactions,
+    required String todayIso,
+    required String yesterdayIso,
+    required bool isHouseholdLens,
+    required Set<String> validAccountIds,
+    required Map<String, Account> allAccountsById,
+  }) {
+    if (transactions.isEmpty) return const [];
+    final out = <LedgerListItem>[];
+    String? curDate;
+    var daySpend = 0;
+    var dayInflow = 0;
+    var dayCount = 0;
+    var dayStartIdx = -1;
+    final currentYear = todayIso.length >= 4 ? todayIso.substring(0, 4) : '';
+
+    void flushHeader() {
+      if (curDate == null || dayStartIdx < 0) return;
+      out[dayStartIdx] = LedgerDateHeaderItem(
+        dateIso: curDate,
+        label: _formatLedgerDateLabel(curDate, todayIso, yesterdayIso, currentYear),
+        spendIdr: daySpend,
+        inflowIdr: dayInflow,
+        count: dayCount,
+      );
+    }
+
+    for (final t in transactions) {
+      if (t.txDate != curDate) {
+        flushHeader();
+        curDate = t.txDate;
+        daySpend = 0;
+        dayInflow = 0;
+        dayCount = 0;
+        dayStartIdx = out.length;
+        out.add(
+          LedgerDateHeaderItem(
+            dateIso: curDate,
+            label: curDate,
+            spendIdr: 0,
+            inflowIdr: 0,
+            count: 0,
+          ),
+        );
+      }
+
+      final isRdnPortfolioLeg =
+          allAccountsById[t.accountId]?.accountType == AccountType.rdn &&
+              (t.txType == TxType.assetPurchase ||
+                  (t.refNo?.startsWith('RDN_PORTFOLIO_') ?? false));
+      if (t.txType == TxType.spouseTransfer) {
+        if (isHouseholdLens) {
+          if (t.feeIdr > 0) daySpend += t.feeIdr;
+        } else {
+          final fromOwned = validAccountIds.contains(t.accountId);
+          final toOwned =
+              t.toAccountId != null && validAccountIds.contains(t.toAccountId);
+          if (fromOwned && !toOwned) {
+            daySpend += t.amountIdr + t.feeIdr;
+          } else if (toOwned && !fromOwned) {
+            dayInflow += t.amountIdr;
+          } else if (t.feeIdr > 0) {
+            daySpend += t.feeIdr;
+          }
+        }
+      } else {
+        if (t.txType.isInflow) {
+          dayInflow += t.amountIdr;
+        } else if (t.txType == TxType.expense ||
+            t.txType == TxType.installmentBill) {
+          daySpend += t.amountIdr;
+        } else if (t.txType == TxType.loanPayment) {
+          if (t.interestIdr > 0) daySpend += t.interestIdr;
+        } else if (t.txType == TxType.reconciliationAdj) {
+          final signed = t.reconciliationSignedDeltaIdr;
+          if (signed < 0) daySpend += signed.abs();
+        }
+        if (!isRdnPortfolioLeg && t.feeIdr > 0) {
+          daySpend += t.feeIdr;
+        }
+      }
+
+      dayCount++;
+      out.add(
+        LedgerTxRowItem(
+          tx: t,
+          isFirstInGroup: dayCount == 1,
+          isLastInGroup: false,
+        ),
+      );
+    }
+
+    flushHeader();
+
+    // Mark `isLastInGroup` so grouped paper cards round bottom corners accurately.
+    for (var i = 0; i < out.length; i++) {
+      final item = out[i];
+      if (item is LedgerTxRowItem) {
+        final isLast = i == out.length - 1 || out[i + 1] is LedgerDateHeaderItem;
+        if (isLast) {
+          out[i] = LedgerTxRowItem(
+            tx: item.tx,
+            isFirstInGroup: item.isFirstInGroup,
+            isLastInGroup: true,
+          );
+        }
+      }
+    }
+    return out;
+  }
+
+  static String _formatLedgerDateLabel(
+    String dateIso,
+    String todayIso,
+    String yesterdayIso,
+    String currentYear,
+  ) {
+    if (dateIso == todayIso) return 'Today';
+    if (dateIso == yesterdayIso) return 'Yesterday';
+    final dt = DateTime.tryParse(dateIso);
+    if (dt == null) return dateIso;
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final wk = weekdays[(dt.weekday - 1).clamp(0, 6)];
+    final mo = months[(dt.month - 1).clamp(0, 11)];
+    if (dateIso.startsWith(currentYear)) {
+      return '$wk, ${dt.day} $mo';
+    }
+    return '${dt.day} $mo ${dt.year}';
+  }
+}
+
+sealed class LedgerListItem {
+  const LedgerListItem();
+}
+
+class LedgerDateHeaderItem extends LedgerListItem {
+  const LedgerDateHeaderItem({
+    required this.dateIso,
+    required this.label,
+    required this.spendIdr,
+    required this.inflowIdr,
+    required this.count,
+  });
+
+  final String dateIso;
+  final String label;
+  final int spendIdr;
+  final int inflowIdr;
+  final int count;
+}
+
+class LedgerTxRowItem extends LedgerListItem {
+  const LedgerTxRowItem({
+    required this.tx,
+    required this.isFirstInGroup,
+    required this.isLastInGroup,
+  });
+
+  final LedgerTransaction tx;
+  final bool isFirstInGroup;
+  final bool isLastInGroup;
 }
 
 class MonthlyCashflowPoint {

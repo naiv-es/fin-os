@@ -41,6 +41,7 @@ class NaivesShell extends StatefulWidget {
 class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
   WebSafeAreaInsets _webInsets = readWebSafeAreaInsets();
   final List<Timer> _webInsetTimers = [];
+  final List<bool> _mountedTabs = [true, false, false, false];
 
   @override
   void initState() {
@@ -110,6 +111,7 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
     LedgerTransaction? editing,
     String? targetCcId,
     String? targetLoanId,
+    bool autoLaunchOcr = false,
   }) async {
     if (widget.store.isReadOnlyPartnerView && editing == null) {
       _showToast(widget.store.partnerReadOnlyMessage);
@@ -131,6 +133,110 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
       editing: editing,
       targetCcId: targetCcId,
       targetLoanId: targetLoanId,
+      autoLaunchOcr: autoLaunchOcr,
+    );
+  }
+
+  void _openFabSpeedMenu() {
+    final st = widget.store;
+    if (st.isReadOnlyPartnerView) {
+      _showToast(st.partnerReadOnlyMessage);
+      return;
+    }
+    final c = NaivesColors.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          child: Material(
+            key: const ValueKey('fab_speed_menu'),
+            color: c.surface,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(color: c.borderStrong),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Quick Actions',
+                    style: NaivesTypography.display(
+                      ctx,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  for (final act in [
+                    (
+                      Icons.document_scanner_outlined,
+                      'Scan Receipt (OCR)',
+                      'Auto-fill merchant & amount from photo',
+                      c.sage,
+                      () => _openQuickRecord(autoLaunchOcr: true),
+                    ),
+                    (
+                      Icons.south_west_rounded,
+                      'Log Income',
+                      'Salary, freelance, dividend, or yield',
+                      c.sage,
+                      () => _openQuickRecord(presetType: TxType.income),
+                    ),
+                    (
+                      Icons.favorite_outline_rounded,
+                      'Spouse Transfer',
+                      'Net Rp 0 in Consolidated Household view',
+                      c.indigo,
+                      () => _openQuickRecord(presetType: TxType.spouseTransfer),
+                    ),
+                    (
+                      Icons.credit_card_outlined,
+                      'Pay Card / Loan',
+                      'Settle CC bill or split P+I installment',
+                      c.ochre,
+                      () => _openQuickRecord(presetType: TxType.ccPayment),
+                    ),
+                  ])
+                    ListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                      leading: Icon(act.$1, color: act.$4, size: 20),
+                      title: Text(
+                        act.$2,
+                        style: NaivesTypography.uiText(
+                          ctx,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      subtitle: Text(
+                        act.$3,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: NaivesTypography.uiText(
+                          ctx,
+                          fontSize: 10.5,
+                          color: c.ink2,
+                        ),
+                      ),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        act.$5();
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -254,36 +360,50 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
 
         _checkDeepLink();
 
-        final Widget bodyTab = switch (st.tabIndex) {
-          0 => OverviewTab(
-              store: st,
-              onToast: _showToast,
-              onOpenQuickRecord: ({
-                TxType presetType = TxType.expense,
-                String? targetCcId,
-              }) =>
-                  _openQuickRecord(
-                presetType: presetType,
-                targetCcId: targetCcId,
-              ),
-              onOpenLoanPayment: (loanId) => _openQuickRecord(
-                presetType: TxType.loanPayment,
-                targetLoanId: loanId,
-              ),
-            ),
-          1 => CashTab(
-              store: st,
-              onToast: _showToast,
-              onOpenQuickRecord: _openQuickRecord,
-            ),
-          2 => PortfolioTab(store: st, onToast: _showToast),
-          _ => ToolsTab(
-              store: st,
-              onToast: _showToast,
-              onOpenQuickRecord: ({TxType presetType = TxType.expense}) =>
-                  _openQuickRecord(presetType: presetType),
-            ),
-        };
+        final safeTab = st.tabIndex.clamp(0, 3);
+        _mountedTabs[safeTab] = true;
+
+        final Widget bodyTab = IndexedStack(
+          index: safeTab,
+          children: [
+            _mountedTabs[0]
+                ? OverviewTab(
+                    store: st,
+                    onToast: _showToast,
+                    onOpenQuickRecord: ({
+                      TxType presetType = TxType.expense,
+                      String? targetCcId,
+                    }) =>
+                        _openQuickRecord(
+                      presetType: presetType,
+                      targetCcId: targetCcId,
+                    ),
+                    onOpenLoanPayment: (loanId) => _openQuickRecord(
+                      presetType: TxType.loanPayment,
+                      targetLoanId: loanId,
+                    ),
+                  )
+                : const SizedBox.shrink(),
+            _mountedTabs[1]
+                ? CashTab(
+                    store: st,
+                    onToast: _showToast,
+                    onOpenQuickRecord: _openQuickRecord,
+                  )
+                : const SizedBox.shrink(),
+            _mountedTabs[2]
+                ? PortfolioTab(store: st, onToast: _showToast)
+                : const SizedBox.shrink(),
+            _mountedTabs[3]
+                ? ToolsTab(
+                    store: st,
+                    onToast: _showToast,
+                    onOpenQuickRecord: ({TxType presetType = TxType.expense}) =>
+                        _openQuickRecord(presetType: presetType),
+                  )
+                : const SizedBox.shrink(),
+          ],
+        );
 
         final mediaPad = MediaQuery.paddingOf(context);
         final effectiveTop = math.max(mediaPad.top, _webInsets.top);
@@ -314,23 +434,68 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                       children: [
                         GestureDetector(
                           onTap: st.openSplash,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(10),
-                            child: Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                color: c.elevated,
-                                border: Border.all(
-                                  color: lensAccent.withValues(alpha: 0.55),
-                                ),
+                          onLongPress: () async {
+                            HapticFeedback.mediumImpact();
+                            final report = await st.syncHouseholdNow();
+                            if (!mounted) return;
+                            _showToast(
+                              report.errorMessage == null && report.failedOps == 0
+                                  ? 'Household synced (${st.pendingOpsCount} pending)'
+                                  : (report.errorMessage ?? 'Sync pending (${report.failedOps} failed)'),
+                            );
+                          },
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              ClipRRect(
                                 borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: c.elevated,
+                                    border: Border.all(
+                                      color: lensAccent.withValues(alpha: 0.55),
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: NaivesLensAvatar(
+                                    persona: st.activeMascotPersona,
+                                    size: 34,
+                                  ),
+                                ),
                               ),
-                              child: NaivesLensAvatar(
-                                persona: st.activeMascotPersona,
-                                size: 34,
+                              Positioned(
+                                right: -2,
+                                bottom: -2,
+                                child: ValueListenableBuilder<SyncBadgeState>(
+                                  valueListenable: st.syncBadgeNotifier,
+                                  builder: (ctx, badge, _) {
+                                    if (!badge.enabled) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    final dotColor = badge.failedOps > 0
+                                        ? c.vermilion
+                                        : badge.pendingOps > 0
+                                            ? c.ochre
+                                            : c.sage;
+                                    return Container(
+                                      key: const ValueKey('header_sync_dot'),
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        color: dotColor,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: c.barBg,
+                                          width: 1.4,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
                               ),
-                            ),
+                            ],
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -425,6 +590,7 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                           child: KakeiboPressScale(
                             scale: 0.94,
                             onTap: () => _openQuickRecord(),
+                            onLongPress: _openFabSpeedMenu,
                             child: Container(
                               width: 48,
                               height: 48,

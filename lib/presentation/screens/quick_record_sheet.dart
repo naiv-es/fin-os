@@ -9,6 +9,7 @@ import '../../domain/idr_formatters.dart';
 import '../../domain/merchant_suggester.dart';
 import '../../domain/models.dart';
 import '../../domain/uuid_v7.dart';
+import '../../domain/wib_clock.dart';
 import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
@@ -30,6 +31,7 @@ Future<void> showQuickRecordSheet(
   LedgerTransaction? editing,
   String? targetCcId,
   String? targetLoanId,
+  bool autoLaunchOcr = false,
 }) {
   if (editing == null && store.isReadOnlyPartnerView) {
     onToast(store.partnerReadOnlyMessage);
@@ -60,6 +62,7 @@ Future<void> showQuickRecordSheet(
       editing: editing,
       targetCcId: targetCcId,
       targetLoanId: targetLoanId,
+      autoLaunchOcr: autoLaunchOcr,
     ),
   );
 }
@@ -72,6 +75,7 @@ class _QuickRecordSheetBody extends StatefulWidget {
     this.editing,
     this.targetCcId,
     this.targetLoanId,
+    this.autoLaunchOcr = false,
   });
 
   final NaivesStore store;
@@ -80,6 +84,7 @@ class _QuickRecordSheetBody extends StatefulWidget {
   final LedgerTransaction? editing;
   final String? targetCcId;
   final String? targetLoanId;
+  final bool autoLaunchOcr;
 
   @override
   State<_QuickRecordSheetBody> createState() => _QuickRecordSheetBodyState();
@@ -106,6 +111,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   bool _scopeTouchedByUser = false;
   String? _acceptedMerchantText;
   List<MerchantSuggestion> _merchantSuggestions = const [];
+  final Map<TxType, List<MerchantSuggestion>> _merchantIndexCache = {};
 
   late final TextEditingController _merchCtrl;
   late final TextEditingController _noteCtrl;
@@ -293,6 +299,11 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     _categoryTouchedByUser = ed != null;
     _sourceTagTouchedByUser = ed != null;
     _scopeTouchedByUser = ed != null;
+    if (widget.autoLaunchOcr && ed == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _runOcr();
+      });
+    }
   }
 
   @override
@@ -346,12 +357,15 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   }
 
   List<MerchantSuggestion> _merchantIndexForMode(TxType mode) =>
-      MerchantSuggester.buildIndex(
-        transactions: widget.store.snapshot.transactions,
-        recurringRules: widget.store.snapshot.recurringRules,
-        txType: mode,
-        currentUserId: widget.store.currentUserId,
-        validCategoryIds: _validCategoryIdsForMode(mode),
+      _merchantIndexCache.putIfAbsent(
+        mode,
+        () => MerchantSuggester.buildIndex(
+          transactions: widget.store.snapshot.transactions,
+          recurringRules: widget.store.snapshot.recurringRules,
+          txType: mode,
+          currentUserId: widget.store.currentUserId,
+          validCategoryIds: _validCategoryIdsForMode(mode),
+        ),
       );
 
   List<MerchantSuggestion> _computeMerchantSuggestions(
@@ -377,7 +391,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   }
 
   void _applyMerchantSuggestion(MerchantSuggestion suggestion) {
-    HapticFeedback.selectionClick();
+    HapticFeedback.lightImpact();
     final validCats = _validCategoryIdsForMode(_mode);
     setState(() {
       _merchCtrl.value = TextEditingValue(
@@ -778,7 +792,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     }
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit({bool keepOpen = false}) async {
     final amt = IdrFormatters.evalCalculatorExpression(_expr);
     if (amt <= 0) {
       widget.onToast('Enter an amount greater than Rp 0');
@@ -854,6 +868,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
             visibility: _visibility,
           );
           widget.store.rememberAccountForMode(_mode, _fromAccId);
+          HapticFeedback.mediumImpact();
           if (!mounted) return;
           Navigator.of(context).pop();
           widget.onToast(
@@ -985,7 +1000,29 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       return;
     }
     widget.store.rememberAccountForMode(_mode, _fromAccId);
+    HapticFeedback.mediumImpact();
     if (!mounted) return;
+    if (keepOpen && prevBackup == null) {
+      setState(() {
+        _expr = '';
+        _merchCtrl.clear();
+        _noteCtrl.clear();
+        _feeCtrl.clear();
+        _split2AmtCtrl.clear();
+        _useSplit = false;
+        _acceptedMerchantText = null;
+        _merchantSuggestions = const [];
+        _categoryTouchedByUser = false;
+        _sourceTagTouchedByUser = false;
+        _scopeTouchedByUser = false;
+        _merchantIndexCache.clear();
+      });
+      widget.onToast(
+        'Logged ${IdrFormatters.formatRp(amt)} • ${entry.merchant} — ready for next',
+        onUndo: () => widget.store.deleteTransaction(entry),
+      );
+      return;
+    }
     Navigator.of(context).pop();
     if (prevBackup != null) {
       widget.onToast(
@@ -1209,11 +1246,10 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
           16,
           16 + MediaQuery.of(context).viewInsets.bottom,
         ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
               Center(
                 child: Container(
                   width: 36,
@@ -1280,7 +1316,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                       ],
                     ),
                   ),
-                  if (widget.editing == null)
+                  if (widget.editing == null) ...[
                     KakeiboPressScale(
                       onTap: _ocrBusy ? null : _runOcr,
                       child: Container(
@@ -1313,7 +1349,19 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                         ),
                       ),
                     ),
-                  const SizedBox(width: 4),
+                    IconButton(
+                      key: const ValueKey('quick_record_log_next'),
+                      onPressed: () => _submit(keepOpen: true),
+                      tooltip: 'Log & Add Another',
+                      icon: Icon(
+                        Icons.playlist_add_rounded,
+                        color: c.sage,
+                        size: 21,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                  const SizedBox(width: 2),
                   IconButton(
                     onPressed: () => Navigator.of(context).pop(),
                     icon: Icon(Icons.close_rounded, color: c.ink2, size: 20),
@@ -1322,6 +1370,12 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 ],
               ),
               const SizedBox(height: 10),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
 
               // Fixed equal-width 4-slot sliding mode bar (ZERO horizontal scroll!)
               NaivesSegmentBar(
@@ -1464,11 +1518,14 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 child: Column(
                   children: [
                     Text(
-                      RegExp(r'[+\-]').hasMatch(_expr)
-                          ? _expr
-                          : (_mode == TxType.ccPayment && _toAccId != null
-                              ? 'Settling ${widget.store.accountById(_toAccId!)?.name ?? 'CC'}'
-                              : 'Exact Integer IDR'),
+                      () {
+                        final formatted =
+                            IdrFormatters.formatCalculatorExpression(_expr);
+                        if (formatted.isNotEmpty) return formatted;
+                        return _mode == TxType.ccPayment && _toAccId != null
+                            ? 'Settling ${widget.store.accountById(_toAccId!)?.name ?? 'CC'}'
+                            : 'Exact Integer IDR';
+                      }(),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: NaivesTypography.money(
@@ -1805,15 +1862,104 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
               ),
               if (_merchantSuggestions.isNotEmpty &&
                   _acceptedMerchantText != _merchCtrl.text.trim())
-                _buildMerchantSuggestionsTray(context, c),
+                _buildMerchantSuggestionsTray(context, c)
+              else if (widget.editing == null &&
+                  !_needsTo &&
+                  _mode != TxType.loanPayment &&
+                  _merchCtrl.text.trim().isEmpty)
+                () {
+                  final routines = MerchantSuggester.topRoutines(
+                    _merchantIndexForMode(_mode),
+                    limit: 3,
+                  );
+                  if (routines.isEmpty) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Wrap(
+                      key: const ValueKey('merchant_routine_chips'),
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final r in routines)
+                          () {
+                            final cat = r.preferredCategoryId != null
+                                ? widget.store.categoryById(r.preferredCategoryId!)
+                                : null;
+                            return ActionChip(
+                              label: Text(
+                                '${cat?.emoticon ?? '⚡'} ${r.canonicalName}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: NaivesTypography.uiText(
+                                  context,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.ink,
+                                ),
+                              ),
+                              backgroundColor: c.elevated,
+                              side: BorderSide(color: c.borderStrong),
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              onPressed: () => _applyMerchantSuggestion(r),
+                            );
+                          }(),
+                      ],
+                    ),
+                  );
+                }(),
 
               const SizedBox(height: 8),
-              // Compact utility chips row: Note + Fee/Split/Scope + Shared/Private
+              // Compact utility chips row: Quick Date + Split/Source/Scope + Shared/Private
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  () {
+                    final todayIso = widget.store.clock.todayIso();
+                    final parsedToday =
+                        DateTime.tryParse(todayIso) ?? widget.store.clock.nowWib();
+                    final yesterdayIso = WibClock.formatIsoDate(
+                      parsedToday.subtract(const Duration(days: 1)),
+                    );
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final item in [
+                          ('Today', todayIso),
+                          ('Yest.', yesterdayIso),
+                        ]) ...[
+                          if (item.$1 == 'Yest.') const SizedBox(width: 4),
+                          ChoiceChip(
+                            label: Text(
+                              item.$1,
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: _dateIso == item.$2 ? c.sage : c.ink2,
+                              ),
+                            ),
+                            selected: _dateIso == item.$2,
+                            selectedColor: c.sageBg,
+                            backgroundColor: c.elevated,
+                            side: BorderSide(
+                              color: _dateIso == item.$2 ? c.sage : c.border,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            onSelected: (_) {
+                              HapticFeedback.selectionClick();
+                              setState(() => _dateIso = item.$2);
+                            },
+                          ),
+                        ],
+                      ],
+                    );
+                  }(),
                   if (_mode == TxType.expense)
                     ActionChip(
                       label: Text(
@@ -2119,9 +2265,12 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                   ),
                 ),
               ],
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
-        ),
       ),
     );
   }

@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../domain/daily_mastery_engine.dart';
 import '../../domain/idr_formatters.dart';
-import '../../domain/ledger_engine.dart';
 import '../../domain/models.dart';
 import '../../domain/wib_clock.dart';
 import '../mascot/naives_mascot.dart';
@@ -124,13 +123,7 @@ class OverviewTab extends StatelessWidget {
         ? comp.totalFamilyNetWorthIdr
         : comp.investableNetWorthIdr;
 
-    final trendPointsRaw = NaivesLedgerEngine.computeNetWorthTrend(
-      snapshot: store.snapshot,
-      current: comp,
-      fullFamilyMode: isFamilyMode,
-      todayIso: store.clock.todayIso(),
-      currentUserId: store.currentUserId,
-    );
+    final trendPointsRaw = store.netWorthTrend(isFamilyMode);
     final sparkPoints = [
       for (final p in trendPointsRaw)
         SparklinePoint(label: p.label, valueIdr: p.valueIdr),
@@ -139,12 +132,7 @@ class OverviewTab extends StatelessWidget {
     final growthPct =
         firstNw > 0 ? (((activeNw / firstNw) - 1.0) * 100.0) : 0.0;
 
-    final history = NaivesLedgerEngine.computeCashflowHistory(
-      snapshot: store.snapshot,
-      selectedYm: store.selectedYm,
-      lens: store.activeLens,
-      currentUserId: store.currentUserId,
-    );
+    final history = store.cashflowHistory6m;
     final barMonths = [
       for (final m in history)
         CashflowMonthBarData(
@@ -371,8 +359,9 @@ class OverviewTab extends StatelessWidget {
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
-                  child: Text(
-                    IdrFormatters.formatRp(activeNw, masked: masked),
+                  child: KakeiboRollingMoney(
+                    valueIdr: activeNw,
+                    masked: masked,
                     style: NaivesTypography.money(
                       context,
                       fontSize: 30,

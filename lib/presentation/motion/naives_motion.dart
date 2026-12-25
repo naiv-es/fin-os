@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../domain/idr_formatters.dart';
 import '../theme/naives_theme.dart';
 import '../theme/naives_typography.dart';
 
@@ -23,6 +24,7 @@ class KakeiboPressScale extends StatefulWidget {
     super.key,
     required this.child,
     required this.onTap,
+    this.onLongPress,
     this.scale = 0.97,
     this.enableHaptics = true,
     this.borderRadius,
@@ -30,6 +32,7 @@ class KakeiboPressScale extends StatefulWidget {
 
   final Widget child;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final double scale;
   final bool enableHaptics;
   final BorderRadius? borderRadius;
@@ -48,7 +51,7 @@ class _KakeiboPressScaleState extends State<KakeiboPressScale> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.onTap == null) return widget.child;
+    if (widget.onTap == null && widget.onLongPress == null) return widget.child;
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final scaled = reduceMotion
         ? widget.child
@@ -64,13 +67,62 @@ class _KakeiboPressScaleState extends State<KakeiboPressScale> {
       onTapDown: (_) => _setPressed(true),
       onTapCancel: () => _setPressed(false),
       onTapUp: (_) => _setPressed(false),
-      onTap: () {
-        if (widget.enableHaptics) {
-          HapticFeedback.selectionClick();
-        }
-        widget.onTap?.call();
-      },
+      onTap: widget.onTap == null
+          ? null
+          : () {
+              if (widget.enableHaptics) {
+                HapticFeedback.selectionClick();
+              }
+              widget.onTap?.call();
+            },
+      onLongPress: widget.onLongPress == null
+          ? null
+          : () {
+              _setPressed(false);
+              if (widget.enableHaptics) {
+                HapticFeedback.mediumImpact();
+              }
+              widget.onLongPress?.call();
+            },
       child: scaled,
+    );
+  }
+}
+
+/// Smooth `180ms` tabular-nums currency tween for hero Net Worth transitions on
+/// Lens (`Me | Partner | Household`) or Basis (`FIRE | Family`) switches.
+/// Immediately renders plain `Text` when `masked` or `disableAnimations` is true.
+class KakeiboRollingMoney extends StatelessWidget {
+  const KakeiboRollingMoney({
+    super.key,
+    required this.valueIdr,
+    required this.style,
+    this.masked = false,
+    this.duration = const Duration(milliseconds: 180),
+  });
+
+  final int valueIdr;
+  final TextStyle style;
+  final bool masked;
+  final Duration duration;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (masked || reduceMotion) {
+      return Text(
+        IdrFormatters.formatRp(valueIdr, masked: masked),
+        style: style,
+      );
+    }
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: valueIdr.toDouble()),
+      duration: duration,
+      curve: NaivesMotion.curve,
+      builder: (context, animated, _) => Text(
+        IdrFormatters.formatRp(animated.round()),
+        style: style,
+      ),
     );
   }
 }

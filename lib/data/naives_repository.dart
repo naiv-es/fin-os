@@ -656,31 +656,60 @@ class NaivesRepository {
       _serverClockOffsetMs = settings.serverClockOffsetMs;
     }
 
-    final categories = (await d.queryMaps(
-      'SELECT * FROM categories WHERE deleted_at_ms IS NULL ORDER BY sort_order ASC, name ASC',
-    ))
-        .map(CategoryItem.fromMap)
-        .toList();
+    // Fetch all independent tables concurrently (massive speedup over 12 sequential
+    // WASM/IndexedDB worker round-trips on iPhone Safari PWA).
+    final results = await Future.wait<List<Map<String, Object?>>>([
+      d.queryMaps(
+        'SELECT * FROM categories WHERE deleted_at_ms IS NULL ORDER BY sort_order ASC, name ASC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM cicilan_plans WHERE deleted_at_ms IS NULL ORDER BY is_paid_off ASC, next_due_date ASC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM transaction_splits WHERE deleted_at_ms IS NULL',
+      ),
+      d.queryMaps(
+        'SELECT * FROM transactions WHERE deleted_at_ms IS NULL ORDER BY tx_date DESC, created_at DESC, updated_at_ms DESC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM recurring_rules WHERE deleted_at_ms IS NULL ORDER BY day_of_month ASC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM portfolio_holdings WHERE deleted_at_ms IS NULL ORDER BY asset_class ASC, symbol ASC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM portfolio_activities WHERE deleted_at_ms IS NULL ORDER BY activity_date DESC, created_at DESC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM pending_captures ORDER BY captured_at DESC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM reconciliation_logs WHERE deleted_at_ms IS NULL ORDER BY checked_at DESC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM monthly_closings WHERE deleted_at_ms IS NULL ORDER BY period_ym ASC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM fixed_assets WHERE deleted_at_ms IS NULL ORDER BY asset_category ASC, name ASC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM loan_payables WHERE deleted_at_ms IS NULL ORDER BY is_paid_off ASC, name ASC',
+      ),
+      d.queryMaps(
+        'SELECT * FROM savings_goals WHERE deleted_at_ms IS NULL ORDER BY is_archived ASC, name ASC',
+      ),
+    ]);
 
-    final cicilans = (await d.queryMaps(
-      'SELECT * FROM cicilan_plans WHERE deleted_at_ms IS NULL ORDER BY is_paid_off ASC, next_due_date ASC',
-    ))
-        .map(CicilanPlan.fromMap)
-        .toList();
+    final categories = results[0].map(CategoryItem.fromMap).toList();
+    final cicilans = results[1].map(CicilanPlan.fromMap).toList();
 
-    final splitRows = await d.queryMaps(
-      'SELECT * FROM transaction_splits WHERE deleted_at_ms IS NULL',
-    );
     final splitsByTx = <String, List<TransactionSplit>>{};
-    for (final s in splitRows) {
+    for (final s in results[2]) {
       final sp = TransactionSplit.fromMap(s);
       splitsByTx.putIfAbsent(sp.transactionId, () => []).add(sp);
     }
 
-    final txRows = await d.queryMaps(
-      'SELECT * FROM transactions WHERE deleted_at_ms IS NULL ORDER BY tx_date DESC, created_at DESC',
-    );
-    final transactions = txRows
+    final transactions = results[3]
         .map(
           (r) => LedgerTransaction.fromMap(
             r,
@@ -689,59 +718,15 @@ class NaivesRepository {
         )
         .toList();
 
-    final recurring = (await d.queryMaps(
-      'SELECT * FROM recurring_rules WHERE deleted_at_ms IS NULL ORDER BY day_of_month ASC',
-    ))
-        .map(RecurringRule.fromMap)
-        .toList();
-
-    final holdings = (await d.queryMaps(
-      'SELECT * FROM portfolio_holdings WHERE deleted_at_ms IS NULL ORDER BY asset_class ASC, symbol ASC',
-    ))
-        .map(PortfolioHolding.fromMap)
-        .toList();
-
-    final activities = (await d.queryMaps(
-      'SELECT * FROM portfolio_activities WHERE deleted_at_ms IS NULL ORDER BY activity_date DESC, created_at DESC',
-    ))
-        .map(PortfolioActivity.fromMap)
-        .toList();
-
-    final pending = (await d.queryMaps(
-      'SELECT * FROM pending_captures ORDER BY captured_at DESC',
-    ))
-        .map(PendingCapture.fromMap)
-        .toList();
-
-    final reconciliations = (await d.queryMaps(
-      'SELECT * FROM reconciliation_logs WHERE deleted_at_ms IS NULL ORDER BY checked_at DESC',
-    ))
-        .map(ReconciliationLog.fromMap)
-        .toList();
-
-    final closings = (await d.queryMaps(
-      'SELECT * FROM monthly_closings WHERE deleted_at_ms IS NULL ORDER BY period_ym ASC',
-    ))
-        .map(MonthlyClosing.fromMap)
-        .toList();
-
-    final fixedAssets = (await d.queryMaps(
-      'SELECT * FROM fixed_assets WHERE deleted_at_ms IS NULL ORDER BY asset_category ASC, name ASC',
-    ))
-        .map(FixedAsset.fromMap)
-        .toList();
-
-    final loanPayables = (await d.queryMaps(
-      'SELECT * FROM loan_payables WHERE deleted_at_ms IS NULL ORDER BY is_paid_off ASC, name ASC',
-    ))
-        .map(LoanPayable.fromMap)
-        .toList();
-
-    final savingsGoals = (await d.queryMaps(
-      'SELECT * FROM savings_goals WHERE deleted_at_ms IS NULL ORDER BY is_archived ASC, name ASC',
-    ))
-        .map(SavingsGoal.fromMap)
-        .toList();
+    final recurring = results[4].map(RecurringRule.fromMap).toList();
+    final holdings = results[5].map(PortfolioHolding.fromMap).toList();
+    final activities = results[6].map(PortfolioActivity.fromMap).toList();
+    final pending = results[7].map(PendingCapture.fromMap).toList();
+    final reconciliations = results[8].map(ReconciliationLog.fromMap).toList();
+    final closings = results[9].map(MonthlyClosing.fromMap).toList();
+    final fixedAssets = results[10].map(FixedAsset.fromMap).toList();
+    final loanPayables = results[11].map(LoanPayable.fromMap).toList();
+    final savingsGoals = results[12].map(SavingsGoal.fromMap).toList();
 
     return NaivesLedgerSnapshot(
       settings: settings,

@@ -326,6 +326,7 @@ class NaivesSettings {
     this.serverClockOffsetMs = 0,
     this.ledgerEpoch = 0,
     this.actorDisplayName = '',
+    this.lastSeenPartnerTxMs = 0,
   });
 
   final int usdIdr;
@@ -362,6 +363,7 @@ class NaivesSettings {
   final int serverClockOffsetMs;
   final int ledgerEpoch;
   final String actorDisplayName;
+  final int lastSeenPartnerTxMs;
 
   bool get isSumiDark => themeMode != 'washi';
   bool get preferLineSticker => mascotMode != 'svg';
@@ -406,6 +408,7 @@ class NaivesSettings {
     int? serverClockOffsetMs,
     int? ledgerEpoch,
     String? actorDisplayName,
+    int? lastSeenPartnerTxMs,
   }) {
     return NaivesSettings(
       usdIdr: usdIdr ?? this.usdIdr,
@@ -453,6 +456,7 @@ class NaivesSettings {
       serverClockOffsetMs: serverClockOffsetMs ?? this.serverClockOffsetMs,
       ledgerEpoch: ledgerEpoch ?? this.ledgerEpoch,
       actorDisplayName: actorDisplayName ?? this.actorDisplayName,
+      lastSeenPartnerTxMs: lastSeenPartnerTxMs ?? this.lastSeenPartnerTxMs,
     );
   }
 
@@ -496,6 +500,7 @@ class NaivesSettings {
         'server_clock_offset_ms': serverClockOffsetMs.toString(),
         'ledger_epoch': ledgerEpoch.toString(),
         if (actorDisplayName.isNotEmpty) 'actor_display_name': actorDisplayName,
+        'last_seen_partner_tx_ms': lastSeenPartnerTxMs.toString(),
       };
 
   factory NaivesSettings.fromKeyValues(Map<String, String> kv) {
@@ -552,6 +557,8 @@ class NaivesSettings {
       serverClockOffsetMs: int.tryParse(kv['server_clock_offset_ms'] ?? '') ?? 0,
       ledgerEpoch: int.tryParse(kv['ledger_epoch'] ?? '') ?? 0,
       actorDisplayName: kv['actor_display_name'] ?? '',
+      lastSeenPartnerTxMs:
+          int.tryParse(kv['last_seen_partner_tx_ms'] ?? '') ?? 0,
     );
   }
 }

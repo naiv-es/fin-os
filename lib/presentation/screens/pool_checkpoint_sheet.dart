@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../domain/idr_formatters.dart';
@@ -476,6 +477,7 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                                 note: _noteCtrl.text.trim(),
                               );
                               if (!context.mounted) return;
+                              HapticFeedback.mediumImpact();
                               Navigator.of(context).pop();
                               if (adj != null) {
                                 widget.onToast(
@@ -484,6 +486,7 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                                       widget.store.deleteTransaction(adj),
                                 );
                               } else {
+                                HapticFeedback.lightImpact();
                                 widget.onToast(
                                   'Pool verified — Rp 0 drift!',
                                 );

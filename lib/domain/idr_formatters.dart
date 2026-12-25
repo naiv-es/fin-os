@@ -147,4 +147,29 @@ class IdrFormatters {
     }
     return total < 0 ? 0 : total;
   }
+
+  /// Formats a live calculator expression with dot thousands separators for preview
+  /// (`"25000+14500"` -> `"25.000 + 14.500 ="`). Returns `''` when no operator is present.
+  static String formatCalculatorExpression(String expr) {
+    final safe = expr.replaceAll(RegExp(r'[^0-9+\-]'), '');
+    if (safe.isEmpty || (!safe.contains('+') && !safe.contains('-'))) {
+      return '';
+    }
+    final buf = StringBuffer();
+    final tokens = RegExp(r'\d+|[+\-]').allMatches(safe);
+    for (final m in tokens) {
+      final tok = m.group(0)!;
+      if (tok == '+' || tok == '-') {
+        if (buf.isNotEmpty) buf.write(' ');
+        buf.write(tok);
+        buf.write(' ');
+      } else {
+        final parsed = int.tryParse(tok);
+        buf.write(parsed != null ? formatInt(parsed) : tok);
+      }
+    }
+    final text = buf.toString().trimRight();
+    if (text.endsWith('+') || text.endsWith('-')) return text;
+    return '$text =';
+  }
 }
