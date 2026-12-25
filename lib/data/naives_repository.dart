@@ -1890,7 +1890,10 @@ class NaivesRepository {
     });
   }
 
-  Future<List<LedgerTransaction>> postDueRecurringRules(String periodYm) async {
+  Future<List<LedgerTransaction>> postDueRecurringRules(
+    String periodYm, {
+    Set<String>? onlyRuleIds,
+  }) async {
     final nowTs = clock.nowIsoTimestamp();
     final posted = <LedgerTransaction>[];
 
@@ -1901,6 +1904,9 @@ class NaivesRepository {
       );
       for (final r in rows) {
         final rule = RecurringRule.fromMap(r);
+        if (onlyRuleIds != null && !onlyRuleIds.contains(rule.id)) {
+          continue;
+        }
         final nowMs = _nextCausalUtcMs(rule.updatedAtMs);
         final tx = LedgerTransaction(
           id: UuidV7.generate(timestampMs: nowMs),

@@ -114,6 +114,14 @@ Future<void> showAccountCrudSheet(
   required ToastCallback onToast,
   Account? editing,
 }) {
+  if (editing == null && store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  if (editing != null && !store.canEditOwnedRecord(editing.ownerUserId)) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
   final nameCtrl = TextEditingController(text: editing?.name ?? '');
   final instCtrl = TextEditingController(text: editing?.institution ?? '');
   final openCtrl = TextEditingController(
@@ -141,7 +149,7 @@ Future<void> showAccountCrudSheet(
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) {
         final c = NaivesColors.of(ctx);
-        final banks = store.snapshot.accounts
+        final banks = store.writableAccounts
             .where((a) => !a.isArchived && a.accountType == AccountType.bank)
             .toList();
         return SafeArea(
@@ -508,7 +516,15 @@ Future<void> showCicilanCrudSheet(
   required ToastCallback onToast,
   CicilanPlan? editing,
 }) {
-  final ccList = store.snapshot.accounts
+  if (editing == null && store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  if (editing != null && !store.canEditOwnedRecord(editing.ownerUserId)) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  final ccList = store.writableAccounts
       .where((a) => !a.isArchived && a.accountType == AccountType.cc)
       .toList();
   if (ccList.isEmpty) {
@@ -726,6 +742,14 @@ Future<void> showHoldingCrudSheet(
   required ToastCallback onToast,
   PortfolioHolding? editing,
 }) {
+  if (editing == null && store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  if (editing != null && !store.canEditOwnedRecord(editing.ownerUserId)) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
   final symCtrl = TextEditingController(text: editing?.symbol ?? '');
   final nameCtrl = TextEditingController(text: editing?.name ?? '');
   final brokerCtrl = TextEditingController(text: editing?.broker ?? 'Stockbit');
@@ -1104,6 +1128,10 @@ Future<void> showCategoriesBudgetsSheet(
                           color: c.ink2,
                         ),
                         onTap: () async {
+                          if (store.isReadOnlyPartnerView) {
+                            onToast(store.partnerReadOnlyMessage);
+                            return;
+                          }
                           final capCtrl = TextEditingController(
                             text: IdrFormatters.formatInt(
                               cat.monthlyBudgetIdr ?? 0,

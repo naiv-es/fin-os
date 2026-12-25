@@ -88,31 +88,32 @@ class _CashTabState extends State<CashTab> {
                   ),
                 ),
               ),
-              TextButton(
-                onPressed: () {
-                  if (store.cashSubIndex == 1) {
-                    showCicilanCrudSheet(
-                      context,
-                      store: store,
-                      onToast: onToast,
-                    );
-                  } else {
-                    showAccountCrudSheet(
-                      context,
-                      store: store,
-                      onToast: onToast,
-                    );
-                  }
-                },
-                child: Text(
-                  store.cashSubIndex == 1 ? '+ Cicilan' : '+ Account',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: c.sage,
+              if (!store.isReadOnlyPartnerView)
+                TextButton(
+                  onPressed: () {
+                    if (store.cashSubIndex == 1) {
+                      showCicilanCrudSheet(
+                        context,
+                        store: store,
+                        onToast: onToast,
+                      );
+                    } else {
+                      showAccountCrudSheet(
+                        context,
+                        store: store,
+                        onToast: onToast,
+                      );
+                    }
+                  },
+                  child: Text(
+                    store.cashSubIndex == 1 ? '+ Cicilan' : '+ Account',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: c.sage,
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -123,7 +124,16 @@ class _CashTabState extends State<CashTab> {
             meLabel: store.identity.selfName,
             partnerLabel: store.identity.partnerName,
           ),
-          const SizedBox(height: 8),
+          if (store.isReadOnlyPartnerView) ...[
+            const SizedBox(height: 8),
+            PartnerReadOnlyBanner(
+              partnerName: store.identity.partnerName,
+              selfName: store.identity.selfName,
+              onSwitchToMe: () => store.setLens(HouseholdLens.me),
+              onSwitchToHousehold: () => store.setLens(HouseholdLens.household),
+            ),
+          ] else
+            const SizedBox(height: 8),
           NaivesSegmentBar(
             labels: const ['Cash & Bills', 'Cicilan', 'Ledger'],
             selectedIndex: store.cashSubIndex,
@@ -275,32 +285,36 @@ class _CashTabState extends State<CashTab> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 11),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      if (store.activePoolMaster == null)
+                  if (!store.isReadOnlyPartnerView) ...[
+                    const SizedBox(height: 11),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (store.ownPoolMaster == null)
+                          _SmallChipBtn(
+                            label: '+ Pool Setup',
+                            accent: c.sage,
+                            onTap: () async {
+                              final pool =
+                                  await store.ensureMainCashPoolAccount();
+                              onToast(
+                                'Created ${pool.name} for fast daily logging',
+                              );
+                            },
+                          ),
                         _SmallChipBtn(
-                          label: '+ Pool Setup',
-                          accent: c.sage,
-                          onTap: () async {
-                            final pool =
-                                await store.ensureMainCashPoolAccount();
-                            onToast('Created ${pool.name} for fast daily logging');
-                          },
+                          label: '30s Pool Checkpoint',
+                          accent: c.indigo,
+                          onTap: () => showPoolCheckpointSheet(
+                            context,
+                            store: store,
+                            onToast: onToast,
+                          ),
                         ),
-                      _SmallChipBtn(
-                        label: '30s Pool Checkpoint',
-                        accent: c.indigo,
-                        onTap: () => showPoolCheckpointSheet(
-                          context,
-                          store: store,
-                          onToast: onToast,
-                        ),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -414,6 +428,12 @@ class _CashTabState extends State<CashTab> {
             const SizedBox(height: 8),
             ...ccAccs.map((a) {
               final p = comp.positions[a.id]!;
+              final canEdit = store.canEditOwnedRecord(a.ownerUserId);
+              final ownerName = store.resolveAuthorName(
+                createdByName: a.createdByName,
+                createdByUserId: a.createdByUserId,
+                ownerUserId: a.ownerUserId,
+              );
               final barColor = p.utilizationPct >= 60
                   ? c.vermilion
                   : p.utilizationPct >= 30
@@ -430,12 +450,14 @@ class _CashTabState extends State<CashTab> {
                         children: [
                           Expanded(
                             child: GestureDetector(
-                              onTap: () => showAccountCrudSheet(
-                                context,
-                                store: store,
-                                onToast: onToast,
-                                editing: a,
-                              ),
+                              onTap: () => canEdit
+                                  ? showAccountCrudSheet(
+                                      context,
+                                      store: store,
+                                      onToast: onToast,
+                                      editing: a,
+                                    )
+                                  : onToast(store.partnerReadOnlyMessage),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
@@ -456,15 +478,18 @@ class _CashTabState extends State<CashTab> {
                                       ),
                                       const SizedBox(width: 4),
                                       Icon(
-                                        Icons.edit_outlined,
+                                        canEdit
+                                            ? Icons.edit_outlined
+                                            : Icons.lock_outline_rounded,
                                         size: 13,
-                                        color: c.ink2,
+                                        color: canEdit ? c.ink2 : c.sakura,
                                       ),
                                     ],
                                   ),
                                   const SizedBox(height: 4),
                                   Wrap(
                                     spacing: 5,
+                                    runSpacing: 3,
                                     children: [
                                       if (a.statementDay != null)
                                         NaivesPill(
@@ -476,31 +501,39 @@ class _CashTabState extends State<CashTab> {
                                           color: c.ochre,
                                           background: c.ochreBg,
                                         ),
+                                      if (!canEdit && ownerName.isNotEmpty)
+                                        NaivesPill(
+                                          text: 'View only • $ownerName',
+                                          color: c.sakura,
+                                          background: c.sakuraBg,
+                                        ),
                                     ],
                                   ),
                                 ],
                               ),
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          _SmallChipBtn(
-                            label: 'Check',
-                            onTap: () => showReconcileSheet(
-                              context,
-                              store: store,
-                              accountId: a.id,
-                              onToast: onToast,
+                          if (canEdit) ...[
+                            const SizedBox(width: 6),
+                            _SmallChipBtn(
+                              label: 'Check',
+                              onTap: () => showReconcileSheet(
+                                context,
+                                store: store,
+                                accountId: a.id,
+                                onToast: onToast,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 5),
-                          _SmallChipBtn(
-                            label: 'Pay Bill',
-                            accent: c.sage,
-                            onTap: () => onOpenQuickRecord(
-                              presetType: TxType.ccPayment,
-                              targetCcId: a.id,
+                            const SizedBox(width: 5),
+                            _SmallChipBtn(
+                              label: 'Pay Bill',
+                              accent: c.sage,
+                              onTap: () => onOpenQuickRecord(
+                                presetType: TxType.ccPayment,
+                                targetCcId: a.id,
+                              ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 10),
@@ -590,26 +623,27 @@ class _CashTabState extends State<CashTab> {
                     'ACTIVE LOANS & PAYABLES (${IdrFormatters.formatCompactRp(totalLoansRemaining, masked: masked)})',
                   ),
                 ),
-                InkWell(
-                  onTap: () => showLoanPayableCrudSheet(
-                    context,
-                    store: store,
-                    onToast: onToast,
-                  ),
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    child: Text(
-                      '+ Loan',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: c.sage,
+                if (!store.isReadOnlyPartnerView)
+                  InkWell(
+                    onTap: () => showLoanPayableCrudSheet(
+                      context,
+                      store: store,
+                      onToast: onToast,
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      child: Text(
+                        '+ Loan',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: c.sage,
+                        ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
             const SizedBox(height: 7),
@@ -619,11 +653,13 @@ class _CashTabState extends State<CashTab> {
                   horizontal: 12,
                   vertical: 11,
                 ),
-                onTap: () => showLoanPayableCrudSheet(
-                  context,
-                  store: store,
-                  onToast: onToast,
-                ),
+                onTap: () => store.isReadOnlyPartnerView
+                    ? onToast(store.partnerReadOnlyMessage)
+                    : showLoanPayableCrudSheet(
+                        context,
+                        store: store,
+                        onToast: onToast,
+                      ),
                 child: Row(
                   children: [
                     _IconBadge(Icons.account_balance_outlined, color: c.ink2),
@@ -647,7 +683,8 @@ class _CashTabState extends State<CashTab> {
                         ],
                       ),
                     ),
-                    Icon(Icons.add_rounded, color: c.sage, size: 18),
+                    if (!store.isReadOnlyPartnerView)
+                      Icon(Icons.add_rounded, color: c.sage, size: 18),
                   ],
                 ),
               )
@@ -668,16 +705,29 @@ class _CashTabState extends State<CashTab> {
                     final linkedAsset = loan.linkedAssetId != null
                         ? assetById[loan.linkedAssetId!]
                         : null;
+                    final canEditLoan =
+                        store.canEditOwnedRecord(loan.ownerUserId);
+                    final canPayLoan = !store.isReadOnlyPartnerView &&
+                        (canEditLoan ||
+                            (store.activeLens == HouseholdLens.household &&
+                                loan.visibility == RecordVisibility.shared));
+                    final ownerName = store.resolveAuthorName(
+                      createdByName: loan.createdByName,
+                      createdByUserId: loan.createdByUserId,
+                      ownerUserId: loan.ownerUserId,
+                    );
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 9),
                       child: NaivesSemanticCard(
                         stripColor: paidOff ? c.sage : c.ochre,
-                        onTap: () => showLoanPayableCrudSheet(
-                          context,
-                          store: store,
-                          onToast: onToast,
-                          editing: loan,
-                        ),
+                        onTap: () => canEditLoan
+                            ? showLoanPayableCrudSheet(
+                                context,
+                                store: store,
+                                onToast: onToast,
+                                editing: loan,
+                              )
+                            : onToast(store.partnerReadOnlyMessage),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -720,13 +770,20 @@ class _CashTabState extends State<CashTab> {
                                               color: c.indigo,
                                               background: c.indigoBg,
                                             ),
+                                          if (!canEditLoan &&
+                                              ownerName.isNotEmpty)
+                                            NaivesPill(
+                                              text: 'View only • $ownerName',
+                                              color: c.sakura,
+                                              background: c.sakuraBg,
+                                            ),
                                         ],
                                       ),
                                     ],
                                   ),
                                 ),
                                 const SizedBox(width: 6),
-                                if (!paidOff)
+                                if (!paidOff && canPayLoan)
                                   _SmallChipBtn(
                                     label: 'Pay Installment',
                                     accent: c.sage,
@@ -735,7 +792,7 @@ class _CashTabState extends State<CashTab> {
                                       targetLoanId: loan.id,
                                     ),
                                   )
-                                else
+                                else if (paidOff)
                                   NaivesPill(
                                     text: 'Paid Off',
                                     color: c.sage,
@@ -802,6 +859,12 @@ class _CashTabState extends State<CashTab> {
               final isRdn = a.accountType == AccountType.rdn;
               final isHangingFlip =
                   a.accountType == AccountType.clearing && bal != 0;
+              final canEdit = store.canEditOwnedRecord(a.ownerUserId);
+              final ownerName = store.resolveAuthorName(
+                createdByName: a.createdByName,
+                createdByUserId: a.createdByUserId,
+                ownerUserId: a.ownerUserId,
+              );
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: NaivesSemanticCard(
@@ -810,12 +873,14 @@ class _CashTabState extends State<CashTab> {
                     horizontal: 11,
                     vertical: 10,
                   ),
-                  onTap: () => showAccountCrudSheet(
-                    context,
-                    store: store,
-                    onToast: onToast,
-                    editing: a,
-                  ),
+                  onTap: () => canEdit
+                      ? showAccountCrudSheet(
+                          context,
+                          store: store,
+                          onToast: onToast,
+                          editing: a,
+                        )
+                      : onToast(store.partnerReadOnlyMessage),
                   child: Row(
                     children: [
                       _IconBadge(
@@ -842,6 +907,7 @@ class _CashTabState extends State<CashTab> {
                             const SizedBox(height: 3),
                             Wrap(
                               spacing: 5,
+                              runSpacing: 3,
                               children: [
                                 NaivesPill(text: a.institution),
                                 if (isHangingFlip)
@@ -849,6 +915,12 @@ class _CashTabState extends State<CashTab> {
                                     text: 'Hanging Transfer!',
                                     color: c.vermilion,
                                     background: c.vermilionBg,
+                                  ),
+                                if (!canEdit && ownerName.isNotEmpty)
+                                  NaivesPill(
+                                    text: 'View only • $ownerName',
+                                    color: c.sakura,
+                                    background: c.sakuraBg,
                                   ),
                               ],
                             ),
@@ -867,23 +939,25 @@ class _CashTabState extends State<CashTab> {
                               fontWeight: FontWeight.w800,
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          GestureDetector(
-                            onTap: () => showReconcileSheet(
-                              context,
-                              store: store,
-                              accountId: a.id,
-                              onToast: onToast,
-                            ),
-                            child: Text(
-                              'Reconcile',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                color: c.sage,
+                          if (canEdit) ...[
+                            const SizedBox(height: 2),
+                            GestureDetector(
+                              onTap: () => showReconcileSheet(
+                                context,
+                                store: store,
+                                accountId: a.id,
+                                onToast: onToast,
+                              ),
+                              child: Text(
+                                'Reconcile',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: c.sage,
+                                ),
                               ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ],
@@ -931,16 +1005,24 @@ class _CashTabState extends State<CashTab> {
             ...store.visibleCicilanPlans.map((ci) {
               final rem = ci.remainingPrincipalIdr;
               final pct = (ci.paidMonths / ci.totalMonths).clamp(0.0, 1.0);
+              final canEditCi = store.canEditOwnedRecord(ci.ownerUserId);
+              final ownerName = store.resolveAuthorName(
+                createdByName: '',
+                createdByUserId: ci.ownerUserId,
+                ownerUserId: ci.ownerUserId,
+              );
               return Padding(
                 padding: const EdgeInsets.only(bottom: 9),
                 child: NaivesSemanticCard(
                   stripColor: c.indigo,
-                  onTap: () => showCicilanCrudSheet(
-                    context,
-                    store: store,
-                    onToast: onToast,
-                    editing: ci,
-                  ),
+                  onTap: () => canEditCi
+                      ? showCicilanCrudSheet(
+                          context,
+                          store: store,
+                          onToast: onToast,
+                          editing: ci,
+                        )
+                      : onToast(store.partnerReadOnlyMessage),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -959,6 +1041,14 @@ class _CashTabState extends State<CashTab> {
                             ),
                           ),
                           const SizedBox(width: 6),
+                          if (!canEditCi && ownerName.isNotEmpty) ...[
+                            NaivesPill(
+                              text: 'View only • $ownerName',
+                              color: c.sakura,
+                              background: c.sakuraBg,
+                            ),
+                            const SizedBox(width: 5),
+                          ],
                           NaivesPill(
                             text: '${ci.paidMonths}/${ci.totalMonths} mo',
                           ),
@@ -1001,7 +1091,7 @@ class _CashTabState extends State<CashTab> {
                               ],
                             ),
                           ),
-                          if (ci.paidMonths > 0) ...[
+                          if (canEditCi && ci.paidMonths > 0) ...[
                             _SmallChipBtn(
                               label: 'Atomic Undo',
                               onTap: () async {
@@ -1014,7 +1104,9 @@ class _CashTabState extends State<CashTab> {
                             ),
                             const SizedBox(width: 5),
                           ],
-                          if (!ci.isPaidOff && ci.paidMonths < ci.totalMonths)
+                          if (canEditCi &&
+                              !ci.isPaidOff &&
+                              ci.paidMonths < ci.totalMonths)
                             _SmallChipBtn(
                               label: 'Post Bill',
                               accent: c.sage,
@@ -1028,7 +1120,8 @@ class _CashTabState extends State<CashTab> {
                                 }
                               },
                             )
-                          else
+                          else if (ci.isPaidOff ||
+                              ci.paidMonths >= ci.totalMonths)
                             NaivesPill(
                               text: 'Paid Off',
                               color: c.sage,
@@ -1045,10 +1138,12 @@ class _CashTabState extends State<CashTab> {
             // Searchable & Filterable Ledger
             _LedgerSubView(
               store: store,
-              onEditTx: (tx) => onOpenQuickRecord(
-                presetType: tx.txType,
-                editing: tx,
-              ),
+              onEditTx: (tx) => store.canEditTransaction(tx)
+                  ? onOpenQuickRecord(
+                      presetType: tx.txType,
+                      editing: tx,
+                    )
+                  : onToast(store.partnerReadOnlyMessage),
             ),
           ],
         ],
@@ -1066,18 +1161,26 @@ class _CashTabState extends State<CashTab> {
     bool isReserve = false,
   }) {
     final c = NaivesColors.of(context);
+    final canEdit = store.canEditOwnedRecord(account.ownerUserId);
+    final ownerName = store.resolveAuthorName(
+      createdByName: account.createdByName,
+      createdByUserId: account.createdByUserId,
+      ownerUserId: account.ownerUserId,
+    );
     final iconData = account.accountType == AccountType.ewallet
         ? Icons.smartphone_rounded
         : account.accountType == AccountType.cash
             ? Icons.payments_outlined
             : Icons.account_balance_rounded;
     return InkWell(
-      onTap: () => showAccountCrudSheet(
-        context,
-        store: store,
-        onToast: onToast,
-        editing: account,
-      ),
+      onTap: () => canEdit
+          ? showAccountCrudSheet(
+              context,
+              store: store,
+              onToast: onToast,
+              editing: account,
+            )
+          : onToast(store.partnerReadOnlyMessage),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
         child: Row(
@@ -1133,6 +1236,12 @@ class _CashTabState extends State<CashTab> {
                                 ? c.indigoBg
                                 : c.elevated,
                       ),
+                      if (!canEdit && ownerName.isNotEmpty)
+                        NaivesPill(
+                          text: 'View only • $ownerName',
+                          color: c.sakura,
+                          background: c.sakuraBg,
+                        ),
                       Text(
                         'Chk ${account.lastReconciledAt ?? '—'}',
                         style: TextStyle(fontSize: 9.5, color: c.ink2),
@@ -1154,62 +1263,68 @@ class _CashTabState extends State<CashTab> {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
-                const SizedBox(height: 2),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!account.isPoolMaster) ...[
-                      GestureDetector(
-                        onTap: () async {
-                          final next = !account.isInCashPool;
-                          await store.toggleAccountPoolMembership(
-                            account,
-                            next,
-                          );
-                          onToast(
-                            next
-                                ? 'Added ${account.name} to Main Cash Pool'
-                                : 'Moved ${account.name} to Protected Reserves',
-                            onUndo: () => store.toggleAccountPoolMembership(
+                if (canEdit) ...[
+                  const SizedBox(height: 2),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!account.isPoolMaster) ...[
+                        GestureDetector(
+                          onTap: () async {
+                            final next = !account.isInCashPool;
+                            await store.toggleAccountPoolMembership(
                               account,
-                              !next,
+                              next,
+                            );
+                            onToast(
+                              next
+                                  ? 'Added ${account.name} to Main Cash Pool'
+                                  : 'Moved ${account.name} to Protected Reserves',
+                              onUndo: () => store.toggleAccountPoolMembership(
+                                account,
+                                !next,
+                              ),
+                            );
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.only(
+                              right: 8,
+                              top: 2,
+                              bottom: 2,
                             ),
-                          );
-                        },
+                            child: Text(
+                              isReserve ? '+ Pool' : 'Reserve',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: c.indigo,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      GestureDetector(
+                        onTap: () => showReconcileSheet(
+                          context,
+                          store: store,
+                          accountId: account.id,
+                          onToast: onToast,
+                        ),
                         child: Padding(
-                          padding: const EdgeInsets.only(right: 8, top: 2, bottom: 2),
+                          padding: const EdgeInsets.symmetric(vertical: 2),
                           child: Text(
-                            isReserve ? '+ Pool' : 'Reserve',
+                            'Reconcile',
                             style: TextStyle(
-                              fontSize: 10,
+                              fontSize: 10.5,
                               fontWeight: FontWeight.w700,
-                              color: c.indigo,
+                              color: c.sage,
                             ),
                           ),
                         ),
                       ),
                     ],
-                    GestureDetector(
-                      onTap: () => showReconcileSheet(
-                        context,
-                        store: store,
-                        accountId: account.id,
-                        onToast: onToast,
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Text(
-                          'Reconcile',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            color: c.sage,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ],
             ),
           ],

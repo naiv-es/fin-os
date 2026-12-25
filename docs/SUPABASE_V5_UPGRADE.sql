@@ -19,7 +19,7 @@
 --        - portfolio_activities: tax_native, linked_tx_id, activity_type (+ 'SPLIT')
 --   3. RPC upgrades:
 --        - public.reset_household_ledger(text) (FK-safe wipe incl. 3 new tables)
---        - public.health_ping() (adds schema_version: 51 for rolling APK/PWA upgrades)
+--        - public.health_ping() (adds schema_version: 55 for rolling APK/PWA upgrades)
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -305,6 +305,57 @@ begin
   end loop;
 end $$;
 
+-- Enforce strict owner-only INSERT/UPDATE on all 11 owned ledger/asset/loan/goal
+-- tables, while keeping collaborative `categories` and `monthly_closings` editable
+-- (including INSERT ... ON CONFLICT DO UPDATE) by shared household members.
+do $$
+declare
+  tbl text;
+  all_sync_tables text[] := array[
+    'categories',
+    'accounts',
+    'fixed_assets',
+    'loan_payables',
+    'savings_goals',
+    'cicilan_plans',
+    'transactions',
+    'transaction_splits',
+    'recurring_rules',
+    'portfolio_holdings',
+    'portfolio_activities',
+    'reconciliation_logs',
+    'monthly_closings'
+  ];
+begin
+  foreach tbl in array all_sync_tables loop
+    execute format('drop policy if exists "%s_rls_insert" on public.%I;', tbl, tbl);
+    if tbl in ('categories', 'monthly_closings') then
+      execute format(
+        'create policy "%s_rls_insert" on public.%I for insert with check (public.is_household_member(household_id) and (owner_user_id = auth.uid() or (visibility = ''shared'' and public.is_user_in_household(household_id, owner_user_id))));',
+        tbl, tbl
+      );
+    else
+      execute format(
+        'create policy "%s_rls_insert" on public.%I for insert with check (public.is_household_member(household_id) and owner_user_id = auth.uid());',
+        tbl, tbl
+      );
+    end if;
+
+    execute format('drop policy if exists "%s_rls_update" on public.%I;', tbl, tbl);
+    if tbl in ('categories', 'monthly_closings') then
+      execute format(
+        'create policy "%s_rls_update" on public.%I for update using (public.is_household_member(household_id) and (owner_user_id = auth.uid() or visibility = ''shared'')) with check (public.is_household_member(household_id) and (owner_user_id = auth.uid() or visibility = ''shared''));',
+        tbl, tbl
+      );
+    else
+      execute format(
+        'create policy "%s_rls_update" on public.%I for update using (public.is_household_member(household_id) and owner_user_id = auth.uid()) with check (public.is_household_member(household_id) and owner_user_id = auth.uid());',
+        tbl, tbl
+      );
+    end if;
+  end loop;
+end $$;
+
 -- Strictly SELECT, INSERT, UPDATE only (soft-delete tombstones; zero client DELETE grant)
 grant select, insert, update on table
   public.fixed_assets,
@@ -313,7 +364,7 @@ grant select, insert, update on table
 to authenticated;
 
 -- ----------------------------------------------------------------------------
--- 4. RPC Upgrades (reset_household_ledger + health_ping schema_version = 51)
+-- 4. RPC Upgrades (reset_household_ledger + health_ping schema_version = 55)
 -- ----------------------------------------------------------------------------
 drop function if exists public.reset_household_ledger(text);
 create or replace function public.reset_household_ledger(
@@ -381,7 +432,7 @@ as $$
     'ok', true,
     'ts', now(),
     'server_now_ms', floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
-    'schema_version', 51
+    'schema_version', 55
   );
 $$;
 

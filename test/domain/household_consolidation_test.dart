@@ -562,30 +562,41 @@ void main() {
       );
     });
 
-    test('web/index.html, web/manifest.json, and mascot PNG icons meet iPhone 16 PWA spec',
+    test('web/index.html, web/manifest.json, web/_headers, and mascot PNG icons meet v5.5.0 iPhone 16 fullscreen PWA spec',
         () {
       final indexHtml = File('web/index.html').readAsStringSync();
       expect(indexHtml, contains('name="apple-mobile-web-app-capable" content="yes"'));
-      // Deprecated black-translucent must NOT be set on iOS 26/27 (causes ~60pt bottom chin gap).
       expect(
         indexHtml,
-        isNot(contains('name="apple-mobile-web-app-status-bar-style"')),
+        contains(
+          'name="apple-mobile-web-app-status-bar-style" content="black-translucent"',
+        ),
       );
       expect(indexHtml, contains('viewport-fit=cover'));
       expect(indexHtml, contains('rel="apple-touch-icon"'));
       expect(indexHtml, contains('icons/apple-touch-icon.png'));
       expect(indexHtml, contains('font-size: 16px !important'));
       expect(indexHtml, contains('__naivesSetWebTheme'));
+      expect(indexHtml, contains('__naivesIosSafeAreaInsets'));
       expect(indexHtml, contains('id="ios-status-bar-tint"'));
-      expect(indexHtml, contains('height: 100dvh;'));
+      expect(indexHtml, contains('height: 100vh'));
+      expect(indexHtml, isNot(contains('height: 100dvh;')));
 
       final manifest =
           jsonDecode(File('web/manifest.json').readAsStringSync())
               as Map<String, dynamic>;
       expect(manifest['name'], 'naives accountant');
       expect(manifest['display'], 'standalone');
-      expect(manifest['background_color'], '#0C0E11');
+      expect(manifest['start_url'], '/');
+      expect(manifest['scope'], '/');
+      expect(manifest['background_color'], '#15181E');
       expect(manifest['theme_color'], '#15181E');
+
+      final headers = File('web/_headers').readAsStringSync();
+      expect(headers, contains('Cache-Control: no-cache, no-store, must-revalidate'));
+      expect(headers, contains('/index.html'));
+      expect(headers, contains('/main.dart.js'));
+      expect(headers, contains('/version.json'));
 
       for (final iconPath in const [
         'web/icons/apple-touch-icon.png',

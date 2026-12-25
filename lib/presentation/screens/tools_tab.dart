@@ -12,6 +12,8 @@ import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
 import '../theme/naives_typography.dart';
+import '../theme/web_safe_area.dart';
+import '../widgets/household_lens_switcher.dart';
 import '../widgets/household_sync_card.dart';
 import '../widgets/kakeibo_pickers.dart';
 import '../widgets/naives_wordmark.dart';
@@ -80,6 +82,15 @@ class _ToolsTabState extends State<ToolsTab> {
             selectedIndex: sub.clamp(0, 2),
             onChanged: st.setToolsSub,
           ),
+          if (st.isReadOnlyPartnerView) ...[
+            const SizedBox(height: 10),
+            PartnerReadOnlyBanner(
+              partnerName: st.identity.partnerName,
+              selfName: st.identity.selfName,
+              onSwitchToMe: () => st.setLens(HouseholdLens.me),
+              onSwitchToHousehold: () => st.setLens(HouseholdLens.household),
+            ),
+          ],
           const SizedBox(height: 12),
           if (sub == 0) _buildCloseSub(context),
           if (sub == 1) _buildImportSub(context),
@@ -271,18 +282,24 @@ class _ToolsTabState extends State<ToolsTab> {
               ),
               _CloseStepRow(
                 label:
-                    '2. Recurring Bills Posted (${st.snapshot.recurringRules.length - unpostedRec.length}/${st.snapshot.recurringRules.length})',
+                    '2. Recurring Bills Posted (${st.visibleRecurringRules.length - unpostedRec.length}/${st.visibleRecurringRules.length})',
                 trailing: unpostedRec.isNotEmpty
-                    ? _ActionChip(
-                        label: 'Post ${unpostedRec.length} Due',
-                        accent: c.sage,
-                        onTap: () async {
-                          final posted = await st.postAllDueRecurring();
-                          widget.onToast(
-                            'Posted ${posted.length} due recurring bill(s)',
-                          );
-                        },
-                      )
+                    ? (st.isReadOnlyPartnerView
+                        ? NaivesPill(
+                            text: 'Read-only',
+                            color: c.sakura,
+                            background: c.sakuraBg,
+                          )
+                        : _ActionChip(
+                            label: 'Post ${unpostedRec.length} Due',
+                            accent: c.sage,
+                            onTap: () async {
+                              final posted = await st.postAllDueRecurring();
+                              widget.onToast(
+                                'Posted ${posted.length} due recurring bill(s)',
+                              );
+                            },
+                          ))
                     : NaivesPill(
                         text: 'Done',
                         color: c.sage,
@@ -313,19 +330,25 @@ class _ToolsTabState extends State<ToolsTab> {
               ),
               _CloseStepRow(
                 label: '5. Lock Period & Stamp Snapshot',
-                trailing: _ActionChip(
-                  label: isLocked ? 'Unlock Period' : 'Close & Lock',
-                  accent: isLocked ? c.ochre : c.sage,
-                  onTap: () async {
-                    await st.toggleLockMonth(st.selectedYm);
-                    final nowLocked = st.isPeriodLocked(st.selectedYm);
-                    widget.onToast(
-                      nowLocked
-                          ? 'Closed & locked ${WibClock.formatMonthLabel(st.selectedYm)} (Grade ${comp.grade})'
-                          : 'Unlocked ${WibClock.formatMonthLabel(st.selectedYm)}',
-                    );
-                  },
-                ),
+                trailing: st.isReadOnlyPartnerView
+                    ? NaivesPill(
+                        text: 'Switch to Household',
+                        color: c.sakura,
+                        background: c.sakuraBg,
+                      )
+                    : _ActionChip(
+                        label: isLocked ? 'Unlock Period' : 'Close & Lock',
+                        accent: isLocked ? c.ochre : c.sage,
+                        onTap: () async {
+                          await st.toggleLockMonth(st.selectedYm);
+                          final nowLocked = st.isPeriodLocked(st.selectedYm);
+                          widget.onToast(
+                            nowLocked
+                                ? 'Closed & locked ${WibClock.formatMonthLabel(st.selectedYm)} (Grade ${comp.grade})'
+                                : 'Unlocked ${WibClock.formatMonthLabel(st.selectedYm)}',
+                          );
+                        },
+                      ),
               ),
             ],
           ),
@@ -513,7 +536,7 @@ class _ToolsTabState extends State<ToolsTab> {
     final c = NaivesColors.of(context);
     final st = widget.store;
     final pending = st.activePendingCaptures;
-    final activeAccs = st.snapshot.accounts
+    final activeAccs = st.writableAccounts
         .where((a) => !a.isArchived && a.accountType != AccountType.fixedAsset)
         .toList();
     if (!activeAccs.any((a) => a.id == _csvAccId) && activeAccs.isNotEmpty) {
@@ -609,6 +632,10 @@ class _ToolsTabState extends State<ToolsTab> {
                                   height: 36,
                                   child: ElevatedButton(
                                     onPressed: () async {
+                                      if (st.isReadOnlyPartnerView) {
+                                        widget.onToast(st.partnerReadOnlyMessage);
+                                        return;
+                                      }
                                       final tx =
                                           await st.approvePendingCapture(p.id);
                                       if (tx != null) {
@@ -646,6 +673,10 @@ class _ToolsTabState extends State<ToolsTab> {
                                   height: 36,
                                   child: OutlinedButton(
                                     onPressed: () async {
+                                      if (st.isReadOnlyPartnerView) {
+                                        widget.onToast(st.partnerReadOnlyMessage);
+                                        return;
+                                      }
                                       await st.dismissPendingCapture(p.id);
                                       widget.onToast(
                                         'Dismissed pending capture',
@@ -715,9 +746,13 @@ class _ToolsTabState extends State<ToolsTab> {
                 children: [
                   Expanded(
                     child: ElevatedButton.icon(
-                      onPressed: () => widget.onOpenQuickRecord(
-                        presetType: TxType.expense,
-                      ),
+                      onPressed: () {
+                        if (st.isReadOnlyPartnerView) {
+                          widget.onToast(st.partnerReadOnlyMessage);
+                          return;
+                        }
+                        widget.onOpenQuickRecord(presetType: TxType.expense);
+                      },
                       style: ElevatedButton.styleFrom(
                         backgroundColor: c.sage,
                         foregroundColor: c.onPrimary,
@@ -740,6 +775,10 @@ class _ToolsTabState extends State<ToolsTab> {
                   Expanded(
                     child: OutlinedButton(
                       onPressed: () async {
+                        if (st.isReadOnlyPartnerView) {
+                          widget.onToast(st.partnerReadOnlyMessage);
+                          return;
+                        }
                         final merged = await st.simulateTwinBriAlert();
                         if (merged != null) {
                           widget.onToast(
@@ -810,6 +849,10 @@ class _ToolsTabState extends State<ToolsTab> {
                 height: 44,
                 child: ElevatedButton(
                   onPressed: () async {
+                    if (st.isReadOnlyPartnerView) {
+                      widget.onToast(st.partnerReadOnlyMessage);
+                      return;
+                    }
                     final res = await st.importBankCsv(
                       rawCsv: _csvCtrl.text,
                       accountId: _csvAccId,
@@ -1302,6 +1345,55 @@ class _ToolsTabState extends State<ToolsTab> {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 12),
+        Builder(
+          builder: (ctx) {
+            final insets = readWebSafeAreaInsets();
+            final mediaSize = MediaQuery.sizeOf(ctx);
+            final modeLabel = !kIsWeb
+                ? 'Native Mobile App'
+                : (insets.isIosStandalone ? 'iOS Standalone PWA' : 'Web Browser');
+            final diagLine = kIsWeb
+                ? 'Web PWA: $modeLabel • Viewport ${insets.innerW}×${insets.innerH} (Screen ${insets.screenH}) • SafeArea T${insets.top.round()}/B${insets.bottom.round()}'
+                : '$modeLabel • Viewport ${mediaSize.width.round()}×${mediaSize.height.round()}';
+            return NaivesSemanticCard(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Build & Diagnostics',
+                    style: NaivesTypography.uiText(
+                      ctx,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: c.ink2,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    'Version: v5.5.0+550 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
+                    style: NaivesTypography.money(
+                      ctx,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: c.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    diagLine,
+                    style: NaivesTypography.uiText(
+                      ctx,
+                      fontSize: 10,
+                      color: c.ink3,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       ],
     );

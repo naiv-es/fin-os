@@ -372,3 +372,67 @@ class SyncConflictResolver {
     return true;
   }
 }
+
+/// Pure-Dart Household Write Isolation Policy:
+/// - Partner lens (`HouseholdLens.partner`) is strictly Read-Only.
+/// - Neither spouse can write, edit, delete, reconcile, or debit on the other's behalf.
+/// - Both spouses can create new entries in `Me` or `Household` (always owned by themselves).
+/// - Offline single-user mode (`currentUserId == null`) and legacy unowned local rows
+///   (`recordOwnerUserId == null`) remain writable.
+class HouseholdAccessPolicy {
+  HouseholdAccessPolicy._();
+
+  static bool isPartnerReadOnlyLens(HouseholdLens lens) =>
+      lens == HouseholdLens.partner;
+
+  static bool isOwnedByUser({
+    required String? recordOwnerUserId,
+    required String? currentUserId,
+  }) {
+    final me = currentUserId?.trim() ?? '';
+    if (me.isEmpty) return true;
+    final owner = recordOwnerUserId?.trim() ?? '';
+    if (owner.isEmpty) return true;
+    return owner == me;
+  }
+
+  static bool canMutateOwnedRecord({
+    required HouseholdLens activeLens,
+    required String? recordOwnerUserId,
+    required String? currentUserId,
+  }) {
+    if (isPartnerReadOnlyLens(activeLens)) return false;
+    return isOwnedByUser(
+      recordOwnerUserId: recordOwnerUserId,
+      currentUserId: currentUserId,
+    );
+  }
+
+  static bool canUseAsFundingAccount({
+    required Account account,
+    required String? currentUserId,
+  }) =>
+      isOwnedByUser(
+        recordOwnerUserId: account.ownerUserId,
+        currentUserId: currentUserId,
+      );
+
+  static bool canUseAsDestinationAccount({
+    required Account account,
+    required TxType txType,
+    required String? currentUserId,
+  }) {
+    if (txType == TxType.spouseTransfer) return true;
+    return isOwnedByUser(
+      recordOwnerUserId: account.ownerUserId,
+      currentUserId: currentUserId,
+    );
+  }
+
+  static bool canCreateInLens(HouseholdLens activeLens) =>
+      activeLens != HouseholdLens.partner;
+
+  static bool canCloseOrSnapshotInLens(HouseholdLens activeLens) =>
+      activeLens == HouseholdLens.household;
+}
+

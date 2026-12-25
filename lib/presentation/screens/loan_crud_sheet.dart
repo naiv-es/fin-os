@@ -19,6 +19,14 @@ Future<void> showLoanPayableCrudSheet(
   required ToastCallback onToast,
   LoanPayable? editing,
 }) {
+  if (editing == null && store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  if (editing != null && !store.canEditOwnedRecord(editing.ownerUserId)) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,

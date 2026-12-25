@@ -377,18 +377,18 @@ jobs:
             fi
           done
 
-          # iPhone 16 Safari PWA compliance checks (iOS 26/27 fullscreen without black-translucent chin gap).
-          for marker in "apple-mobile-web-app-capable" "viewport-fit=cover" "apple-touch-icon.png" "font-size: 16px" "__naivesSetWebTheme" "ios-status-bar-tint"; do
+          # iPhone 16 Safari standalone fullscreen PWA compliance checks (v5.5.0).
+          for marker in "apple-mobile-web-app-capable" "apple-mobile-web-app-status-bar-style" "black-translucent" "viewport-fit=cover" "apple-touch-icon.png" "font-size: 16px" "__naivesSetWebTheme" "__naivesIosSafeAreaInsets" "ios-status-bar-tint" "height: 100vh"; do
             if ! grep -q "${marker}" build/web/index.html; then
               echo "::error::iPhone 16 Safari PWA marker missing in build/web/index.html: ${marker}"
               exit 1
             fi
           done
-          if grep -q 'name="apple-mobile-web-app-status-bar-style"' build/web/index.html; then
-            echo "::error::Deprecated apple-mobile-web-app-status-bar-style meta tag causes iOS 26/27 bottom chin gap"
+          if grep -q 'height: 100dvh;' build/web/index.html; then
+            echo "::error::Legacy height: 100dvh; breaks iOS standalone PWA cold-start fullscreen height"
             exit 1
           fi
-          jq -e '.display == "standalone"' build/web/manifest.json >/dev/null
+          jq -e '.display == "standalone" and .start_url == "/"' build/web/manifest.json >/dev/null
 
           # Confirm version.json matches BUILD_NAME & BUILD_NUMBER.
           VER_NAME="$(jq -r '.version' build/web/version.json)"
@@ -471,13 +471,17 @@ jobs:
           LAST_CT=""
           LAST_CODE=""
           for attempt in 1 2 3 4 5 6 7 8; do
+            CHECK_URL="${DEPLOY_URL}/version.json"
+            if (( attempt > 2 )); then
+              CHECK_URL="${DEPLOY_URL}/version.json?cb=${attempt}_$(date +%s)"
+            fi
             RESP_META="$(curl --silent --show-error --location \
               --max-time 20 \
               -H "Cache-Control: no-cache" \
               -H "Accept: application/json" \
               --output /tmp/pwa_smoke_body \
               --write-out '%{http_code}|%{content_type}' \
-              "${DEPLOY_URL}/version.json?cb=${attempt}_$(date +%s)" || echo '000|error')"
+              "${CHECK_URL}" || echo '000|error')"
             LAST_CODE="${RESP_META%%|*}"
             LAST_CT="${RESP_META#*|}"
             if [[ "${LAST_CODE}" == "200" ]] && jq -e '.version and .build_number' /tmp/pwa_smoke_body >/dev/null 2>&1; then
@@ -489,7 +493,7 @@ jobs:
               fi
               echo "Attempt ${attempt}: remote version.json=${REMOTE_VER}+${REMOTE_NUM} (waiting for ${BUILD_NAME}+${BUILD_NUMBER})..."
             else
-              echo "Attempt ${attempt}: /version.json returned HTTP ${LAST_CODE} (${LAST_CT}); retrying..."
+              echo "Attempt ${attempt}: ${CHECK_URL} returned HTTP ${LAST_CODE} (${LAST_CT}); retrying..."
             fi
             sleep 5
           done
@@ -581,7 +585,7 @@ jobs:
           - **Install:** Open in Safari → Share → **Add to Home Screen** → sign into Household.
 
           ### Supabase Backend Requirement
-          - Confirm \`docs/SUPABASE_V5_UPGRADE.sql\` has been applied so \`public.health_ping()\` reports \`schema_version >= 51\`.
+          - Confirm \`docs/SUPABASE_V5_UPGRADE.sql\` has been re-applied so \`public.health_ping()\` reports \`schema_version >= 55\` (activates strict server-side write-isolation RLS).
           - Sync safely defers \`fixed_assets\`, \`loan_payables\`, \`savings_goals\`, \`loan_payment\`, \`asset_purchase\`, and \`SPLIT\` rows locally if the cloud DB is still pre-v5.1.
           EOF
 

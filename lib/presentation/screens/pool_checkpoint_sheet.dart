@@ -19,6 +19,10 @@ Future<void> showPoolCheckpointSheet(
   required NaivesStore store,
   required ToastCallback onToast,
 }) {
+  if (store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future<void>.value();
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -52,15 +56,24 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
   int _modeIndex = 0; // 0 = Combined Total, 1 = Per-Bank Sum
   bool _saving = false;
 
+  int get _ownBookTotal {
+    final positions = widget.store.computed.positions;
+    var total = 0;
+    for (final a in widget.store.ownPooledAccounts) {
+      total += positions[a.id]?.balanceIdr ?? 0;
+    }
+    return total;
+  }
+
   @override
   void initState() {
     super.initState();
-    final bookTotal = widget.store.computed.pooledCashIdr;
+    final bookTotal = _ownBookTotal;
     _combinedCtrl = TextEditingController(
       text: IdrFormatters.formatSignedInt(bookTotal),
     );
-    // Exclude virtual `isPoolMaster` delta account so users only enter real bank/wallet totals.
-    _realPooledAccounts = widget.store.visiblePooledAccounts
+    // Exclude virtual `isPoolMaster` delta account and partner-owned accounts.
+    _realPooledAccounts = widget.store.ownPooledAccounts
         .where((a) => !a.isPoolMaster)
         .toList();
     final positions = widget.store.computed.positions;
@@ -107,7 +120,7 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
   @override
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
-    final bookTotal = widget.store.computed.pooledCashIdr;
+    final bookTotal = _ownBookTotal;
     final actualTotal = _actualTotalPoolIdr;
     final drift = actualTotal - bookTotal;
     final isZeroDrift = drift == 0;
@@ -166,7 +179,7 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Enter your real combined pooled cash (or per-bank balances). Any net gap posts one audited drift entry.',
+                        "Reconciling ${widget.store.effectiveActorName}'s cash pool. Enter your real combined pooled cash (or per-bank balances).",
                         style: NaivesTypography.uiText(
                           context,
                           fontSize: 11,
@@ -282,10 +295,10 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                         ),
                       ),
                     ] else ...[
-                      if ((widget.store.activePoolMaster != null
+                      if ((widget.store.ownPoolMaster != null
                               ? (widget.store.computed
                                       .positions[
-                                          widget.store.activePoolMaster!.id]
+                                          widget.store.ownPoolMaster!.id]
                                       ?.balanceIdr ??
                                   0)
                               : 0) !=
@@ -304,7 +317,7 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                             ),
                           ),
                           child: Text(
-                            'Main Cash Pool unallocated delta: ${IdrFormatters.formatRp(widget.store.computed.positions[widget.store.activePoolMaster!.id]?.balanceIdr ?? 0)}. Enter each bank\'s real current balance below to compare their sum against Book Pool.',
+                            'Main Cash Pool unallocated delta: ${IdrFormatters.formatRp(widget.store.computed.positions[widget.store.ownPoolMaster!.id]?.balanceIdr ?? 0)}. Enter each bank\'s real current balance below to compare their sum against Book Pool.',
                             style: TextStyle(
                               fontSize: 10.5,
                               color: c.ochre,
@@ -444,7 +457,7 @@ class _PoolCheckpointSheetBodyState extends State<_PoolCheckpointSheetBody> {
                             setState(() => _saving = true);
                             try {
                               final poolMaster =
-                                  widget.store.activePoolMaster ??
+                                  widget.store.ownPoolMaster ??
                                       await widget.store
                                           .ensureMainCashPoolAccount();
                               final actualByAcc = _modeIndex == 1

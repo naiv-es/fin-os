@@ -17,6 +17,10 @@ Future<void> showReconcileSheet(
 }) {
   final acc = store.accountById(accountId);
   if (acc == null) return Future.value();
+  if (store.isReadOnlyPartnerView || !store.canEditOwnedRecord(acc.ownerUserId)) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
 
   return showModalBottomSheet<void>(
     context: context,

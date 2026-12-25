@@ -25,7 +25,7 @@ class UpcomingBillItem {
 }
 
 /// Calm daily spending allowance:
-/// `(Net Free Spend Pool − Upcoming Unpaid Bills − Monthly Goal Reserves) ÷ Days Left`.
+/// `min((Net Free Spend Pool − Upcoming Unpaid Bills − Monthly Goal Reserves) ÷ Days Left, optional budget-cap daily)`.
 class SafeToSpendResult {
   const SafeToSpendResult({
     required this.netFreeLiquidCashIdr,
@@ -34,6 +34,9 @@ class SafeToSpendResult {
     required this.spendablePoolIdr,
     required this.daysRemainingInMonth,
     required this.safeToSpendTodayIdr,
+    this.budgetCapRemainingIdr,
+    this.budgetCappedDailyIdr,
+    this.isBudgetCapped = false,
   });
 
   final int netFreeLiquidCashIdr;
@@ -42,6 +45,24 @@ class SafeToSpendResult {
   final int spendablePoolIdr;
   final int daysRemainingInMonth;
   final int safeToSpendTodayIdr;
+  final int? budgetCapRemainingIdr;
+  final int? budgetCappedDailyIdr;
+  final bool isBudgetCapped;
+}
+
+/// Truthful Overview health status replacing the misleading hardcoded alert ribbon.
+class OverviewHealthStatus {
+  const OverviewHealthStatus({
+    required this.isAlert,
+    required this.gradeGlyph,
+    required this.headline,
+    required this.subtitle,
+  });
+
+  final bool isAlert;
+  final String gradeGlyph;
+  final String headline;
+  final String subtitle;
 }
 
 /// Simple 50/30/20 Needs / Wants / Future breakdown for everyday clarity.
@@ -76,6 +97,64 @@ class DailyMasteryEngine {
     final d = (int.tryParse(parts[2]) ?? 1).clamp(1, 31);
     final lastDay = DateTime.utc(y, m + 1, 0).day;
     return math.max(1, lastDay - d + 1);
+  }
+
+  /// Evaluates an accurate, context-aware Overview status banner and grade seal.
+  /// Avoids showing fake `'D'` before payday or blaming CC/Flip when neither is high.
+  static OverviewHealthStatus evaluateOverviewHealth({
+    required LedgerComputation computed,
+    required String actorName,
+    required bool isBudgetOverPace,
+    required String Function(int) formatCompactRp,
+    required String Function(int) formatBpsPercent,
+  }) {
+    final ccHigh = computed.maxCcUtilizationPct >= 60;
+    final flipHanging = computed.flipClearingBalanceIdr != 0;
+    final hasIncome = computed.earnedIncomeIdr > 0;
+    final prePayday = !hasIncome && computed.totalExpenseIdr >= 0;
+    final negativeSurplus = hasIncome && computed.surplusIdr < 0;
+
+    final reasons = <String>[];
+    if (ccHigh) reasons.add('CC util ${computed.maxCcUtilizationPct}%');
+    if (flipHanging) {
+      reasons.add('Flip ${formatCompactRp(computed.flipClearingBalanceIdr)}');
+    }
+    if (negativeSurplus) {
+      reasons.add('Deficit ${formatCompactRp(computed.surplusIdr)}');
+    }
+    if (isBudgetOverPace && !negativeSurplus) {
+      reasons.add('Over core pace');
+    }
+
+    if (reasons.isNotEmpty) {
+      final isHardAlert = ccHigh || flipHanging || negativeSurplus;
+      return OverviewHealthStatus(
+        isAlert: isHardAlert,
+        gradeGlyph: prePayday ? '•' : computed.grade,
+        headline: reasons.first == 'Over core pace'
+            ? 'Spending pace above target'
+            : 'Attention: ${reasons.first}',
+        subtitle: reasons.join(' • '),
+      );
+    }
+
+    if (prePayday) {
+      return OverviewHealthStatus(
+        isAlert: false,
+        gradeGlyph: '•',
+        headline: 'Awaiting income, $actorName.',
+        subtitle:
+            'Tracing ${formatBpsPercent(computed.tracingAccuracyBps)} • ${computed.runwayMonths.toStringAsFixed(1)} mo runway',
+      );
+    }
+
+    return OverviewHealthStatus(
+      isAlert: false,
+      gradeGlyph: computed.grade,
+      headline: 'Good rhythm, $actorName.',
+      subtitle:
+          'Tracing ${formatBpsPercent(computed.tracingAccuracyBps)} • ${computed.runwayMonths.toStringAsFixed(1)} mo runway',
+    );
   }
 
   static List<UpcomingBillItem> buildUpcomingBills({
@@ -139,6 +218,7 @@ class DailyMasteryEngine {
     required Iterable<Transaction> transactions,
     required String periodYm,
     required String todayIso,
+    int? monthlyBudgetCapIdr,
   }) {
     final bills = buildUpcomingBills(
       rules: rules,
@@ -158,7 +238,20 @@ class DailyMasteryEngine {
     // Strictly exclude protected Emergency Reserves (`reserveCashIdr`).
     final spendable =
         computed.netFreePoolCashIdr - unpaidBills - goalReserves;
-    final perDay = (spendable / daysLeft).round();
+    final cashPerDay = (spendable / daysLeft).round();
+
+    int? budgetRem;
+    int? budgetDaily;
+    var capped = false;
+    var effectivePerDay = cashPerDay;
+    if (monthlyBudgetCapIdr != null && monthlyBudgetCapIdr > 0) {
+      budgetRem = monthlyBudgetCapIdr - computed.coreExpenseIdr;
+      budgetDaily = (budgetRem / daysLeft).round();
+      if (budgetDaily < cashPerDay) {
+        effectivePerDay = budgetDaily;
+        capped = true;
+      }
+    }
 
     return SafeToSpendResult(
       netFreeLiquidCashIdr: computed.netFreePoolCashIdr,
@@ -166,7 +259,10 @@ class DailyMasteryEngine {
       monthlyGoalReservesIdr: goalReserves,
       spendablePoolIdr: spendable,
       daysRemainingInMonth: daysLeft,
-      safeToSpendTodayIdr: perDay,
+      safeToSpendTodayIdr: effectivePerDay,
+      budgetCapRemainingIdr: budgetRem,
+      budgetCappedDailyIdr: budgetDaily,
+      isBudgetCapped: capped,
     );
   }
 

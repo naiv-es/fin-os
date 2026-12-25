@@ -30,7 +30,15 @@ Future<void> showQuickRecordSheet(
   String? targetCcId,
   String? targetLoanId,
 }) {
+  if (editing == null && store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
   if (editing != null) {
+    if (!store.canEditTransaction(editing)) {
+      onToast(store.partnerReadOnlyMessage);
+      return Future.value();
+    }
     final ym = editing.txDate.length >= 7
         ? editing.txDate.substring(0, 7)
         : store.selectedYm;
@@ -118,7 +126,11 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     super.initState();
     final st = widget.store;
     final ed = widget.editing;
-    final accounts = st.snapshot.accounts.where((a) => !a.isArchived).toList();
+    final writable =
+        st.writableAccounts.where((a) => !a.isArchived).toList();
+    final accounts = writable.isNotEmpty
+        ? writable
+        : st.snapshot.accounts.where((a) => !a.isArchived).toList();
     final cNow = st.computed;
 
     _mode = ed?.txType ??
@@ -128,7 +140,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     }
 
     final activeLoans =
-        st.visibleLoanPayables.where((l) => !l.isPaidOff).toList();
+        st.payableLoansInCurrentLens.where((l) => !l.isPaidOff).toList();
     _loanId = ed?.linkedLoanId ??
         widget.targetLoanId ??
         (activeLoans.isNotEmpty ? activeLoans.first.id : null);
@@ -142,25 +154,29 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                 : _firstOfType(accounts, AccountType.bank));
     _toAccId = ed?.toAccountId ?? defaultTo;
 
-    final poolMasterId = st.activePoolMaster?.id;
+    final poolMasterId = st.ownPoolMaster?.id;
     final lastUsed = st.lastUsedAccountForMode(_mode);
     final validLastUsed = (lastUsed != null &&
             accounts.any((a) => a.id == lastUsed))
         ? lastUsed
         : null;
-    final firstPooled = st.visiblePooledAccounts.isNotEmpty
-        ? st.visiblePooledAccounts.first.id
-        : null;
+    final firstPooled = st.ownPooledAccounts.isNotEmpty
+        ? st.ownPooledAccounts.first.id
+        : (st.visiblePooledAccounts.isNotEmpty
+            ? st.visiblePooledAccounts.first.id
+            : null);
 
     if (ed != null) {
       _fromAccId = ed.accountId;
     } else if (_mode == TxType.ccPayment && _toAccId != null) {
       final cc = st.accountById(_toAccId!);
-      _fromAccId = cc?.defaultFundingAccountId ??
-          validLastUsed ??
-          poolMasterId ??
-          _firstOfType(accounts, AccountType.bank) ??
-          accounts.first.id;
+      final ccFund = cc?.defaultFundingAccountId;
+      _fromAccId = (ccFund != null && accounts.any((a) => a.id == ccFund))
+          ? ccFund
+          : (validLastUsed ??
+              poolMasterId ??
+              _firstOfType(accounts, AccountType.bank) ??
+              accounts.first.id);
     } else if (_mode == TxType.rdnWithdrawal) {
       _fromAccId = _firstOfType(accounts, AccountType.rdn) ??
           _firstOfType(accounts, AccountType.bank) ??
@@ -224,7 +240,10 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
           categories: st.snapshot.categories,
         );
     _dateIso = ed?.txDate ?? st.clock.todayIso();
-    _scope = ed?.ownerScope ?? OwnerScope.personal;
+    _scope = ed?.ownerScope ??
+        (st.activeLens == HouseholdLens.household
+            ? OwnerScope.household
+            : OwnerScope.personal);
     _visibility = ed?.visibility ?? RecordVisibility.shared;
 
     final selectedLoan = _loanId != null
@@ -300,9 +319,16 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       _mode == TxType.loanPayment;
 
   List<Account> _fromList() {
-    final active = widget.store.snapshot.accounts
+    final writable = widget.store.writableAccounts
         .where((a) => !a.isArchived && a.accountType != AccountType.fixedAsset)
         .toList();
+    final active = writable.isNotEmpty
+        ? writable
+        : widget.store.snapshot.accounts
+            .where(
+              (a) => !a.isArchived && a.accountType != AccountType.fixedAsset,
+            )
+            .toList();
     if (_mode == TxType.ccPayment || _mode == TxType.loanPayment) {
       return active
           .where((a) =>
@@ -319,21 +345,43 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   }
 
   List<Account> _toList() {
-    final active = widget.store.snapshot.accounts
+    final allActive = widget.store.snapshot.accounts
         .where((a) => !a.isArchived && a.accountType != AccountType.fixedAsset)
         .toList();
+    final writable = widget.store.writableAccounts
+        .where((a) => !a.isArchived && a.accountType != AccountType.fixedAsset)
+        .toList();
+    final ownOrFallback = writable.isNotEmpty ? writable : allActive;
+    if (_mode == TxType.spouseTransfer) {
+      final partnerLiquid = allActive
+          .where(
+            (a) =>
+                a.id != _fromAccId &&
+                a.accountType.isLiquid &&
+                !widget.store.isOwnedByCurrentUser(a.ownerUserId),
+          )
+          .toList();
+      if (partnerLiquid.isNotEmpty) return partnerLiquid;
+      return allActive
+          .where((a) => a.id != _fromAccId && a.accountType.isLiquid)
+          .toList();
+    }
     if (_mode == TxType.ccPayment) {
-      return active.where((a) => a.accountType == AccountType.cc).toList();
+      return ownOrFallback
+          .where((a) => a.accountType == AccountType.cc)
+          .toList();
     }
     if (_mode == TxType.investmentFunding) {
-      return active.where((a) => a.accountType == AccountType.rdn).toList();
+      return ownOrFallback
+          .where((a) => a.accountType == AccountType.rdn)
+          .toList();
     }
     if (_mode == TxType.rdnWithdrawal) {
-      return active
+      return ownOrFallback
           .where((a) => a.accountType.isLiquid && a.id != _fromAccId)
           .toList();
     }
-    return active.where((a) => a.id != _fromAccId).toList();
+    return ownOrFallback.where((a) => a.id != _fromAccId).toList();
   }
 
   ({int principal, int interest}) _autoSplitLoan(
@@ -537,7 +585,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       }
 
       if (widget.editing == null) {
-        final activeLoans = widget.store.visibleLoanPayables
+        final activeLoans = widget.store.payableLoansInCurrentLens
             .where((l) => !l.isPaidOff)
             .toList();
         final targetId =
@@ -748,12 +796,19 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         txType: _mode,
         categories: widget.store.snapshot.categories,
       );
-      final active =
-          widget.store.snapshot.accounts.where((a) => !a.isArchived).toList();
-      final poolMasterId = widget.store.activePoolMaster?.id;
-      final firstPooled = widget.store.visiblePooledAccounts.isNotEmpty
-          ? widget.store.visiblePooledAccounts.first.id
-          : null;
+      final writable =
+          widget.store.writableAccounts.where((a) => !a.isArchived).toList();
+      final active = writable.isNotEmpty
+          ? writable
+          : widget.store.snapshot.accounts
+              .where((a) => !a.isArchived)
+              .toList();
+      final poolMasterId = widget.store.ownPoolMaster?.id;
+      final firstPooled = widget.store.ownPooledAccounts.isNotEmpty
+          ? widget.store.ownPooledAccounts.first.id
+          : (widget.store.visiblePooledAccounts.isNotEmpty
+              ? widget.store.visiblePooledAccounts.first.id
+              : null);
       final remembered = widget.store.lastUsedAccountForMode(_mode);
       final validRemembered =
           (remembered != null && active.any((a) => a.id == remembered))
@@ -771,7 +826,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       } else if (_mode == TxType.loanPayment) {
         _principalTouched = false;
         _interestTouched = false;
-        final activeLoans = widget.store.visibleLoanPayables
+        final activeLoans = widget.store.payableLoansInCurrentLens
             .where((l) => !l.isPaidOff)
             .toList();
         _loanId ??= activeLoans.isNotEmpty ? activeLoans.first.id : null;
@@ -864,9 +919,13 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         !cats.any((cat) => cat.id == _catId)) {
       _catId = cats.first.id;
     }
-    final activeLoans =
-        widget.store.visibleLoanPayables.where((l) => !l.isPaidOff).toList();
-    final split2List = widget.store.snapshot.accounts
+    final activeLoans = widget.store.payableLoansInCurrentLens
+        .where((l) => !l.isPaidOff)
+        .toList();
+    final split2Source = widget.store.writableAccounts.isNotEmpty
+        ? widget.store.writableAccounts
+        : widget.store.snapshot.accounts;
+    final split2List = split2Source
         .where((a) =>
             !a.isArchived &&
             a.id != _fromAccId &&
@@ -958,7 +1017,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                                   }
                                   return 'Logged by $creator';
                                 }()
-                              : 'Logging as ${widget.store.effectiveActorName} • WIB ${widget.store.clock.todayIso()}',
+                              : 'Logging as ${widget.store.effectiveActorName} (${_scope == OwnerScope.household ? 'Household' : 'Personal'}) • WIB ${widget.store.clock.todayIso()}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: NaivesTypography.uiText(

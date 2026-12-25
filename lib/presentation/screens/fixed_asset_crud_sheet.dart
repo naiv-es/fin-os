@@ -28,6 +28,14 @@ Future<void> showFixedAssetCrudSheet(
   required ToastCallback onToast,
   FixedAsset? editing,
 }) {
+  if (editing == null && store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  if (editing != null && !store.canEditOwnedRecord(editing.ownerUserId)) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -89,10 +97,10 @@ class _FixedAssetCrudBodyState extends State<_FixedAssetCrudBody> {
     _purchaseDate = ed?.purchaseDate ?? widget.store.clock.todayIso();
     _visibility = ed?.visibility ?? RecordVisibility.shared;
 
-    final accounts = widget.store.visibleAccounts
+    final accounts = widget.store.writableAccounts
         .where((a) => !a.isArchived && (a.accountType.isLiquid || a.accountType == AccountType.cc))
         .toList();
-    _paymentAccountId = widget.store.activePoolMaster?.id ??
+    _paymentAccountId = widget.store.ownPoolMaster?.id ??
         (accounts.isNotEmpty ? accounts.first.id : null);
 
     _nameCtrl = TextEditingController(text: ed?.name ?? '');
@@ -151,7 +159,7 @@ class _FixedAssetCrudBodyState extends State<_FixedAssetCrudBody> {
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
     final ed = widget.editing;
-    final payAccounts = widget.store.visibleAccounts
+    final payAccounts = widget.store.writableAccounts
         .where((a) => !a.isArchived && (a.accountType.isLiquid || a.accountType == AccountType.cc))
         .toList();
     final purchasePrice = IdrFormatters.readFormattedInt(_priceCtrl.text);

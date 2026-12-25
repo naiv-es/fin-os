@@ -23,7 +23,21 @@ Future<void> showTradeLoggerSheet(
   PortfolioHolding? initialHolding,
   PortfolioActivity? editingActivity,
 }) {
-  final holdings = store.visibleHoldings.where((h) => !h.isDeleted).toList();
+  if (store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  if (initialHolding != null &&
+      !store.canEditOwnedRecord(initialHolding.ownerUserId)) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  if (editingActivity != null &&
+      !store.canEditOwnedRecord(editingActivity.ownerUserId)) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  final holdings = store.writableHoldings.where((h) => !h.isDeleted).toList();
   if (holdings.isEmpty) {
     onToast('Add a holding first using + Holding');
     return Future.value();
@@ -102,7 +116,7 @@ class _TradeLoggerSheetBodyState extends State<_TradeLoggerSheetBody> {
         (_type == PortfolioActivityType.buy ||
             _type == PortfolioActivityType.sell);
 
-    final rdns = widget.store.visibleRdnAccounts;
+    final rdns = widget.store.writableRdnAccounts;
     _rdnAccountId = (initial.rdnAccountId != null &&
             rdns.any((a) => a.id == initial.rdnAccountId))
         ? initial.rdnAccountId
@@ -211,7 +225,7 @@ class _TradeLoggerSheetBodyState extends State<_TradeLoggerSheetBody> {
   Widget build(BuildContext context) {
     final c = NaivesColors.of(context);
     final h = _selectedHolding;
-    final rdns = widget.store.visibleRdnAccounts;
+    final rdns = widget.store.writableRdnAccounts;
     final isUsd = h.currency == Currency.usd;
     final fx = isUsd
         ? (IdrFormatters.readFormattedInt(_fxCtrl.text) > 0
@@ -1069,21 +1083,29 @@ Future<void> showHoldingHistorySheet(
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(fontSize: 10.5, color: c.ink2),
                               ),
-                              trailing: IconButton(
-                                icon: Icon(
-                                  Icons.delete_outline_rounded,
-                                  size: 18,
-                                  color: c.vermilion,
-                                ),
-                                onPressed: () async {
-                                  await store
-                                      .deletePortfolioActivityAndReplay(a.id);
-                                  onToast(
-                                    'Removed ${a.activityType.dbValue} & replayed ${h.symbol}',
-                                  );
-                                },
-                              ),
+                              trailing: store.canEditOwnedRecord(h.ownerUserId)
+                                  ? IconButton(
+                                      icon: Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 18,
+                                        color: c.vermilion,
+                                      ),
+                                      onPressed: () async {
+                                        await store
+                                            .deletePortfolioActivityAndReplay(
+                                          a.id,
+                                        );
+                                        onToast(
+                                          'Removed ${a.activityType.dbValue} & replayed ${h.symbol}',
+                                        );
+                                      },
+                                    )
+                                  : null,
                               onTap: () {
+                                if (!store.canEditOwnedRecord(h.ownerUserId)) {
+                                  onToast(store.partnerReadOnlyMessage);
+                                  return;
+                                }
                                 Navigator.of(ctx).pop();
                                 showTradeLoggerSheet(
                                   context,
@@ -1099,47 +1121,56 @@ Future<void> showHoldingHistorySheet(
                       ),
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () {
-                          Navigator.of(ctx).pop();
-                          showHoldingCrudSheet(
-                            context,
-                            store: store,
-                            onToast: onToast,
-                            editing: h,
-                          );
-                        },
-                        child: const Text('Edit Holding'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      flex: 2,
-                      child: ElevatedButton(
-                        onPressed: () {
-                          Navigator.of(ctx).pop();
-                          showTradeLoggerSheet(
-                            context,
-                            store: store,
-                            onToast: onToast,
-                            initialHolding: h,
-                          );
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: c.sage,
-                          foregroundColor: c.onPrimary,
-                        ),
-                        child: const Text(
-                          '+ Log Trade',
-                          style: TextStyle(fontWeight: FontWeight.w800),
+                if (store.canEditOwnedRecord(h.ownerUserId))
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            showHoldingCrudSheet(
+                              context,
+                              store: store,
+                              onToast: onToast,
+                              editing: h,
+                            );
+                          },
+                          child: const Text('Edit Holding'),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: ElevatedButton(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            showTradeLoggerSheet(
+                              context,
+                              store: store,
+                              onToast: onToast,
+                              initialHolding: h,
+                            );
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: c.sage,
+                            foregroundColor: c.onPrimary,
+                          ),
+                          child: const Text(
+                            '+ Log Trade',
+                            style: TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: Icon(Icons.lock_outline_rounded, size: 15, color: c.sakura),
+                    label: Text(
+                      'View only • Owned by ${store.resolveAuthorName(createdByName: h.createdByName, createdByUserId: h.createdByUserId, ownerUserId: h.ownerUserId)}',
                     ),
-                  ],
-                ),
+                  ),
               ],
             ),
           ),
@@ -1155,9 +1186,13 @@ Future<void> showBatchPriceUpdateSheet(
   required NaivesStore store,
   required ToastCallback onToast,
 }) {
-  final holdings = store.visibleHoldings.where((h) => !h.isDeleted).toList();
+  if (store.isReadOnlyPartnerView) {
+    onToast(store.partnerReadOnlyMessage);
+    return Future.value();
+  }
+  final holdings = store.writableHoldings.where((h) => !h.isDeleted).toList();
   if (holdings.isEmpty) {
-    onToast('No holdings to update yet');
+    onToast('No holdings owned by you to update yet');
     return Future.value();
   }
   return showModalBottomSheet<void>(
