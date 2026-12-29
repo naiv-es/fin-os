@@ -117,34 +117,52 @@ class NaivesNotificationService {
         if (acc.accountType != AccountType.cc || acc.isArchived) continue;
         final dueDay = acc.dueDay;
         if (dueDay == null) continue;
-        final stmtDebt = computed.positions[acc.id]?.statementDebtIdr ?? 0;
+        final pos = computed.positions[acc.id];
+        final dueAmt = acc.statementDay != null
+            ? (pos?.billedDueIdr ?? 0)
+            : (pos?.statementDebtIdr ?? 0);
         final baseId = 1000 + ccIndex * 10;
         ccIndex++;
 
-        if (stmtDebt <= 0) {
+        if (dueAmt <= 0) {
           await _plugin.cancel(id: baseId + 0);
           await _plugin.cancel(id: baseId + 2);
           await _plugin.cancel(id: baseId + 5);
           continue;
         }
 
-        // Next due date in Asia/Jakarta.
-        var targetYear = now.year;
-        var targetMonth = now.month;
-        if (now.day > dueDay) {
-          targetMonth++;
-          if (targetMonth > 12) {
-            targetMonth = 1;
-            targetYear++;
+        // Next due date in Asia/Jakarta (prefer exact cycle currentDueDateIso).
+        final isoDue = pos?.currentDueDateIso;
+        final parsedIsoDue =
+            isoDue != null && isoDue.length >= 10 ? DateTime.tryParse(isoDue) : null;
+        final tz.TZDateTime dueDt;
+        if (parsedIsoDue != null) {
+          dueDt = tz.TZDateTime(
+            wib,
+            parsedIsoDue.year,
+            parsedIsoDue.month,
+            parsedIsoDue.day,
+            9,
+            0,
+          );
+        } else {
+          var targetYear = now.year;
+          var targetMonth = now.month;
+          if (now.day > dueDay) {
+            targetMonth++;
+            if (targetMonth > 12) {
+              targetMonth = 1;
+              targetYear++;
+            }
           }
+          final clampedDue = dueDay.clamp(
+            1,
+            WibClock.daysInMonth(
+              '$targetYear-${targetMonth.toString().padLeft(2, '0')}',
+            ),
+          );
+          dueDt = tz.TZDateTime(wib, targetYear, targetMonth, clampedDue, 9, 0);
         }
-        final clampedDue = dueDay.clamp(
-          1,
-          WibClock.daysInMonth(
-            '$targetYear-${targetMonth.toString().padLeft(2, '0')}',
-          ),
-        );
-        final dueDt = tz.TZDateTime(wib, targetYear, targetMonth, clampedDue, 9, 0);
 
         for (final offset in const [5, 2, 0]) {
           final fireDt = dueDt.subtract(Duration(days: offset));
@@ -154,8 +172,9 @@ class NaivesNotificationService {
               title: offset == 0
                   ? '${acc.name} Due Today!'
                   : '${acc.name} due in $offset day(s)',
-              body:
-                  'Statement bill ${IdrFormatters.formatRp(stmtDebt)}. Tap to settle via Pay CC.',
+              body: isoDue != null
+                  ? 'Statement bill ${IdrFormatters.formatRp(dueAmt)} due $isoDue. Tap to settle via Pay CC.'
+                  : 'Statement bill ${IdrFormatters.formatRp(dueAmt)}. Tap to settle via Pay CC.',
               scheduledDate: fireDt,
               notificationDetails: const NotificationDetails(
                 android: AndroidNotificationDetails(

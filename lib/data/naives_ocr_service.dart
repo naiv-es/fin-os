@@ -7,6 +7,18 @@ import '../domain/idr_formatters.dart';
 import '../domain/models.dart';
 import '../domain/wib_clock.dart';
 
+class NaivesReceiptSplitItem {
+  const NaivesReceiptSplitItem({
+    required this.categoryId,
+    required this.amountIdr,
+    required this.label,
+  });
+
+  final String categoryId;
+  final int amountIdr;
+  final String label;
+}
+
 class NaivesParsedReceipt {
   const NaivesParsedReceipt({
     required this.merchant,
@@ -14,6 +26,7 @@ class NaivesParsedReceipt {
     required this.txDateIso,
     required this.categoryId,
     required this.summary,
+    this.suggestedSplits = const [],
   });
 
   final String merchant;
@@ -21,6 +34,7 @@ class NaivesParsedReceipt {
   final String txDateIso;
   final String categoryId;
   final String summary;
+  final List<NaivesReceiptSplitItem> suggestedSplits;
 }
 
 /// BYOK Gemini Vision (`gemini-2.5-flash` default) / OpenAI-compatible Receipt OCR service.
@@ -42,8 +56,13 @@ Extract the Indonesian receipt total as strict JSON with NO markdown fences and 
   "merchant": "store or restaurant name",
   "date_iso": "YYYY-MM-DD",
   "total_amount": 125000,
-  "summary": "short 1-line item summary"
+  "summary": "short 1-line item summary",
+  "splits": [
+    {"category": "Groceries", "amount": 75000, "label": "food items"},
+    {"category": "Household", "amount": 50000, "label": "soap & tissue"}
+  ]
 }
+Include "splits" ONLY when receipt line items span 2 or more distinct spending categories whose integer amounts sum exactly to total_amount; otherwise omit "splits".
 Output exact integer Indonesian Rupiah (no decimals or thousand separators).
 ''';
 
@@ -202,12 +221,81 @@ Output exact integer Indonesian Rupiah (no decimals or thousand separators).
       categories: categories,
     );
 
+    final suggestedSplits = <NaivesReceiptSplitItem>[];
+    final rawSplits = map['splits'];
+    if (rawSplits is List && amountIdr > 0) {
+      final expenseCats = categories
+          .where((c) => !c.isArchived && c.categoryGroup == CategoryGroup.expense)
+          .toList();
+      final parsedItems = <NaivesReceiptSplitItem>[];
+      var valid = true;
+      var sum = 0;
+      for (final raw in rawSplits) {
+        if (raw is! Map) {
+          valid = false;
+          break;
+        }
+        final rawAmt = raw['amount'];
+        final amt = rawAmt is num
+            ? rawAmt.round().abs()
+            : IdrFormatters.parseIndonesianMoney(rawAmt?.toString() ?? '0')
+                .abs();
+        if (amt <= 0) {
+          valid = false;
+          break;
+        }
+        final rawCat = (raw['category'] as String? ?? '').trim();
+        final label = (raw['label'] as String? ?? rawCat).trim();
+        final catNorm = rawCat.toLowerCase();
+        String? resolvedCatId;
+        if (catNorm.isNotEmpty) {
+          for (final c in expenseCats) {
+            if (c.name.toLowerCase() == catNorm ||
+                c.id.toLowerCase() == catNorm) {
+              resolvedCatId = c.id;
+              break;
+            }
+          }
+          if (resolvedCatId == null) {
+            for (final c in expenseCats) {
+              final n = c.name.toLowerCase();
+              if (n.contains(catNorm) || catNorm.contains(n)) {
+                resolvedCatId = c.id;
+                break;
+              }
+            }
+          }
+        }
+        resolvedCatId ??= CsvDedupeEngine.autoCategorize(
+          merchant: '$rawCat $label $merchant',
+          txType: TxType.expense,
+          categories: categories,
+        );
+        sum += amt;
+        parsedItems.add(
+          NaivesReceiptSplitItem(
+            categoryId: resolvedCatId,
+            amountIdr: amt,
+            label: label,
+          ),
+        );
+      }
+      final distinctCats = parsedItems.map((e) => e.categoryId).toSet();
+      if (valid &&
+          parsedItems.length >= 2 &&
+          sum == amountIdr &&
+          distinctCats.length >= 2) {
+        suggestedSplits.addAll(parsedItems);
+      }
+    }
+
     return NaivesParsedReceipt(
       merchant: merchant.isEmpty ? 'Receipt' : merchant,
       amountIdr: amountIdr,
       txDateIso: txDateIso,
       categoryId: categoryId,
       summary: (map['summary'] as String? ?? '').trim(),
+      suggestedSplits: suggestedSplits,
     );
   }
 }

@@ -546,7 +546,32 @@ class _CashTabState extends State<CashTab> {
                                         NaivesPill(
                                           text: 'Stmt ${a.statementDay}',
                                         ),
-                                      if (a.dueDay != null)
+                                      if (a.statementDay != null &&
+                                          p.isStatementOverdue)
+                                        NaivesPill(
+                                          text: 'OVERDUE',
+                                          color: c.vermilion,
+                                          background: c.vermilionBg,
+                                        )
+                                      else if (a.statementDay != null &&
+                                          p.billedDueIdr > 0 &&
+                                          p.currentDueDateIso != null)
+                                        NaivesPill(
+                                          text:
+                                              'Due ${_formatShortIsoDate(p.currentDueDateIso!)}',
+                                          color: c.ochre,
+                                          background: c.ochreBg,
+                                        )
+                                      else if (a.statementDay != null &&
+                                          p.billedDueIdr == 0 &&
+                                          (p.unbilledCycleIdr > 0 ||
+                                              p.cicilanRemainingIdr > 0))
+                                        NaivesPill(
+                                          text: 'Stmt Paid ✓',
+                                          color: c.sage,
+                                          background: c.sageBg,
+                                        )
+                                      else if (a.dueDay != null)
                                         NaivesPill(
                                           text: 'Due ${a.dueDay}',
                                           color: c.ochre,
@@ -630,36 +655,88 @@ class _CashTabState extends State<CashTab> {
                         ),
                       ),
                       const SizedBox(height: 6),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              'Current bill: ${IdrFormatters.formatRp(p.statementDebtIdr, masked: masked)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: NaivesTheme.tabular(
-                                context,
-                                fontSize: 10,
-                                color: c.ink2,
+                      if (a.statementDay != null) ...[
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                p.billedDueIdr > 0
+                                    ? 'Billed due: ${IdrFormatters.formatRp(p.billedDueIdr, masked: masked)}'
+                                    : 'Billed due: ${masked ? 'Rp •••' : 'Rp 0 (Paid)'}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: NaivesTheme.tabular(
+                                  context,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.isStatementOverdue
+                                      ? c.vermilion
+                                      : (p.billedDueIdr > 0 ? c.ochre : c.sage),
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              'Unbilled cicilan: ${IdrFormatters.formatRp(p.cicilanRemainingIdr, masked: masked)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: NaivesTheme.tabular(
-                                context,
-                                fontSize: 10,
-                                color: c.ink2,
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                p.nextStatementDateIso != null
+                                    ? 'Unbilled: ${IdrFormatters.formatCompactRp(p.unbilledCycleIdr, masked: masked)} (Cut ${_formatShortIsoDate(p.nextStatementDateIso!)})'
+                                    : 'Unbilled: ${IdrFormatters.formatCompactRp(p.unbilledCycleIdr, masked: masked)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: NaivesTheme.tabular(
+                                  context,
+                                  fontSize: 10,
+                                  color: c.ink2,
+                                ),
                               ),
+                            ),
+                          ],
+                        ),
+                        if (p.cicilanRemainingIdr > 0) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            'Unbilled cicilan: ${IdrFormatters.formatRp(p.cicilanRemainingIdr, masked: masked)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: NaivesTheme.tabular(
+                              context,
+                              fontSize: 10,
+                              color: c.ink2,
                             ),
                           ),
                         ],
-                      ),
+                      ] else
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                'Current bill: ${IdrFormatters.formatRp(p.statementDebtIdr, masked: masked)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: NaivesTheme.tabular(
+                                  context,
+                                  fontSize: 10,
+                                  color: c.ink2,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Unbilled cicilan: ${IdrFormatters.formatRp(p.cicilanRemainingIdr, masked: masked)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: NaivesTheme.tabular(
+                                  context,
+                                  fontSize: 10,
+                                  color: c.ink2,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                     ],
                   ),
                 ),
@@ -1542,7 +1619,8 @@ List<Widget> _buildLedgerSlivers(
     }
     if (activeFilterAcc != 'all' &&
         t.accountId != activeFilterAcc &&
-        t.toAccountId != activeFilterAcc) {
+        t.toAccountId != activeFilterAcc &&
+        !t.splits.any((sp) => !sp.isDeleted && sp.accountId == activeFilterAcc)) {
       return false;
     }
     if (store.ledgerFilterType == 'untraced') {
@@ -1570,9 +1648,17 @@ List<Widget> _buildLedgerSlivers(
     if (q.isNotEmpty) {
       final catName = store.categoryById(t.categoryId).name.toLowerCase();
       final tag = t.paymentSourceTag?.toLowerCase() ?? '';
+      final matchesSplitCat = t.splits.any(
+        (sp) =>
+            !sp.isDeleted &&
+            sp.categoryId != null &&
+            sp.categoryId!.isNotEmpty &&
+            store.categoryById(sp.categoryId!).name.toLowerCase().contains(q),
+      );
       if (!t.merchant.toLowerCase().contains(q) &&
           !catName.contains(q) &&
-          !tag.contains(q)) {
+          !tag.contains(q) &&
+          !matchesSplitCat) {
         return false;
       }
     }
@@ -2286,11 +2372,31 @@ class _SwipeableLedgerRowWidget extends StatelessWidget {
                                 color: c.indigo,
                                 background: c.indigoBg,
                               ),
-                            if (t.splits.isNotEmpty)
-                              NaivesPill(
-                                text: 'Split',
-                                color: c.indigo,
-                                background: c.indigoBg,
+                            if (t.splits.any((sp) => !sp.isDeleted))
+                              Builder(
+                                builder: (_) {
+                                  final activeSplits =
+                                      t.splits.where((sp) => !sp.isDeleted);
+                                  final distinctCats = {
+                                    for (final sp in activeSplits)
+                                      if (sp.categoryId != null &&
+                                          sp.categoryId!.isNotEmpty)
+                                        sp.categoryId!,
+                                  };
+                                  final distinctAccs = {
+                                    for (final sp in activeSplits) sp.accountId,
+                                  };
+                                  final label = distinctCats.length > 1
+                                      ? 'Split ${distinctCats.length} cats'
+                                      : (distinctAccs.length > 1
+                                          ? 'Split ${distinctAccs.length} accs'
+                                          : 'Split');
+                                  return NaivesPill(
+                                    text: label,
+                                    color: c.indigo,
+                                    background: c.indigoBg,
+                                  );
+                                },
                               ),
                             if (t.paymentSourceTag != null &&
                                 t.paymentSourceTag!.trim().isNotEmpty)
@@ -2322,6 +2428,34 @@ class _SwipeableLedgerRowWidget extends StatelessWidget {
                               ),
                           ],
                         ),
+                        if (t.splits
+                                .where(
+                                  (sp) =>
+                                      !sp.isDeleted &&
+                                      (sp.categoryId?.isNotEmpty ?? false),
+                                )
+                                .map((sp) => sp.categoryId!)
+                                .toSet()
+                                .length >
+                            1) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            t.splits
+                                .where((sp) => !sp.isDeleted)
+                                .map(
+                                  (sp) =>
+                                      '${store.categoryById((sp.categoryId?.isNotEmpty ?? false) ? sp.categoryId! : t.categoryId).name} ${IdrFormatters.formatCompactRp(sp.amountIdr, masked: masked)}',
+                                )
+                                .join(' • '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: NaivesTypography.uiText(
+                              context,
+                              fontSize: 10,
+                              color: c.ink2,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -2345,6 +2479,13 @@ class _SwipeableLedgerRowWidget extends StatelessWidget {
       ),
     );
   }
+}
+
+String _formatShortIsoDate(String iso) {
+  if (iso.length < 10) return iso;
+  final ym = iso.substring(0, 7);
+  final day = int.tryParse(iso.substring(8, 10)) ?? 1;
+  return '$day ${WibClock.shortMonthName(ym)}';
 }
 
 class _SectionEyebrow extends StatelessWidget {

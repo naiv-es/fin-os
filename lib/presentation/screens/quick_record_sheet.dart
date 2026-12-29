@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/naives_ocr_service.dart';
 import '../../domain/csv_dedupe_engine.dart';
 import '../../domain/idr_formatters.dart';
 import '../../domain/merchant_suggester.dart';
@@ -102,7 +103,8 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   late OwnerScope _scope;
   late RecordVisibility _visibility;
   late bool _useSplit;
-  late String _split2AccId;
+  bool _splitAccountsExpanded = false;
+  List<_SplitLineDraft> _splitLines = [];
   bool _ocrBusy = false;
   bool _principalTouched = false;
   bool _interestTouched = false;
@@ -116,7 +118,6 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   late final TextEditingController _merchCtrl;
   late final TextEditingController _noteCtrl;
   late final TextEditingController _feeCtrl;
-  late final TextEditingController _split2AmtCtrl;
   late final TextEditingController _principalCtrl;
   late final TextEditingController _interestCtrl;
 
@@ -220,8 +221,8 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     if (ed != null) {
       _expr = ed.amountIdr.toString();
     } else if (_mode == TxType.ccPayment && widget.targetCcId != null) {
-      final stmt = cNow.positions[widget.targetCcId!]?.statementDebtIdr ?? 0;
-      _expr = stmt > 0 ? stmt.toString() : '';
+      final due = _defaultCcPayAmount(widget.targetCcId!);
+      _expr = due > 0 ? due.toString() : '';
     } else if (_mode == TxType.loanPayment && _loanId != null) {
       final loanPos = cNow.loanPositions[_loanId!];
       final loan = loanPos?.loan;
@@ -281,21 +282,13 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       text: initInterest > 0 ? IdrFormatters.formatInt(initInterest) : '',
     );
 
-    _useSplit = ed != null && ed.splits.length > 1;
-    final splitFallback = accounts
-            .where((a) => a.id != _fromAccId && a.accountType.isLiquid)
-            .firstOrNull
-            ?.id ??
-        _firstOfType(accounts, AccountType.ewallet) ??
-        accounts.first.id;
-    _split2AccId = (ed != null && ed.splits.length > 1)
-        ? ed.splits.first.accountId
-        : splitFallback;
-    _split2AmtCtrl = TextEditingController(
-      text: (ed != null && ed.splits.length > 1)
-          ? IdrFormatters.formatInt(ed.splits.first.amountIdr)
-          : '',
-    );
+    final existingActiveSplits = ed != null
+        ? ed.splits.where((sp) => !sp.isDeleted).toList()
+        : const <TransactionSplit>[];
+    _useSplit = existingActiveSplits.length > 1;
+    if (_useSplit) {
+      _initSplitLines(fromExisting: existingActiveSplits);
+    }
     _categoryTouchedByUser = ed != null;
     _sourceTagTouchedByUser = ed != null;
     _scopeTouchedByUser = ed != null;
@@ -311,10 +304,111 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     _merchCtrl.dispose();
     _noteCtrl.dispose();
     _feeCtrl.dispose();
-    _split2AmtCtrl.dispose();
+    _disposeSplitLines();
     _principalCtrl.dispose();
     _interestCtrl.dispose();
     super.dispose();
+  }
+
+  int _defaultCcPayAmount(String ccId) {
+    final pos = widget.store.computed.positions[ccId];
+    if (pos == null) return 0;
+    if (pos.billedDueIdr > 0) return pos.billedDueIdr;
+    return pos.statementDebtIdr > 0 ? pos.statementDebtIdr : 0;
+  }
+
+  List<CategoryItem> _expenseCategories() {
+    final usable =
+        widget.store.snapshot.categories.where((cat) => !cat.isArchived).toList();
+    final exp = usable
+        .where((cat) => cat.categoryGroup == CategoryGroup.expense)
+        .toList();
+    return exp.isNotEmpty ? exp : usable;
+  }
+
+  String _nextExpenseCategoryId({Set<String> excluding = const {}}) {
+    final exp = _expenseCategories();
+    for (final cat in exp) {
+      if (!excluding.contains(cat.id)) return cat.id;
+    }
+    return exp.isNotEmpty ? exp.first.id : _catId;
+  }
+
+  int get _splitSum => _splitLines.fold<int>(
+        0,
+        (sum, line) => sum + IdrFormatters.readFormattedInt(line.amountCtrl.text),
+      );
+
+  int _splitRemaining(int totalAmt) => totalAmt - _splitSum;
+
+  void _disposeSplitLines() {
+    for (final line in _splitLines) {
+      line.amountCtrl.dispose();
+    }
+    _splitLines = [];
+  }
+
+  void _initSplitLines({List<TransactionSplit>? fromExisting}) {
+    _disposeSplitLines();
+    if (fromExisting != null && fromExisting.length > 1) {
+      _splitLines = fromExisting
+          .map(
+            (sp) => _SplitLineDraft(
+              existingId: sp.id,
+              categoryId:
+                  (sp.categoryId != null && sp.categoryId!.isNotEmpty)
+                      ? sp.categoryId!
+                      : _catId,
+              accountId: sp.accountId,
+              amountCtrl: TextEditingController(
+                text: IdrFormatters.formatInt(sp.amountIdr),
+              ),
+            ),
+          )
+          .toList();
+      _splitAccountsExpanded =
+          fromExisting.map((sp) => sp.accountId).toSet().length > 1;
+      return;
+    }
+    final total = IdrFormatters.evalCalculatorExpression(_expr);
+    final firstAmt = total > 1 ? (total ~/ 2) : 0;
+    final secondAmt = total > 1 ? (total - firstAmt) : 0;
+    final secondCat = _nextExpenseCategoryId(excluding: {_catId});
+    _splitLines = [
+      _SplitLineDraft(
+        categoryId: _catId,
+        accountId: _fromAccId,
+        amountCtrl: TextEditingController(
+          text: firstAmt > 0 ? IdrFormatters.formatInt(firstAmt) : '',
+        ),
+      ),
+      _SplitLineDraft(
+        categoryId: secondCat,
+        accountId: _fromAccId,
+        amountCtrl: TextEditingController(
+          text: secondAmt > 0 ? IdrFormatters.formatInt(secondAmt) : '',
+        ),
+      ),
+    ];
+    _splitAccountsExpanded = false;
+  }
+
+  void _initSplitLinesFromOcr(List<NaivesReceiptSplitItem> items) {
+    _disposeSplitLines();
+    _splitLines = items
+        .map(
+          (item) => _SplitLineDraft(
+            categoryId: item.categoryId,
+            accountId: _fromAccId,
+            amountCtrl: TextEditingController(
+              text: item.amountIdr > 0
+                  ? IdrFormatters.formatInt(item.amountIdr)
+                  : '',
+            ),
+          ),
+        )
+        .toList();
+    _splitAccountsExpanded = false;
   }
 
   String? _firstOfType(List<Account> list, AccountType type) {
@@ -781,9 +875,15 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         _merchCtrl.text = parsed.merchant;
         _catId = parsed.categoryId;
         _dateIso = parsed.txDateIso;
+        if (parsed.suggestedSplits.length >= 2) {
+          _useSplit = true;
+          _initSplitLinesFromOcr(parsed.suggestedSplits);
+        }
       });
       widget.onToast(
-        'OCR (${widget.store.settings.ocrModel}): ${parsed.merchant} • ${IdrFormatters.formatRp(parsed.amountIdr)}',
+        parsed.suggestedSplits.length >= 2
+            ? 'OCR (${widget.store.settings.ocrModel}): ${parsed.merchant} • Split into ${parsed.suggestedSplits.length} categories'
+            : 'OCR (${widget.store.settings.ocrModel}): ${parsed.merchant} • ${IdrFormatters.formatRp(parsed.amountIdr)}',
       );
     } catch (e) {
       widget.onToast('OCR error: $e');
@@ -793,7 +893,14 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
   }
 
   Future<void> _submit({bool keepOpen = false}) async {
-    final amt = IdrFormatters.evalCalculatorExpression(_expr);
+    var amt = IdrFormatters.evalCalculatorExpression(_expr);
+    if (amt <= 0 &&
+        _mode == TxType.expense &&
+        _useSplit &&
+        _splitSum > 0) {
+      amt = _splitSum;
+      _expr = amt.toString();
+    }
     if (amt <= 0) {
       widget.onToast('Enter an amount greater than Rp 0');
       return;
@@ -888,33 +995,56 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     final txId = widget.editing?.id ?? UuidV7.generate();
 
     final splits = <TransactionSplit>[];
+    var effectiveAccountId = _fromAccId;
+    var effectiveCategoryId = _needsTo ? 'transfer' : _catId;
     if (_mode == TxType.expense && _useSplit) {
-      final s2 = IdrFormatters.readFormattedInt(_split2AmtCtrl.text);
-      if (s2 <= 0 || s2 >= amt) {
-        widget.onToast('2nd split amount must be between Rp 1 and total amount');
+      if (_splitLines.length < 2) {
+        widget.onToast('Split receipt needs at least 2 lines.');
         return;
       }
-      splits.add(TransactionSplit(
-        id: UuidV7.generate(),
-        transactionId: txId,
-        accountId: _split2AccId,
-        amountIdr: s2,
-        householdId: widget.editing?.householdId,
-        ownerUserId: widget.editing?.ownerUserId,
-        visibility: _visibility,
-      ));
-      splits.add(TransactionSplit(
-        id: UuidV7.generate(),
-        transactionId: txId,
-        accountId: _fromAccId,
-        amountIdr: amt - s2,
-        householdId: widget.editing?.householdId,
-        ownerUserId: widget.editing?.ownerUserId,
-        visibility: _visibility,
-      ));
+      var runningSum = 0;
+      String? dominantCatId;
+      var dominantAmt = -1;
+      for (var i = 0; i < _splitLines.length; i++) {
+        final line = _splitLines[i];
+        final lineAmt = IdrFormatters.readFormattedInt(line.amountCtrl.text);
+        if (lineAmt <= 0) {
+          widget.onToast('Split line ${i + 1} must be greater than Rp 0');
+          return;
+        }
+        runningSum += lineAmt;
+        if (lineAmt > dominantAmt) {
+          dominantAmt = lineAmt;
+          dominantCatId = line.categoryId;
+        }
+        splits.add(
+          TransactionSplit(
+            id: line.existingId ?? UuidV7.generate(),
+            transactionId: txId,
+            accountId: _splitAccountsExpanded ? line.accountId : _fromAccId,
+            amountIdr: lineAmt,
+            categoryId: line.categoryId,
+            householdId: widget.editing?.householdId,
+            ownerUserId: widget.editing?.ownerUserId,
+            visibility: _visibility,
+          ),
+        );
+      }
+      if (runningSum != amt) {
+        final diff = amt - runningSum;
+        widget.onToast(
+          diff > 0
+              ? 'Splits are short by ${IdrFormatters.formatRp(diff)} (Sum: ${IdrFormatters.formatRp(runningSum)} vs Total: ${IdrFormatters.formatRp(amt)})'
+              : 'Splits exceed total by ${IdrFormatters.formatRp(diff.abs())} (Sum: ${IdrFormatters.formatRp(runningSum)} vs Total: ${IdrFormatters.formatRp(amt)})',
+        );
+        return;
+      }
+      effectiveCategoryId = dominantCatId ?? _catId;
+      effectiveAccountId =
+          _splitAccountsExpanded ? splits.first.accountId : _fromAccId;
     }
 
-    final catObj = widget.store.categoryById(_catId);
+    final catObj = widget.store.categoryById(effectiveCategoryId);
     final merch = _merchCtrl.text.trim().isNotEmpty
         ? _canonicalizeMerchantForSave(_merchCtrl.text)
         : (_needsTo
@@ -956,11 +1086,11 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       id: txId,
       txDate: _dateIso,
       txType: _mode,
-      accountId: _fromAccId,
+      accountId: effectiveAccountId,
       toAccountId: resolvedTo,
       amountIdr: amt,
       feeIdr: feeIdr,
-      categoryId: _needsTo ? 'transfer' : _catId,
+      categoryId: effectiveCategoryId,
       merchant: merch,
       note: _noteCtrl.text.trim(),
       refNo: widget.editing?.refNo ?? 'MAN$refSuffix',
@@ -1008,8 +1138,9 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         _merchCtrl.clear();
         _noteCtrl.clear();
         _feeCtrl.clear();
-        _split2AmtCtrl.clear();
+        _disposeSplitLines();
         _useSplit = false;
+        _splitAccountsExpanded = false;
         _acceptedMerchantText = null;
         _merchantSuggestions = const [];
         _categoryTouchedByUser = false;
@@ -1111,6 +1242,10 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
         if (fundId != null && active.any((a) => a.id == fundId)) {
           _fromAccId = fundId;
         }
+        if (widget.editing == null && _expr.isEmpty && _toAccId != null) {
+          final due = _defaultCcPayAmount(_toAccId!);
+          if (due > 0) _expr = due.toString();
+        }
       } else if (_mode == TxType.loanPayment) {
         _principalTouched = false;
         _interestTouched = false;
@@ -1209,16 +1344,6 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
     }
     final activeLoans = widget.store.payableLoansInCurrentLens
         .where((l) => !l.isPaidOff)
-        .toList();
-    final split2Source = widget.store.writableAccounts.isNotEmpty
-        ? widget.store.writableAccounts
-        : widget.store.snapshot.accounts;
-    final split2List = split2Source
-        .where((a) =>
-            !a.isArchived &&
-            a.id != _fromAccId &&
-            a.accountType != AccountType.fixedAsset &&
-            a.accountType != AccountType.clearing)
         .toList();
 
     final modeSlot = _modeSlotIndex();
@@ -1600,12 +1725,76 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                                     !x.isArchived)) {
                               _fromAccId = match!.defaultFundingAccountId!;
                             }
+                            if (_mode == TxType.ccPayment &&
+                                widget.editing == null) {
+                              final due = _defaultCcPayAmount(id);
+                              _expr = due > 0 ? due.toString() : '';
+                            }
                           });
                         },
                       ),
                     ),
                   ],
                 ),
+                if (_mode == TxType.ccPayment && _toAccId != null)
+                  Builder(
+                    builder: (_) {
+                      final ccPos = positions[_toAccId!];
+                      if (ccPos == null ||
+                          (ccPos.billedDueIdr <= 0 &&
+                              ccPos.statementDebtIdr <= 0)) {
+                        return const SizedBox.shrink();
+                      }
+                      final showBilled = ccPos.billedDueIdr > 0;
+                      final showFull = ccPos.statementDebtIdr > 0 &&
+                          ccPos.statementDebtIdr != ccPos.billedDueIdr;
+                      if (!showBilled && !showFull) {
+                        return const SizedBox.shrink();
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 7),
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 5,
+                          children: [
+                            if (showBilled)
+                              InkWell(
+                                key: const ValueKey('cc_pay_billed_chip'),
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () => setState(
+                                  () => _expr = ccPos.billedDueIdr.toString(),
+                                ),
+                                child: NaivesPill(
+                                  text:
+                                      'Statement Due: ${IdrFormatters.formatCompactRp(ccPos.billedDueIdr)}',
+                                  color: ccPos.isStatementOverdue
+                                      ? c.vermilion
+                                      : c.ochre,
+                                  background: ccPos.isStatementOverdue
+                                      ? c.vermilionBg
+                                      : c.ochreBg,
+                                ),
+                              ),
+                            if (showFull)
+                              InkWell(
+                                key: const ValueKey('cc_pay_full_chip'),
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () => setState(
+                                  () =>
+                                      _expr = ccPos.statementDebtIdr.toString(),
+                                ),
+                                child: NaivesPill(
+                                  text:
+                                      'Full Balance: ${IdrFormatters.formatCompactRp(ccPos.statementDebtIdr)}',
+                                  color: c.indigo,
+                                  background: c.indigoBg,
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
               ] else if (_mode == TxType.loanPayment) ...[
                 Row(
                   children: [
@@ -1962,6 +2151,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                   }(),
                   if (_mode == TxType.expense)
                     ActionChip(
+                      key: const ValueKey('quick_record_split_toggle'),
                       label: Text(
                         _useSplit ? '− Remove Split' : '+ Split',
                         style: NaivesTypography.uiText(
@@ -1977,7 +2167,16 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                       ),
                       visualDensity: VisualDensity.compact,
                       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      onPressed: () => setState(() => _useSplit = !_useSplit),
+                      onPressed: () => setState(() {
+                        if (_useSplit) {
+                          _useSplit = false;
+                          _disposeSplitLines();
+                          _splitAccountsExpanded = false;
+                        } else {
+                          _useSplit = true;
+                          _initSplitLines();
+                        }
+                      }),
                     ),
                   if (_supportsSourceTag)
                     PaymentSourceTagDropdownField(
@@ -2048,42 +2247,294 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
 
               if (_mode == TxType.expense && _useSplit) ...[
                 const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: c.elevated,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: c.border),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        flex: 6,
-                        child: AccountDropdownField(
-                          accounts: split2List,
-                          selectedId: _split2AccId,
-                          positions: positions,
-                          masked: masked,
-                          label: '2nd Source',
-                          compact: true,
-                          onSelected: (id) => setState(() => _split2AccId = id),
+                Builder(
+                  builder: (_) {
+                    final expCats = _expenseCategories();
+                    final splitSum = _splitSum;
+                    final rem = _splitRemaining(val);
+                    final isBalanced = val > 0 && rem == 0 && splitSum > 0;
+                    final statusText = isBalanced
+                        ? 'Balanced ✓'
+                        : (rem > 0
+                            ? 'Left ${IdrFormatters.formatCompactRp(rem)}'
+                            : (rem < 0
+                                ? 'Over ${IdrFormatters.formatCompactRp(rem.abs())}'
+                                : 'Enter lines'));
+                    final statusColor = isBalanced
+                        ? c.sage
+                        : (rem < 0 ? c.vermilion : c.ochre);
+                    final statusBg = isBalanced
+                        ? c.sageBg
+                        : (rem < 0 ? c.vermilionBg : c.ochreBg);
+                    return Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: c.elevated,
+                        borderRadius: BorderRadius.circular(13),
+                        border: Border.all(
+                          color: isBalanced
+                              ? c.sage.withValues(alpha: 0.5)
+                              : c.borderStrong,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        flex: 5,
-                        child: TextField(
-                          controller: _split2AmtCtrl,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [IdrThousandsInputFormatter()],
-                          decoration: const InputDecoration(
-                            labelText: '2nd Amount',
-                            hintText: '3.330',
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            alignment: WrapAlignment.spaceBetween,
+                            children: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      'Split Receipt (${_splitLines.length})',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: NaivesTypography.uiText(
+                                        context,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  NaivesPill(
+                                    key: const ValueKey('split_balance_pill'),
+                                    text: statusText,
+                                    color: statusColor,
+                                    background: statusBg,
+                                  ),
+                                ],
+                              ),
+                              InkWell(
+                                key: const ValueKey(
+                                  'split_multi_account_toggle',
+                                ),
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () => setState(() {
+                                  _splitAccountsExpanded =
+                                      !_splitAccountsExpanded;
+                                }),
+                                child: NaivesPill(
+                                  text: _splitAccountsExpanded
+                                      ? 'Multi-acc ON'
+                                      : 'Multi-account',
+                                  color: _splitAccountsExpanded
+                                      ? c.indigo
+                                      : c.ink2,
+                                  background: _splitAccountsExpanded
+                                      ? c.indigoBg
+                                      : c.surface,
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
+                          const SizedBox(height: 8),
+                          for (var i = 0; i < _splitLines.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 7),
+                            Builder(
+                              builder: (_) {
+                                final line = _splitLines[i];
+                                final safeCatId = expCats.any(
+                                  (cat) => cat.id == line.categoryId,
+                                )
+                                    ? line.categoryId
+                                    : (expCats.isNotEmpty
+                                        ? expCats.first.id
+                                        : _catId);
+                                if (safeCatId != line.categoryId) {
+                                  line.categoryId = safeCatId;
+                                }
+                                final safeAccId = fromList.any(
+                                  (a) => a.id == line.accountId,
+                                )
+                                    ? line.accountId
+                                    : _fromAccId;
+                                if (safeAccId != line.accountId) {
+                                  line.accountId = safeAccId;
+                                }
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          flex: 6,
+                                          child: CategoryDropdownField(
+                                            categories: expCats,
+                                            selectedId: safeCatId,
+                                            label: 'Cat ${i + 1}',
+                                            height: 42,
+                                            onSelected: (cid) => setState(
+                                              () => line.categoryId = cid,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          flex: 5,
+                                          child: SizedBox(
+                                            height: 42,
+                                            child: TextField(
+                                              key: ValueKey('split_amount_$i'),
+                                              controller: line.amountCtrl,
+                                              keyboardType:
+                                                  TextInputType.number,
+                                              inputFormatters: [
+                                                IdrThousandsInputFormatter(),
+                                              ],
+                                              onChanged: (_) =>
+                                                  setState(() {}),
+                                              style: NaivesTypography.money(
+                                                context,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                              decoration: InputDecoration(
+                                                labelText: 'Line ${i + 1} (Rp)',
+                                                isDense: true,
+                                                contentPadding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 10,
+                                                  vertical: 10,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        if (_splitLines.length > 2)
+                                          SizedBox(
+                                            width: 30,
+                                            height: 36,
+                                            child: IconButton(
+                                              padding: EdgeInsets.zero,
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              tooltip: 'Remove line',
+                                              icon: Icon(
+                                                Icons.close_rounded,
+                                                size: 16,
+                                                color: c.ink3,
+                                              ),
+                                              onPressed: () {
+                                                setState(() {
+                                                  final removed =
+                                                      _splitLines.removeAt(i);
+                                                  removed.amountCtrl.dispose();
+                                                });
+                                              },
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    if (_splitAccountsExpanded) ...[
+                                      const SizedBox(height: 6),
+                                      AccountDropdownField(
+                                        accounts: fromList,
+                                        selectedId: safeAccId,
+                                        positions: positions,
+                                        masked: masked,
+                                        label: 'Account ${i + 1}',
+                                        compact: true,
+                                        onSelected: (aid) => setState(
+                                          () => line.accountId = aid,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                );
+                              },
+                            ),
+                          ],
+                          const SizedBox(height: 9),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              InkWell(
+                                key: const ValueKey('split_add_line_btn'),
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () {
+                                  setState(() {
+                                    final used = _splitLines
+                                        .map((l) => l.categoryId)
+                                        .toSet();
+                                    final nextCat = _nextExpenseCategoryId(
+                                      excluding: used,
+                                    );
+                                    final left = _splitRemaining(val);
+                                    _splitLines.add(
+                                      _SplitLineDraft(
+                                        categoryId: nextCat,
+                                        accountId: _fromAccId,
+                                        amountCtrl: TextEditingController(
+                                          text: left > 0
+                                              ? IdrFormatters.formatInt(left)
+                                              : '',
+                                        ),
+                                      ),
+                                    );
+                                  });
+                                },
+                                child: NaivesPill(
+                                  text: '+ Add Line',
+                                  color: c.sage,
+                                  background: c.sageBg,
+                                ),
+                              ),
+                              if (val > 0 && _splitLines.length >= 2)
+                                InkWell(
+                                  key: const ValueKey('split_balance_last_btn'),
+                                  borderRadius: BorderRadius.circular(999),
+                                  onTap: () {
+                                    setState(() {
+                                      var sumOthers = 0;
+                                      for (var i = 0;
+                                          i < _splitLines.length - 1;
+                                          i++) {
+                                        sumOthers +=
+                                            IdrFormatters.readFormattedInt(
+                                          _splitLines[i].amountCtrl.text,
+                                        );
+                                      }
+                                      final lastAmt = math.max(0, val - sumOthers);
+                                      _splitLines.last.amountCtrl.text =
+                                          lastAmt > 0
+                                              ? IdrFormatters.formatInt(lastAmt)
+                                              : '';
+                                    });
+                                  },
+                                  child: NaivesPill(
+                                    text: 'Balance Last',
+                                    color: c.indigo,
+                                    background: c.indigoBg,
+                                  ),
+                                ),
+                              if (splitSum > 0 && splitSum != val)
+                                InkWell(
+                                  key: const ValueKey('split_use_sum_btn'),
+                                  borderRadius: BorderRadius.circular(999),
+                                  onTap: () {
+                                    setState(() => _expr = splitSum.toString());
+                                  },
+                                  child: NaivesPill(
+                                    text:
+                                        'Use Sum (${IdrFormatters.formatCompactRp(splitSum)})',
+                                    color: c.ochre,
+                                    background: c.ochreBg,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ],
 
@@ -2274,4 +2725,18 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
       ),
     );
   }
+}
+
+class _SplitLineDraft {
+  _SplitLineDraft({
+    this.existingId,
+    required this.categoryId,
+    required this.accountId,
+    required this.amountCtrl,
+  });
+
+  final String? existingId;
+  String categoryId;
+  String accountId;
+  final TextEditingController amountCtrl;
 }

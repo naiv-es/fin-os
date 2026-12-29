@@ -1155,6 +1155,30 @@ class NaivesStore extends ChangeNotifier {
     // ACID-safe in-memory patch avoids 14-table reload after every Quick Record save.
     final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
     final actorName = effectiveActorName;
+    final stampedSplits = effectiveTx.splits
+        .map(
+          (sp) => sp.copyWith(
+            householdId: sp.householdId ??
+                effectiveTx.householdId ??
+                repository.householdId,
+            ownerUserId:
+                sp.ownerUserId ?? effectiveTx.ownerUserId ?? currentUserId,
+            createdByUserId:
+                sp.createdByUserId ?? existing?.createdByUserId ?? currentUserId,
+            createdByName: sp.createdByName.isNotEmpty
+                ? sp.createdByName
+                : ((existing != null && existing.createdByName.isNotEmpty)
+                    ? existing.createdByName
+                    : (effectiveTx.createdByName.isNotEmpty
+                        ? effectiveTx.createdByName
+                        : actorName)),
+            updatedByUserId: currentUserId,
+            updatedByName: actorName,
+            updatedAtMs: nowMs,
+            clearDeletedAtMs: true,
+          ),
+        )
+        .toList();
     final patchedTx = effectiveTx.copyWith(
       householdId: effectiveTx.householdId ?? repository.householdId,
       ownerUserId: effectiveTx.ownerUserId ?? currentUserId,
@@ -1168,6 +1192,7 @@ class NaivesStore extends ChangeNotifier {
       updatedByName: actorName,
       updatedAtMs: nowMs,
       clearDeletedAtMs: true,
+      splits: stampedSplits,
     );
     final nextTxs = List<LedgerTransaction>.of(_snapshot!.transactions);
     final existingIdx = nextTxs.indexWhere((t) => t.id == patchedTx.id);
