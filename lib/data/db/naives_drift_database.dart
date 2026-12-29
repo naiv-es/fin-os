@@ -58,6 +58,7 @@ class NaivesDriftDatabase extends GeneratedDatabase {
           await _ensureSpouseTransferCheckConstraint();
           await _ensureV4SyncAndAuditColumns();
           await _ensureV51BalanceSheetAndPortfolioSchema();
+          await _ensureV58PortfolioAssetClassCheckConstraint();
           await _repairDanglingForeignKeyTargets();
           // Safe on both Native and Web Wasm. Native WAL is set inside
           // NativeDatabase.setup so Web OPFS/IndexedDB never executes WAL pragma.
@@ -786,6 +787,116 @@ class NaivesDriftDatabase extends GeneratedDatabase {
     }
   }
 
+  /// Lossless additive v5.8 migration: widens `portfolio_holdings.asset_class`
+  /// CHECK constraint to permit `'Deposito'`, `'Reksadana'`, and
+  /// `'SBN / Obligasi'` while preserving legacy `'Reksadana & SBN'` and 100%
+  /// of rows & child `portfolio_activities` FKs (`DROP` original, NEVER rename
+  /// original to `_old`).
+  Future<void> _ensureV58PortfolioAssetClassCheckConstraint() async {
+    final phRows = await queryMaps(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'portfolio_holdings'",
+    );
+    final phSql =
+        (phRows.isNotEmpty ? phRows.first['sql'] as String? : null) ?? '';
+    if (phSql.isEmpty) return;
+    final hasAllV58Classes = phSql.contains("'Deposito'") &&
+        phSql.contains("'Reksadana'") &&
+        phSql.contains("'SBN / Obligasi'");
+    if (hasAllV58Classes) return;
+
+    await customStatement('PRAGMA foreign_keys = OFF');
+    await customStatement('PRAGMA legacy_alter_table = ON');
+    try {
+      await transaction(() async {
+        final oldInfo =
+            await queryMaps('PRAGMA table_info(portfolio_holdings)');
+        final oldCols = oldInfo.map((r) => r['name'] as String).toSet();
+        String sel(String col, String fallback) =>
+            oldCols.contains(col) ? col : fallback;
+
+        await customStatement(
+          'DROP TABLE IF EXISTS _rebuild_portfolio_holdings',
+        );
+        await customStatement('''
+          CREATE TABLE _rebuild_portfolio_holdings (
+            id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            name TEXT NOT NULL,
+            asset_class TEXT NOT NULL CHECK (
+              asset_class IN (
+                'IDX Stocks', 'US / Global', 'Reksadana & SBN',
+                'Reksadana', 'SBN / Obligasi', 'Deposito',
+                'Crypto', 'P2P Lending', 'Gold'
+              )
+            ),
+            broker TEXT NOT NULL,
+            currency TEXT NOT NULL CHECK (currency IN ('IDR', 'USD')),
+            quantity REAL NOT NULL CHECK (quantity >= 0),
+            avg_cost_native REAL NOT NULL CHECK (avg_cost_native >= 0),
+            current_price_native REAL NOT NULL CHECK (current_price_native >= 0),
+            trade_fx_rate INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL,
+            rdn_account_id TEXT DEFAULT NULL REFERENCES accounts(id) ON DELETE SET NULL,
+            last_price_updated_at TEXT DEFAULT NULL,
+            household_id TEXT DEFAULT NULL,
+            owner_user_id TEXT DEFAULT NULL,
+            visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'private')),
+            updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            deleted_at_ms INTEGER DEFAULT NULL,
+            server_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            sync_seq INTEGER NOT NULL DEFAULT 0,
+            created_by_user_id TEXT DEFAULT NULL,
+            created_by_name TEXT NOT NULL DEFAULT '',
+            updated_by_user_id TEXT DEFAULT NULL,
+            updated_by_name TEXT NOT NULL DEFAULT ''
+          )
+        ''');
+        await customStatement('''
+          INSERT INTO _rebuild_portfolio_holdings (
+            id, symbol, name, asset_class, broker, currency,
+            quantity, avg_cost_native, current_price_native, trade_fx_rate,
+            updated_at, rdn_account_id, last_price_updated_at,
+            household_id, owner_user_id, visibility, updated_at_ms,
+            deleted_at_ms, server_updated_at_ms, sync_seq,
+            created_by_user_id, created_by_name, updated_by_user_id,
+            updated_by_name
+          )
+          SELECT
+            id, symbol, name, asset_class, broker, currency,
+            quantity, avg_cost_native, current_price_native, trade_fx_rate,
+            updated_at,
+            ${sel('rdn_account_id', 'NULL')},
+            ${sel('last_price_updated_at', 'NULL')},
+            ${sel('household_id', 'NULL')},
+            ${sel('owner_user_id', 'NULL')},
+            ${sel('visibility', "'shared'")},
+            ${sel('updated_at_ms', '0')},
+            ${sel('deleted_at_ms', 'NULL')},
+            ${sel('server_updated_at_ms', '0')},
+            ${sel('sync_seq', '0')},
+            ${sel('created_by_user_id', 'NULL')},
+            ${sel('created_by_name', "''")},
+            ${sel('updated_by_user_id', 'NULL')},
+            ${sel('updated_by_name', "''")}
+          FROM portfolio_holdings
+        ''');
+        await customStatement('DROP TABLE portfolio_holdings');
+        await customStatement(
+          'ALTER TABLE _rebuild_portfolio_holdings RENAME TO portfolio_holdings',
+        );
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_holdings_sync ON portfolio_holdings(household_id, updated_at_ms)',
+        );
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_portfolio_holdings_server_sync ON portfolio_holdings(household_id, server_updated_at_ms, sync_seq)',
+        );
+      });
+    } finally {
+      await customStatement('PRAGMA legacy_alter_table = OFF');
+      await customStatement('PRAGMA foreign_keys = ON');
+    }
+  }
+
   /// Self-heals existing live databases damaged by earlier SQLite 3.26+ table
   /// renames (`ALTER TABLE transactions RENAME TO _transactions_old_4c|_v51`),
   /// which rewrote child FK targets in `sqlite_master` to missing `_old_*`
@@ -1430,7 +1541,11 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         symbol TEXT NOT NULL,
         name TEXT NOT NULL,
         asset_class TEXT NOT NULL CHECK (
-          asset_class IN ('IDX Stocks', 'US / Global', 'Reksadana & SBN', 'Crypto', 'P2P Lending', 'Gold')
+          asset_class IN (
+            'IDX Stocks', 'US / Global', 'Reksadana & SBN',
+            'Reksadana', 'SBN / Obligasi', 'Deposito',
+            'Crypto', 'P2P Lending', 'Gold'
+          )
         ),
         broker TEXT NOT NULL,
         currency TEXT NOT NULL CHECK (currency IN ('IDR', 'USD')),
@@ -1995,7 +2110,9 @@ class NaivesDriftDatabase extends GeneratedDatabase {
         final rawCls = a['asset_class'] as String? ?? 'idxStock';
         final v3Cls = switch (rawCls) {
           'usEquity' => 'US / Global',
-          'reksadana' || 'sbnBond' => 'Reksadana & SBN',
+          'reksadana' => 'Reksadana',
+          'sbnBond' => 'SBN / Obligasi',
+          'deposito' => 'Deposito',
           'crypto' => 'Crypto',
           'gold' => 'Gold',
           _ => 'IDX Stocks',

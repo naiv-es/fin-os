@@ -75,6 +75,14 @@ class SyncableTables {
     'savings_goals',
   };
 
+  /// New `portfolio_holdings.asset_class` values introduced in Supabase v5.8
+  /// (`docs/SUPABASE_V5_8_PORTFOLIO.sql`, `schema_version = 56`).
+  static const Set<String> v58PortfolioAssetClasses = {
+    'Deposito',
+    'Reksadana',
+    'SBN / Obligasi',
+  };
+
   /// Columns added in Supabase v5.1 on pre-existing v4.5 tables.
   /// Used to keep rolling upgrades safe when client runs ahead of live SQL.
   static const Map<String, Set<String>> v51ColumnsByTable = {

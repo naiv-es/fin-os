@@ -331,8 +331,14 @@ class _TradeLoggerSheetBodyState extends State<_TradeLoggerSheetBody> {
                                   h.assetClass == PortfolioAssetClass.idxStocks) {
                                 _applyPreset(TradeTaxPreset.idxSell);
                               } else if (t == PortfolioActivityType.dividend &&
-                                  h.assetClass == PortfolioAssetClass.reksadanaSbn) {
+                                  (h.assetClass ==
+                                          PortfolioAssetClass.reksadanaSbn ||
+                                      h.assetClass ==
+                                          PortfolioAssetClass.sbnObligasi)) {
                                 _applyPreset(TradeTaxPreset.sbnCoupon);
+                              } else if (t == PortfolioActivityType.dividend &&
+                                  h.assetClass == PortfolioAssetClass.deposito) {
+                                _applyPreset(TradeTaxPreset.depositoInterest);
                               }
                             }),
                             visualDensity: VisualDensity.compact,

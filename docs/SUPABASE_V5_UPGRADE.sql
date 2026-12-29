@@ -15,11 +15,11 @@
 --        - transactions: payment_source_tag, linked_loan_id, principal_idr,
 --          interest_idr, linked_asset_id, tx_type (+ 'loan_payment', 'asset_purchase')
 --        - transaction_splits: category_id
---        - portfolio_holdings: rdn_account_id, last_price_updated_at
+--        - portfolio_holdings: rdn_account_id, last_price_updated_at, asset_class (+ Deposito/Reksadana/SBN / Obligasi)
 --        - portfolio_activities: tax_native, linked_tx_id, activity_type (+ 'SPLIT')
 --   3. RPC upgrades:
 --        - public.reset_household_ledger(text) (FK-safe wipe incl. 3 new tables)
---        - public.health_ping() (adds schema_version: 55 for rolling APK/PWA upgrades)
+--        - public.health_ping() (adds schema_version: 56 for rolling APK/PWA upgrades)
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -225,6 +225,30 @@ begin
     add constraint portfolio_activities_activity_type_check check (
       activity_type in ('BUY', 'SELL', 'DIVIDEND', 'FEE', 'TAX', 'SPLIT')
     );
+
+  for v_con_name in
+    select c.conname
+    from pg_constraint c
+    where c.conrelid = 'public.portfolio_holdings'::regclass
+      and c.contype = 'c'
+      and pg_get_constraintdef(c.oid) ilike '%asset_class%'
+  loop
+    execute format('alter table public.portfolio_holdings drop constraint if exists %I', v_con_name);
+  end loop;
+  alter table public.portfolio_holdings
+    add constraint portfolio_holdings_asset_class_check check (
+      asset_class in (
+        'IDX Stocks',
+        'US / Global',
+        'Reksadana & SBN',
+        'Reksadana',
+        'SBN / Obligasi',
+        'Deposito',
+        'Crypto',
+        'P2P Lending',
+        'Gold'
+      )
+    );
 end $$;
 
 -- ----------------------------------------------------------------------------
@@ -364,7 +388,7 @@ grant select, insert, update on table
 to authenticated;
 
 -- ----------------------------------------------------------------------------
--- 4. RPC Upgrades (reset_household_ledger + health_ping schema_version = 55)
+-- 4. RPC Upgrades (reset_household_ledger + health_ping schema_version = 56)
 -- ----------------------------------------------------------------------------
 drop function if exists public.reset_household_ledger(text);
 create or replace function public.reset_household_ledger(
@@ -432,7 +456,7 @@ as $$
     'ok', true,
     'ts', now(),
     'server_now_ms', floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
-    'schema_version', 55
+    'schema_version', 56
   );
 $$;
 

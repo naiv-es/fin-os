@@ -107,6 +107,8 @@ void main() {
         250,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.textContaining(firstH.symbol).last);
+      await tester.pumpAndSettle();
       await tester.tap(find.textContaining(firstH.symbol).last);
       await tester.pumpAndSettle();
       expect(find.text('Total Return Attribution'), findsOneWidget);

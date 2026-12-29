@@ -752,23 +752,164 @@ Future<void> showHoldingCrudSheet(
   }
   final symCtrl = TextEditingController(text: editing?.symbol ?? '');
   final nameCtrl = TextEditingController(text: editing?.name ?? '');
-  final brokerCtrl = TextEditingController(text: editing?.broker ?? 'Stockbit');
-  final qtyCtrl = TextEditingController(
-    text: editing != null ? editing.quantity.toString() : '',
+  var assetClass = editing?.assetClass ?? PortfolioAssetClass.idxStocks;
+  var currency = editing?.currency ?? Currency.idr;
+  var brokerTouched = editing != null;
+
+  String defaultBrokerFor(PortfolioAssetClass cls) => switch (cls) {
+        PortfolioAssetClass.deposito => 'Krom',
+        PortfolioAssetClass.reksadana => 'Bibit',
+        PortfolioAssetClass.sbnObligasi => 'Bibit',
+        PortfolioAssetClass.reksadanaSbn => 'Bibit',
+        PortfolioAssetClass.idxStocks => 'Stockbit',
+        PortfolioAssetClass.usGlobal => 'IBKR',
+        PortfolioAssetClass.gold => 'Pegadaian',
+        PortfolioAssetClass.crypto => 'Pintu',
+        PortfolioAssetClass.p2pLending => 'Amartha',
+      };
+
+  final brokerCtrl = TextEditingController(
+    text: editing?.broker ?? defaultBrokerFor(assetClass),
   );
+  final qtyCtrl = TextEditingController(
+    text: editing != null
+        ? (editing.quantity == editing.quantity.truncateToDouble()
+            ? editing.quantity.round().toString()
+            : editing.quantity.toString())
+        : '',
+  );
+  String initialMoneyText(double v, bool isSingleIdr) {
+    if (isSingleIdr) return IdrFormatters.formatInt(v.round());
+    return v == v.truncateToDouble() ? v.round().toString() : v.toString();
+  }
+
   final avgCtrl = TextEditingController(
-    text: editing != null ? editing.avgCostNative.toString() : '',
+    text: editing != null
+        ? initialMoneyText(
+            editing.avgCostNative,
+            assetClass.isSingleUnitFixedValue && currency == Currency.idr,
+          )
+        : '',
   );
   final pxCtrl = TextEditingController(
-    text: editing != null ? editing.currentPriceNative.toString() : '',
+    text: editing != null
+        ? initialMoneyText(
+            editing.currentPriceNative,
+            assetClass.isSingleUnitFixedValue && currency == Currency.idr,
+          )
+        : '',
   );
   final tfxCtrl = TextEditingController(
     text: IdrFormatters.formatInt(
-      editing?.tradeFxRate ?? 1,
+      editing?.tradeFxRate ?? (currency == Currency.usd ? store.settings.usdIdr : 1),
     ),
   );
-  var assetClass = editing?.assetClass ?? PortfolioAssetClass.idxStocks;
-  var currency = editing?.currency ?? Currency.idr;
+
+  final availableClasses = editing != null && editing.assetClass.isLegacyCombined
+      ? [editing.assetClass, ...PortfolioAssetClass.creatableValues]
+      : PortfolioAssetClass.creatableValues;
+
+  double parseSmartNumber(String raw, {required bool isWholeIdr}) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return 0;
+    if (isWholeIdr) return IdrFormatters.readFormattedInt(trimmed).toDouble();
+    if (trimmed.contains(',') && trimmed.contains('.')) {
+      return double.tryParse(trimmed.replaceAll('.', '').replaceAll(',', '.')) ?? 0;
+    }
+    return double.tryParse(trimmed.replaceAll(',', '.')) ?? 0;
+  }
+
+  ({
+    String symLabel,
+    String symHint,
+    String nameLabel,
+    String nameHint,
+    String brokerLabel,
+    String qtyLabel,
+    String avgLabel,
+    String pxLabel,
+  }) labelsFor(PortfolioAssetClass cls) => switch (cls) {
+        PortfolioAssetClass.deposito => (
+            symLabel: 'Code',
+            symHint: 'KROM-DEP',
+            nameLabel: 'Product / Tenor',
+            nameHint: 'Krom Deposito 6M',
+            brokerLabel: 'Bank / Platform',
+            qtyLabel: 'Qty',
+            avgLabel: 'Principal (Rp)',
+            pxLabel: 'Current Value (Rp)',
+          ),
+        PortfolioAssetClass.p2pLending => (
+            symLabel: 'Code',
+            symHint: 'AMR-P2P',
+            nameLabel: 'Product / Note',
+            nameHint: 'Amartha UMKM',
+            brokerLabel: 'Platform',
+            qtyLabel: 'Qty',
+            avgLabel: 'Principal (Rp)',
+            pxLabel: 'Current Value (Rp)',
+          ),
+        PortfolioAssetClass.reksadana => (
+            symLabel: 'Code',
+            symHint: 'RDPU-SUC',
+            nameLabel: 'Fund Name',
+            nameHint: 'Sucorinvest Money Market',
+            brokerLabel: 'Platform',
+            qtyLabel: 'Units',
+            avgLabel: 'Avg NAV',
+            pxLabel: 'Current NAV',
+          ),
+        PortfolioAssetClass.sbnObligasi => (
+            symLabel: 'Series',
+            symHint: 'ORI026 / FR100',
+            nameLabel: 'Bond Name',
+            nameHint: 'ORI026 Fixed Coupon',
+            brokerLabel: 'Custodian / App',
+            qtyLabel: 'Units',
+            avgLabel: 'Buy Price',
+            pxLabel: 'Current Price',
+          ),
+        PortfolioAssetClass.gold => (
+            symLabel: 'Label',
+            symHint: 'ANTAM / PEGADAIAN',
+            nameLabel: 'Gold Type',
+            nameHint: 'Antam LM Fine Gold',
+            brokerLabel: 'Vault / App',
+            qtyLabel: 'Grams',
+            avgLabel: 'Buy Rp/g',
+            pxLabel: 'Spot Rp/g',
+          ),
+        PortfolioAssetClass.usGlobal => (
+            symLabel: 'Ticker',
+            symHint: 'VOO / QQQM',
+            nameLabel: 'Name',
+            nameHint: 'Vanguard S&P 500 ETF',
+            brokerLabel: 'Broker',
+            qtyLabel: 'Shares',
+            avgLabel: 'Avg Cost',
+            pxLabel: 'Live Price',
+          ),
+        PortfolioAssetClass.crypto => (
+            symLabel: 'Coin',
+            symHint: 'BTC / ETH',
+            nameLabel: 'Asset Name',
+            nameHint: 'Bitcoin',
+            brokerLabel: 'Exchange / Wallet',
+            qtyLabel: 'Units',
+            avgLabel: 'Avg Cost',
+            pxLabel: 'Spot Price',
+          ),
+        _ => (
+            symLabel: 'Ticker',
+            symHint: 'BBCA.JK / BMRI',
+            nameLabel: 'Name',
+            nameHint: 'Bank Central Asia',
+            brokerLabel: 'Broker',
+            qtyLabel: 'Shares',
+            avgLabel: 'Avg Cost',
+            pxLabel: 'Live Price',
+          ),
+      };
 
   return showModalBottomSheet<void>(
     context: context,
@@ -777,6 +918,10 @@ Future<void> showHoldingCrudSheet(
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) {
         final c = NaivesColors.of(ctx);
+        final isSimpleFixed = assetClass.isSingleUnitFixedValue &&
+            currency == Currency.idr &&
+            (editing == null || editing.quantity == 1.0);
+        final labels = labelsFor(assetClass);
         return SafeArea(
           top: false,
           child: Container(
@@ -809,36 +954,12 @@ Future<void> showHoldingCrudSheet(
                   Row(
                     children: [
                       Expanded(
-                        flex: 4,
-                        child: TextField(
-                          controller: symCtrl,
-                          textCapitalization: TextCapitalization.characters,
-                          decoration: const InputDecoration(
-                            labelText: 'Ticker',
-                            hintText: 'BBCA.JK / VOO',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        flex: 6,
-                        child: TextField(
-                          controller: nameCtrl,
-                          decoration: const InputDecoration(labelText: 'Name'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
                         flex: 5,
                         child: DropdownButtonFormField<PortfolioAssetClass>(
                           isExpanded: true,
                           initialValue: assetClass,
                           decoration: const InputDecoration(labelText: 'Class'),
-                          items: PortfolioAssetClass.values
+                          items: availableClasses
                               .map((cls) => DropdownMenuItem(
                                     value: cls,
                                     child: Text(
@@ -850,7 +971,42 @@ Future<void> showHoldingCrudSheet(
                                   ))
                               .toList(),
                           onChanged: (v) {
-                            if (v != null) setState(() => assetClass = v);
+                            if (v == null) return;
+                            setState(() {
+                              final prevSimple =
+                                  assetClass.isSingleUnitFixedValue &&
+                                      currency == Currency.idr &&
+                                      (editing == null ||
+                                          editing.quantity == 1.0);
+                              assetClass = v;
+                              if (editing == null && !brokerTouched) {
+                                brokerCtrl.text = defaultBrokerFor(v);
+                              }
+                              if (editing == null) {
+                                if (v == PortfolioAssetClass.usGlobal) {
+                                  currency = Currency.usd;
+                                  if (IdrFormatters.readFormattedInt(
+                                          tfxCtrl.text) <=
+                                      1) {
+                                    tfxCtrl.text = IdrFormatters.formatInt(
+                                      store.settings.usdIdr,
+                                    );
+                                  }
+                                } else {
+                                  currency = Currency.idr;
+                                  tfxCtrl.text = '1';
+                                }
+                              }
+                              final nextSimple =
+                                  assetClass.isSingleUnitFixedValue &&
+                                      currency == Currency.idr &&
+                                      (editing == null ||
+                                          editing.quantity == 1.0);
+                              if (prevSimple != nextSimple) {
+                                avgCtrl.clear();
+                                pxCtrl.clear();
+                              }
+                            });
                           },
                         ),
                       ),
@@ -859,14 +1015,17 @@ Future<void> showHoldingCrudSheet(
                         flex: 4,
                         child: TextField(
                           controller: brokerCtrl,
-                          decoration:
-                              const InputDecoration(labelText: 'Broker'),
+                          onChanged: (_) => brokerTouched = true,
+                          decoration: InputDecoration(
+                            labelText: labels.brokerLabel,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 6),
                       Expanded(
                         flex: 3,
                         child: DropdownButtonFormField<Currency>(
+                          key: ValueKey('holding_cur_${currency.name}'),
                           isExpanded: true,
                           initialValue: currency,
                           decoration: const InputDecoration(labelText: 'Cur'),
@@ -901,48 +1060,113 @@ Future<void> showHoldingCrudSheet(
                   Row(
                     children: [
                       Expanded(
+                        flex: 4,
                         child: TextField(
-                          controller: qtyCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
+                          controller: symCtrl,
+                          textCapitalization: TextCapitalization.characters,
+                          decoration: InputDecoration(
+                            labelText: labels.symLabel,
+                            hintText: labels.symHint,
                           ),
-                          decoration: const InputDecoration(labelText: 'Qty'),
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 8),
                       Expanded(
+                        flex: 6,
                         child: TextField(
-                          controller: avgCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
+                          controller: nameCtrl,
+                          decoration: InputDecoration(
+                            labelText: labels.nameLabel,
+                            hintText: labels.nameHint,
                           ),
-                          decoration:
-                              const InputDecoration(labelText: 'Avg Cost'),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: TextField(
-                          controller: pxCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          decoration:
-                              const InputDecoration(labelText: 'Live Price'),
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  TextField(
-                    controller: tfxCtrl,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [IdrThousandsInputFormatter()],
-                    decoration: const InputDecoration(
-                      labelText:
-                          'Frozen Trade-Date FX (1 for IDR, e.g. 15.800 for USD)',
+                  if (isSimpleFixed) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: avgCtrl,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [IdrThousandsInputFormatter()],
+                            decoration: InputDecoration(
+                              labelText: labels.avgLabel,
+                              hintText: '50.000.000',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: pxCtrl,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [IdrThousandsInputFormatter()],
+                            decoration: InputDecoration(
+                              labelText: labels.pxLabel,
+                              hintText: 'Optional (= Principal)',
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Smart Simple Mode: Qty auto-sets to 1. Leave Current Value blank if equal to Principal.',
+                      style: TextStyle(fontSize: 10.5, color: c.ink2),
+                    ),
+                  ] else ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: qtyCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration:
+                                InputDecoration(labelText: labels.qtyLabel),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: TextField(
+                            controller: avgCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration:
+                                InputDecoration(labelText: labels.avgLabel),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: TextField(
+                            controller: pxCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration:
+                                InputDecoration(labelText: labels.pxLabel),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (currency == Currency.usd) ...[
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: tfxCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [IdrThousandsInputFormatter()],
+                      decoration: const InputDecoration(
+                        labelText:
+                            'Frozen Trade-Date FX (IDR per 1 USD, e.g. 16.000)',
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   Row(
                     children: [
@@ -967,12 +1191,54 @@ Future<void> showHoldingCrudSheet(
                       Expanded(
                         child: ElevatedButton(
                           onPressed: () async {
-                            final sym = symCtrl.text.trim().toUpperCase();
-                            final qty = double.tryParse(qtyCtrl.text) ?? 0;
-                            final px = double.tryParse(pxCtrl.text) ?? 0;
-                            final avg = double.tryParse(avgCtrl.text) ?? px;
-                            if (sym.isEmpty || qty <= 0 || px <= 0) {
-                              onToast('Enter valid ticker, qty, and price');
+                            final brokerText = brokerCtrl.text.trim().isEmpty
+                                ? defaultBrokerFor(assetClass)
+                                : brokerCtrl.text.trim();
+                            var sym = symCtrl.text.trim().toUpperCase();
+                            if (sym.isEmpty && isSimpleFixed) {
+                              final suffix =
+                                  assetClass == PortfolioAssetClass.deposito
+                                      ? 'DEP'
+                                      : 'P2P';
+                              final firstWord = RegExp(r'[A-Za-z0-9]+')
+                                  .firstMatch(brokerText)
+                                  ?.group(0)
+                                  ?.toUpperCase();
+                              if (firstWord != null && firstWord.isNotEmpty) {
+                                final stem = firstWord.length > 8
+                                    ? firstWord.substring(0, 8)
+                                    : firstWord;
+                                sym = '$stem-$suffix';
+                              } else {
+                                sym = suffix;
+                              }
+                            }
+                            final rawAvg = parseSmartNumber(
+                              avgCtrl.text,
+                              isWholeIdr: isSimpleFixed,
+                            );
+                            final rawPx = parseSmartNumber(
+                              pxCtrl.text,
+                              isWholeIdr: isSimpleFixed,
+                            );
+                            final qty = isSimpleFixed
+                                ? (editing != null && editing.quantity != 1.0
+                                    ? editing.quantity
+                                    : 1.0)
+                                : parseSmartNumber(
+                                    qtyCtrl.text,
+                                    isWholeIdr: false,
+                                  );
+                            final px = isSimpleFixed
+                                ? (rawPx > 0 ? rawPx : rawAvg)
+                                : rawPx;
+                            final avg = rawAvg > 0 ? rawAvg : px;
+                            if (isSimpleFixed ? px <= 0 : (sym.isEmpty || qty <= 0 || px <= 0)) {
+                              onToast(
+                                isSimpleFixed
+                                    ? 'Enter valid principal amount'
+                                    : 'Enter valid ticker, qty, and price',
+                              );
                               return;
                             }
                             final rawTfx =
@@ -982,19 +1248,20 @@ Future<void> showHoldingCrudSheet(
                                     ? rawTfx
                                     : store.settings.usdIdr)
                                 : 1;
+                            final defaultName = isSimpleFixed
+                                ? '$brokerText ${assetClass.shortLabel}'
+                                : sym;
                             final obj = PortfolioHolding(
                               id: editing?.id ?? UuidV7.generate(),
                               symbol: sym,
                               name: nameCtrl.text.trim().isEmpty
-                                  ? sym
+                                  ? defaultName
                                   : nameCtrl.text.trim(),
                               assetClass: assetClass,
-                              broker: brokerCtrl.text.trim().isEmpty
-                                  ? 'Stockbit'
-                                  : brokerCtrl.text.trim(),
+                              broker: brokerText,
                               currency: currency,
                               quantity: qty,
-                              avgCostNative: avg > 0 ? avg : px,
+                              avgCostNative: avg,
                               currentPriceNative: px,
                               tradeFxRate: tfx,
                               updatedAt: store.clock.nowIsoTimestamp(),

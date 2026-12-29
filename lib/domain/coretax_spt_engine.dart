@@ -105,6 +105,9 @@ class CoretaxSptEngine {
 
   static String _kodeHartaForHolding(PortfolioHolding h) =>
       switch (h.assetClass) {
+        PortfolioAssetClass.deposito => '014',
+        PortfolioAssetClass.reksadana => '036',
+        PortfolioAssetClass.sbnObligasi => '037',
         PortfolioAssetClass.idxStocks => '031',
         PortfolioAssetClass.usGlobal => '032',
         PortfolioAssetClass.reksadanaSbn => '021',
