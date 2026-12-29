@@ -13,6 +13,9 @@ class UpcomingBillItem {
     required this.isLoan,
     required this.isPosted,
     this.isShortTermLoan = false,
+    this.isCreditCard = false,
+    this.dueDateIso,
+    this.isOverdue = false,
   });
 
   final String id;
@@ -22,6 +25,9 @@ class UpcomingBillItem {
   final bool isLoan;
   final bool isPosted;
   final bool isShortTermLoan;
+  final bool isCreditCard;
+  final String? dueDateIso;
+  final bool isOverdue;
 }
 
 /// Calm daily spending allowance:
@@ -108,6 +114,7 @@ class DailyMasteryEngine {
     required String Function(int) formatCompactRp,
     required String Function(int) formatBpsPercent,
   }) {
+    final ccOverdue = computed.hasOverdueCc;
     final ccHigh = computed.maxCcUtilizationPct >= 60;
     final flipHanging = computed.flipClearingBalanceIdr != 0;
     final hasIncome = computed.earnedIncomeIdr > 0;
@@ -115,6 +122,7 @@ class DailyMasteryEngine {
     final negativeSurplus = hasIncome && computed.surplusIdr < 0;
 
     final reasons = <String>[];
+    if (ccOverdue) reasons.add('CC overdue');
     if (ccHigh) reasons.add('CC util ${computed.maxCcUtilizationPct}%');
     if (flipHanging) {
       reasons.add('Flip ${formatCompactRp(computed.flipClearingBalanceIdr)}');
@@ -127,7 +135,7 @@ class DailyMasteryEngine {
     }
 
     if (reasons.isNotEmpty) {
-      final isHardAlert = ccHigh || flipHanging || negativeSurplus;
+      final isHardAlert = ccOverdue || ccHigh || flipHanging || negativeSurplus;
       return OverviewHealthStatus(
         isAlert: isHardAlert,
         gradeGlyph: prePayday ? '•' : computed.grade,
@@ -162,6 +170,8 @@ class DailyMasteryEngine {
     required Iterable<LoanPayable> loans,
     required Iterable<Transaction> transactions,
     required String periodYm,
+    Iterable<Account> accounts = const [],
+    Map<String, AccountPosition> positions = const {},
   }) {
     final items = <UpcomingBillItem>[];
     for (final r in rules) {
@@ -203,8 +213,30 @@ class DailyMasteryEngine {
       );
     }
 
+    for (final acc in accounts) {
+      if (acc.isDeleted || acc.isArchived || acc.accountType != AccountType.cc) {
+        continue;
+      }
+      final pos = positions[acc.id];
+      if (pos == null || pos.billedDueIdr <= 0) continue;
+      items.add(
+        UpcomingBillItem(
+          id: acc.id,
+          title: acc.name,
+          amountIdr: pos.billedDueIdr,
+          dueDay: (acc.dueDay ?? 1).clamp(1, 31),
+          isLoan: false,
+          isCreditCard: true,
+          isPosted: false,
+          dueDateIso: pos.currentDueDateIso,
+          isOverdue: pos.isStatementOverdue,
+        ),
+      );
+    }
+
     items.sort((a, b) {
       if (a.isPosted != b.isPosted) return a.isPosted ? 1 : -1;
+      if (a.isOverdue != b.isOverdue) return a.isOverdue ? -1 : 1;
       return a.dueDay.compareTo(b.dueDay);
     });
     return items;
@@ -218,6 +250,7 @@ class DailyMasteryEngine {
     required Iterable<Transaction> transactions,
     required String periodYm,
     required String todayIso,
+    Iterable<Account> accounts = const [],
     int? monthlyBudgetCapIdr,
   }) {
     final bills = buildUpcomingBills(
@@ -225,11 +258,13 @@ class DailyMasteryEngine {
       loans: loans,
       transactions: transactions,
       periodYm: periodYm,
+      accounts: accounts,
+      positions: computed.positions,
     );
-    // Short-term loans are already 100% deducted inside computed.shortTermDebtIdr;
-    // skip them here to avoid double-counting monthly payments against Spend Pool.
+    // Short-term loans & Credit Card billed statements are already 100% deducted
+    // inside computed.shortTermDebtIdr; skip them here to avoid double-counting.
     final unpaidBills = bills
-        .where((b) => !b.isPosted && !b.isShortTermLoan)
+        .where((b) => !b.isPosted && !b.isShortTermLoan && !b.isCreditCard)
         .fold<int>(0, (s, b) => s + math.max(0, b.amountIdr));
     final goalReserves = goals
         .where((g) => !g.isDeleted && !g.isArchived)

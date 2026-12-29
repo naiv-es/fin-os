@@ -1247,7 +1247,11 @@ class NaivesRepository {
       'SELECT COUNT(*) FROM transactions WHERE category_id = ? AND deleted_at_ms IS NULL',
       [categoryId],
     );
-    if (count > 0) return false;
+    final splitCount = await driftDb.queryCount(
+      'SELECT COUNT(*) FROM transaction_splits WHERE category_id = ? AND deleted_at_ms IS NULL',
+      [categoryId],
+    );
+    if (count > 0 || splitCount > 0) return false;
     await driftDb.transaction(() async {
       final existing = await getRawEntityRow('categories', categoryId);
       final nowMs = _nextCausalUtcMs((existing?['updated_at_ms'] as num?)?.toInt());

@@ -14,6 +14,14 @@ class AccountPosition {
     required this.cicilanRemainingIdr,
     required this.availableLimitIdr,
     required this.utilizationPct,
+    this.billedDueIdr = 0,
+    this.unbilledCycleIdr = 0,
+    this.lastStatementDateIso,
+    this.nextStatementDateIso,
+    this.currentDueDateIso,
+    this.nextCycleDueDateIso,
+    this.isStatementOverdue = false,
+    this.daysUntilDue,
   });
 
   final String accountId;
@@ -34,6 +42,21 @@ class AccountPosition {
 
   /// For cc: rounded utilization percentage (0..999).
   final int utilizationPct;
+
+  /// For cc: closed-statement amount still unpaid after FIFO credits/payments.
+  final int billedDueIdr;
+
+  /// For cc: unbilled current-cycle net activity (`billedDueIdr + unbilledCycleIdr == statementDebtIdr`).
+  final int unbilledCycleIdr;
+
+  final String? lastStatementDateIso;
+  final String? nextStatementDateIso;
+  final String? currentDueDateIso;
+  final String? nextCycleDueDateIso;
+  final bool isStatementOverdue;
+
+  /// Signed calendar days from `asOfDateIso` to `currentDueDateIso` (`0` = today, negative = overdue).
+  final int? daysUntilDue;
 }
 
 class HoldingValuation {
@@ -226,6 +249,7 @@ class LedgerComputation {
     this.spouseTransferOutIdr = 0,
     this.spouseTransferInIdr = 0,
     this.eliminatedSpouseTransferIdr = 0,
+    this.hasOverdueCc = false,
     this.portfolioSummary,
   });
 
@@ -247,6 +271,7 @@ class LedgerComputation {
   final Map<String, FixedAssetPosition> fixedAssetPositions;
   final int flipClearingBalanceIdr;
   final int maxCcUtilizationPct;
+  final bool hasOverdueCc;
   final List<HoldingValuation> holdingValuations;
   final PortfolioSummary? portfolioSummary;
   final int holdingsMarketValueIdr;
@@ -553,6 +578,49 @@ class NaivesLedgerEngine {
     return false;
   }
 
+  /// Deterministic Credit Card billing-cycle dates (`YYYY-MM-DD`) anchored to [asOfDateIso].
+  /// If `dueDay > statementDay`, the due date falls in the same month as the statement cut;
+  /// otherwise it falls in the following calendar month.
+  static ({
+    String lastStatementIso,
+    String nextStatementIso,
+    String? currentDueIso,
+    String? nextCycleDueIso,
+  }) computeCcCycleDates({
+    required int statementDay,
+    int? dueDay,
+    required String asOfDateIso,
+  }) {
+    final safeStmtDay = statementDay.clamp(1, 31);
+    final asOfYm =
+        asOfDateIso.length >= 7 ? asOfDateIso.substring(0, 7) : '2026-12';
+    final thisMonthStmt = WibClock.dateInYm(asOfYm, safeStmtDay);
+    final String lastStmtIso;
+    final String nextStmtIso;
+    if (asOfDateIso.compareTo(thisMonthStmt) >= 0) {
+      lastStmtIso = thisMonthStmt;
+      nextStmtIso = WibClock.dateInYm(WibClock.shiftYm(asOfYm, 1), safeStmtDay);
+    } else {
+      lastStmtIso =
+          WibClock.dateInYm(WibClock.shiftYm(asOfYm, -1), safeStmtDay);
+      nextStmtIso = thisMonthStmt;
+    }
+    String? dueForStmt(String stmtIso) {
+      if (dueDay == null) return null;
+      final safeDue = dueDay.clamp(1, 31);
+      final stmtYm = stmtIso.substring(0, 7);
+      final dueYm = safeDue > safeStmtDay ? stmtYm : WibClock.shiftYm(stmtYm, 1);
+      return WibClock.dateInYm(dueYm, safeDue);
+    }
+
+    return (
+      lastStatementIso: lastStmtIso,
+      nextStatementIso: nextStmtIso,
+      currentDueIso: dueForStmt(lastStmtIso),
+      nextCycleDueIso: dueForStmt(nextStmtIso),
+    );
+  }
+
   static LedgerComputation compute({
     required NaivesLedgerSnapshot snapshot,
     required String periodYm,
@@ -560,6 +628,7 @@ class NaivesLedgerEngine {
     String? currentUserId,
     String? asOfDateIso,
   }) {
+    final resolvedAsOfDate = asOfDateIso ?? '$periodYm-28';
     final settings = snapshot.settings;
     final resolvedUserId = currentUserId ?? settings.ownerUserId;
     final categoryById = {for (final c in snapshot.categories) c.id: c};
@@ -640,41 +709,102 @@ class NaivesLedgerEngine {
 
       if (a.accountType == AccountType.cc) {
         var stmtDebt = a.openingBalanceIdr;
+        final cycleDates = a.statementDay != null
+            ? computeCcCycleDates(
+                statementDay: a.statementDay!,
+                dueDay: a.dueDay,
+                asOfDateIso: resolvedAsOfDate,
+              )
+            : null;
+        var closedStmt = 0;
+        var postCharges = 0;
+        var postCredits = 0;
+        if (cycleDates != null) {
+          final openingAnchor =
+              cycleDates.currentDueIso ?? cycleDates.lastStatementIso;
+          if (a.openingBalanceDate.compareTo(openingAnchor) <= 0) {
+            closedStmt += a.openingBalanceIdr;
+          } else if (a.openingBalanceIdr >= 0) {
+            postCharges += a.openingBalanceIdr;
+          } else {
+            postCredits += a.openingBalanceIdr.abs();
+          }
+        }
+
         for (final t in accTxs) {
           if (t.txDate.compareTo(cutoff) < 0) continue;
 
+          var txDelta = 0;
           if (t.splits.isNotEmpty) {
             for (final sp in t.splits) {
               if (sp.isDeleted) continue;
               if (sp.accountId == a.id) {
                 if (t.txType.isInflow) {
-                  stmtDebt -= sp.amountIdr;
+                  txDelta -= sp.amountIdr;
                 } else {
-                  stmtDebt += sp.amountIdr;
+                  txDelta += sp.amountIdr;
                 }
               }
             }
             // Fix A2: always charge transaction fee to primary account on split tender.
             if (t.feeIdr > 0 && t.accountId == a.id) {
-              stmtDebt += t.feeIdr;
+              txDelta += t.feeIdr;
             }
           } else if (t.accountId == a.id) {
             if (t.txType == TxType.expense ||
                 t.txType == TxType.installmentBill ||
                 t.txType == TxType.loanPayment ||
                 t.txType == TxType.assetPurchase) {
-              stmtDebt += t.amountIdr + t.feeIdr;
+              txDelta += t.amountIdr + t.feeIdr;
             } else if (t.txType.isInflow) {
               // Refunds / cashback reduce statement debt cleanly (can go negative!).
-              stmtDebt -= t.amountIdr;
+              txDelta -= t.amountIdr;
             } else if (t.txType == TxType.reconciliationAdj) {
-              stmtDebt += t.reconciliationSignedDeltaIdr;
+              txDelta += t.reconciliationSignedDeltaIdr;
             }
           }
           if (t.toAccountId == a.id && t.txType == TxType.ccPayment) {
-            stmtDebt -= t.amountIdr;
+            txDelta -= t.amountIdr;
+          }
+
+          stmtDebt += txDelta;
+          if (cycleDates != null) {
+            if (t.txDate.compareTo(cycleDates.lastStatementIso) <= 0) {
+              closedStmt += txDelta;
+            } else if (txDelta > 0) {
+              postCharges += txDelta;
+            } else if (txDelta < 0) {
+              postCredits += txDelta.abs();
+            }
           }
         }
+
+        final int billedDue;
+        final int unbilledCycle;
+        if (cycleDates != null) {
+          if (closedStmt > 0) {
+            final applied = math.min(closedStmt, postCredits);
+            billedDue = closedStmt - applied;
+            final excessCredit = postCredits - applied;
+            unbilledCycle = postCharges - excessCredit;
+          } else {
+            billedDue = 0;
+            unbilledCycle = closedStmt + postCharges - postCredits;
+          }
+        } else {
+          billedDue = stmtDebt > 0 ? stmtDebt : 0;
+          unbilledCycle = stmtDebt < 0 ? stmtDebt : 0;
+        }
+
+        final currentDueIso = cycleDates?.currentDueIso;
+        final isOverdue = billedDue > 0 &&
+            currentDueIso != null &&
+            resolvedAsOfDate.compareTo(currentDueIso) > 0;
+        final dueDt = _parseIsoDate(currentDueIso);
+        final asOfDt = _parseIsoDate(resolvedAsOfDate);
+        final daysUntilDue = (dueDt != null && asOfDt != null)
+            ? dueDt.difference(asOfDt).inDays
+            : null;
 
         var cicilanRem = 0;
         for (final ci in activeCicilan) {
@@ -698,6 +828,14 @@ class NaivesLedgerEngine {
           cicilanRemainingIdr: cicilanRem,
           availableLimitIdr: avail,
           utilizationPct: util,
+          billedDueIdr: billedDue,
+          unbilledCycleIdr: unbilledCycle,
+          lastStatementDateIso: cycleDates?.lastStatementIso,
+          nextStatementDateIso: cycleDates?.nextStatementIso,
+          currentDueDateIso: currentDueIso,
+          nextCycleDueDateIso: cycleDates?.nextCycleDueIso,
+          isStatementOverdue: isOverdue,
+          daysUntilDue: daysUntilDue,
         );
       } else if (a.accountType == AccountType.fixedAsset) {
         positions[a.id] = AccountPosition(
@@ -786,6 +924,7 @@ class NaivesLedgerEngine {
     var legacyFixedAssets = 0;
     var flipBal = 0;
     var maxCcUtil = 0;
+    var hasOverdueCc = false;
 
     for (final a in visibleAccounts) {
       // Archived accounts remain in `positions` for historical lookup and
@@ -796,6 +935,7 @@ class NaivesLedgerEngine {
         case AccountType.cc:
           shortTermDebt += p.balanceIdr;
           if (p.utilizationPct > maxCcUtil) maxCcUtil = p.utilizationPct;
+          if (p.isStatementOverdue) hasOverdueCc = true;
         case AccountType.rdn:
           rdnCash += p.balanceIdr;
         case AccountType.clearing:
@@ -923,7 +1063,6 @@ class NaivesLedgerEngine {
     final netFixedAssetEquity = legacyFixedAssets + positiveFixedAssetEquity;
 
     // 3. Event-sourced Portfolio Replay separating Market P&L, FX P&L, Realized P&L, Dividends, Fees, Taxes & XIRR.
-    final resolvedAsOfDate = asOfDateIso ?? '$periodYm-28';
     final rdnAccounts = visibleAccounts
         .where((a) => !a.isArchived && a.accountType == AccountType.rdn)
         .toList();
@@ -1272,6 +1411,7 @@ class NaivesLedgerEngine {
       fixedAssetPositions: fixedAssetPositions,
       flipClearingBalanceIdr: flipBal,
       maxCcUtilizationPct: maxCcUtil,
+      hasOverdueCc: hasOverdueCc,
       holdingValuations: holdingValuations,
       portfolioSummary: portfolioSummary,
       holdingsMarketValueIdr: holdingsMv,
@@ -1373,7 +1513,23 @@ class NaivesLedgerEngine {
           continue;
         }
       }
-      if (_isCoreExpenseTx(t, categoryById)) {
+      if (t.txType == TxType.expense || t.txType == TxType.installmentBill) {
+        final hasSplitCategories = t.splits
+            .any((sp) => !sp.isDeleted && (sp.categoryId?.isNotEmpty ?? false));
+        if (hasSplitCategories) {
+          for (final sp in t.splits) {
+            if (sp.isDeleted) continue;
+            final spCatId = (sp.categoryId != null && sp.categoryId!.isNotEmpty)
+                ? sp.categoryId!
+                : t.categoryId;
+            final isCore = t.ownerScope != OwnerScope.familySupport &&
+                (categoryById[spCatId]?.isCoreLiving ?? true);
+            if (isCore) burn += sp.amountIdr;
+          }
+        } else if (_isCoreExpenseTx(t, categoryById)) {
+          burn += effectiveAmount;
+        }
+      } else if (_isCoreExpenseTx(t, categoryById)) {
         burn += effectiveAmount;
       } else if (t.txType == TxType.loanPayment) {
         if (t.interestIdr > 0) {

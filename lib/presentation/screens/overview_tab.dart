@@ -629,6 +629,7 @@ class OverviewTab extends StatelessWidget {
                 transactions: store.visibleTransactions,
                 periodYm: store.selectedYm,
                 todayIso: store.clock.todayIso(),
+                accounts: store.visibleAccounts,
                 monthlyBudgetCapIdr: store.activeLens == HouseholdLens.household
                     ? store.settings.coreMonthlyBudgetIdr
                     : null,
@@ -643,7 +644,9 @@ class OverviewTab extends StatelessWidget {
                 loans: store.visibleLoanPayables,
                 transactions: store.visibleTransactions,
                 periodYm: store.selectedYm,
-              ).where((b) => !b.isPosted).take(3).toList();
+                accounts: store.visibleAccounts,
+                positions: comp.positions,
+              ).where((b) => !b.isPosted).take(4).toList();
               final nFlex = b50.needsPct.round().clamp(0, 100);
               final wFlex = b50.wantsPct.round().clamp(0, 100);
               final fFlex = b50.futurePct.round().clamp(0, 100);
@@ -807,7 +810,16 @@ class OverviewTab extends StatelessWidget {
                             InkWell(
                               borderRadius: BorderRadius.circular(999),
                               onTap: () {
-                                if (b.isLoan) {
+                                if (b.isCreditCard) {
+                                  if (store.isReadOnlyPartnerView) {
+                                    onToast(store.partnerReadOnlyMessage);
+                                  } else {
+                                    onOpenQuickRecord(
+                                      presetType: TxType.ccPayment,
+                                      targetCcId: b.id,
+                                    );
+                                  }
+                                } else if (b.isLoan) {
                                   if (store.isReadOnlyPartnerView) {
                                     onToast(store.partnerReadOnlyMessage);
                                   } else {
@@ -822,10 +834,15 @@ class OverviewTab extends StatelessWidget {
                                 }
                               },
                               child: NaivesPill(
-                                text:
-                                    'D${b.dueDay} ${b.title} • ${IdrFormatters.formatCompactRp(b.amountIdr, masked: masked)}',
-                                color: c.ink2,
-                                background: c.elevated,
+                                text: b.isOverdue
+                                    ? 'OVERDUE ${b.title} • ${IdrFormatters.formatCompactRp(b.amountIdr, masked: masked)}'
+                                    : 'D${b.dueDay} ${b.title} • ${IdrFormatters.formatCompactRp(b.amountIdr, masked: masked)}',
+                                color: b.isOverdue
+                                    ? c.vermilion
+                                    : (b.isCreditCard ? c.ochre : c.ink2),
+                                background: b.isOverdue
+                                    ? c.vermilionBg
+                                    : (b.isCreditCard ? c.ochreBg : c.elevated),
                               ),
                             ),
                         ],

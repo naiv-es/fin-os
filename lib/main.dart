@@ -16,7 +16,7 @@ Future<void> main() async {
   runApp(const NaivesAccountantApp());
 }
 
-/// Naives Accountant v5.8.0 — Production Application Entrypoint.
+/// Naives Accountant v5.9.0 — Production Application Entrypoint.
 class NaivesAccountantApp extends StatefulWidget {
   const NaivesAccountantApp({
     super.key,
