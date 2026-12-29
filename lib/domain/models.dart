@@ -198,15 +198,51 @@ enum TxSource {
 }
 
 enum PortfolioAssetClass {
+  deposito('Deposito'),
+  reksadana('Reksadana'),
+  sbnObligasi('SBN / Obligasi'),
+  reksadanaSbn('Reksadana & SBN'),
   idxStocks('IDX Stocks'),
   usGlobal('US / Global'),
-  reksadanaSbn('Reksadana & SBN'),
+  gold('Gold'),
   crypto('Crypto'),
-  p2pLending('P2P Lending'),
-  gold('Gold');
+  p2pLending('P2P Lending');
 
   const PortfolioAssetClass(this.dbValue);
   final String dbValue;
+
+  /// True for fixed-nominal instruments where Smart Simple Mode defaults Qty = 1
+  /// and asks only for Principal (Rp) + Current Value (Rp).
+  bool get isSingleUnitFixedValue =>
+      this == PortfolioAssetClass.deposito ||
+      this == PortfolioAssetClass.p2pLending;
+
+  /// Legacy combined bucket retained strictly for lossless backwards compatibility.
+  bool get isLegacyCombined => this == PortfolioAssetClass.reksadanaSbn;
+
+  String get shortLabel => switch (this) {
+        PortfolioAssetClass.deposito => 'Deposito',
+        PortfolioAssetClass.reksadana => 'Reksadana',
+        PortfolioAssetClass.sbnObligasi => 'SBN',
+        PortfolioAssetClass.reksadanaSbn => 'RD & SBN',
+        PortfolioAssetClass.idxStocks => 'IDX',
+        PortfolioAssetClass.usGlobal => 'US/Global',
+        PortfolioAssetClass.gold => 'Gold',
+        PortfolioAssetClass.crypto => 'Crypto',
+        PortfolioAssetClass.p2pLending => 'P2P',
+      };
+
+  /// Clean Indonesian investor ordering for new holdings (omits legacy combined bucket).
+  static List<PortfolioAssetClass> get creatableValues => const [
+        PortfolioAssetClass.deposito,
+        PortfolioAssetClass.reksadana,
+        PortfolioAssetClass.sbnObligasi,
+        PortfolioAssetClass.idxStocks,
+        PortfolioAssetClass.usGlobal,
+        PortfolioAssetClass.gold,
+        PortfolioAssetClass.crypto,
+        PortfolioAssetClass.p2pLending,
+      ];
 
   static PortfolioAssetClass fromDb(String? v) =>
       PortfolioAssetClass.values.firstWhere(

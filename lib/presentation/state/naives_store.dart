@@ -280,6 +280,7 @@ class NaivesStore extends ChangeNotifier {
       );
 
   bool get needsV51SqlUpgrade => syncEngine.needsV51SqlUpgrade;
+  bool get needsV58PortfolioSqlUpgrade => syncEngine.needsV58PortfolioSqlUpgrade;
   int get cloudSchemaVersion => syncEngine.cloudSchemaVersion;
 
   List<FixedAsset> get visibleFixedAssets =>

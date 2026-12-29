@@ -73,6 +73,8 @@ class SyncEngine {
   int get cloudSchemaVersion => _cloudSchemaVersion;
   bool get needsV51SqlUpgrade =>
       _cloudSchemaVersion > 0 && _cloudSchemaVersion < 51;
+  bool get needsV58PortfolioSqlUpgrade =>
+      _cloudSchemaVersion > 0 && _cloudSchemaVersion < 56;
   Map<String, int> get syncCursors => Map.unmodifiable(_syncCursors);
   Map<String, String> get memberNames => Map.unmodifiable(_memberNames);
   int get lifecycleResumedCount => _lifecycleResumedCount;
@@ -805,6 +807,29 @@ class SyncEngine {
             (op.entityTable == 'portfolio_activities' && actType == 'SPLIT')) {
           // Leave pending until SUPABASE_V5_UPGRADE.sql widens CHECK constraints.
           continue;
+        }
+      }
+      if (needsV58PortfolioSqlUpgrade) {
+        if (op.entityTable == 'portfolio_holdings') {
+          final assetClass =
+              (preDecoded['asset_class'] ?? preLocal?['asset_class'])
+                  ?.toString();
+          if (SyncableTables.v58PortfolioAssetClasses.contains(assetClass)) {
+            // Leave pending until SUPABASE_V5_8_PORTFOLIO.sql widens CHECK constraint.
+            continue;
+          }
+        } else if (op.entityTable == 'portfolio_activities') {
+          final holdingId =
+              (preDecoded['holding_id'] ?? preLocal?['holding_id'])?.toString();
+          if (holdingId != null && holdingId.isNotEmpty) {
+            final parent =
+                await repository.getRawEntityRow('portfolio_holdings', holdingId);
+            final parentClass = parent?['asset_class']?.toString();
+            if (SyncableTables.v58PortfolioAssetClasses.contains(parentClass)) {
+              // Defer child activities so remote FK never hits 23503 while parent is deferred.
+              continue;
+            }
+          }
         }
       }
 

@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../domain/idr_formatters.dart';
 import '../../domain/ips_rebalance_engine.dart';
+import '../../domain/ledger_engine.dart';
 import '../../domain/models.dart';
 import '../../domain/portfolio_engine.dart';
+import '../../domain/portfolio_grouping.dart';
 import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
@@ -33,6 +35,13 @@ class PortfolioTab extends StatefulWidget {
 }
 
 class _PortfolioTabState extends State<PortfolioTab> {
+  bool _heroDetailsExpanded = false;
+  bool _showDonutChart = false;
+  PortfolioGroupMode _groupMode = PortfolioGroupMode.assetClass;
+  PortfolioSortMode _sortMode = PortfolioSortMode.valueDesc;
+  String? _selectedClassFilter;
+  final Set<String> _collapsedGroups = {};
+
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
@@ -507,17 +516,65 @@ class _PortfolioTabState extends State<PortfolioTab> {
         : 100;
     final usdPct = 100 - idrPct;
 
-    final allocEntries = comp.allocationByClass.entries.toList()
+    // Live RDN custody cash entries reconciled directly into Hero total.
+    final rdnEntries = store.visibleAccounts
+        .where((a) => !a.isArchived && a.accountType == AccountType.rdn)
+        .map(
+          (a) => PortfolioRdnEntry(
+            account: a,
+            balanceIdr: comp.positions[a.id]?.balanceIdr ?? 0,
+          ),
+        )
+        .toList();
+
+    final allocEntries = comp.allocationByClass.entries
+        .where((e) => e.value > 0)
+        .toList()
       ..sort((a, b) => b.value.compareTo(a.value));
+    final allocSum = allocEntries.fold<int>(0, (s, e) => s + e.value);
+
+    // Clear stale filter if lens switched and filtered class no longer exists.
+    final activeFilter = _selectedClassFilter != null &&
+            (allocEntries.any((e) => e.key == _selectedClassFilter) ||
+                comp.holdingValuations.any(
+                  (hv) => hv.holding.assetClass.dbValue == _selectedClassFilter,
+                ) ||
+                (_selectedClassFilter == PortfolioGrouper.rdnCashBucketKey &&
+                    rdnEntries.isNotEmpty))
+        ? _selectedClassFilter
+        : null;
+
     final allocSlices = List.generate(allocEntries.length, (i) {
       final e = allocEntries[i];
       return DonutSlice(
         key: e.key,
         label: e.key,
         valueIdr: e.value,
-        color: palette[i % palette.length],
+        color: _bucketColor(c, e.key, fallback: palette[i % palette.length]),
       );
     });
+
+    final ipsTargets =
+        IpsRebalanceEngine.parseTargetsJson(store.settings.ipsTargetsJson);
+    final ipsPlan = IpsRebalanceEngine.computeInflowPlan(
+      allocationByClassIdr: comp.allocationByClass,
+      targetsPct: ipsTargets,
+      newCashInflowIdr: store.settings.ipsInflowPlanIdr,
+    );
+    final topUnderweight = ipsPlan
+        .where((r) => r.targetPct > 0 && r.driftPct < -1.0)
+        .toList()
+      ..sort((a, b) => a.driftPct.compareTo(b.driftPct));
+
+    final groups = PortfolioGrouper.buildGroups(
+      valuations: comp.holdingValuations,
+      summary: summary,
+      rdnEntries: rdnEntries,
+      portfolioTotalIdr: comp.portfolioTotalIdr,
+      groupMode: _groupMode,
+      sortMode: _sortMode,
+      filterAssetClassKey: activeFilter,
+    );
 
     final hasEventAttribution = summary != null &&
         (summary.totalRealizedPnlIdr != 0 ||
@@ -528,38 +585,43 @@ class _PortfolioTabState extends State<PortfolioTab> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // Balanced thumb-friendly action strip
         if (!store.isReadOnlyPartnerView) ...[
-          Wrap(
-            spacing: 7,
-            runSpacing: 6,
+          Row(
             children: [
-              _PortfolioActionPill(
-                label: '+ Trade',
-                icon: Icons.swap_vert_rounded,
-                color: c.sage,
-                onTap: () => showTradeLoggerSheet(
-                  context,
-                  store: store,
-                  onToast: onToast,
+              Expanded(
+                child: _PortfolioActionPill(
+                  label: '+ Trade',
+                  icon: Icons.swap_vert_rounded,
+                  color: c.sage,
+                  onTap: () => showTradeLoggerSheet(
+                    context,
+                    store: store,
+                    onToast: onToast,
+                  ),
                 ),
               ),
-              _PortfolioActionPill(
-                label: summary != null && summary.staleHoldingsCount > 0
-                    ? 'Update Prices (${summary.staleHoldingsCount} stale)'
-                    : 'Update Prices',
-                icon: Icons.price_change_outlined,
-                color: summary != null && summary.staleHoldingsCount > 0
-                    ? c.ochre
-                    : c.indigo,
-                onTap: () => showBatchPriceUpdateSheet(
-                  context,
-                  store: store,
-                  onToast: onToast,
+              const SizedBox(width: 8),
+              Expanded(
+                child: _PortfolioActionPill(
+                  label: summary != null && summary.staleHoldingsCount > 0
+                      ? 'Update Prices (${summary.staleHoldingsCount} stale)'
+                      : 'Update Prices',
+                  icon: Icons.price_change_outlined,
+                  color: summary != null && summary.staleHoldingsCount > 0
+                      ? c.ochre
+                      : c.indigo,
+                  onTap: () => showBatchPriceUpdateSheet(
+                    context,
+                    store: store,
+                    onToast: onToast,
+                  ),
                 ),
               ),
             ],
           ),
         ],
+
         if (summary != null && summary.hasRdnCashWarning) ...[
           const SizedBox(height: 9),
           NaivesSemanticCard(
@@ -590,24 +652,25 @@ class _PortfolioTabState extends State<PortfolioTab> {
         ],
         const SizedBox(height: 11),
 
-        // Hero Card with hairline Market/FX/Attribution + XIRR + IDR/USD Bar
+        // Calm 2-Line Executive Hero Card with collapsible Details drawer
         NaivesSemanticCard(
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'TOTAL CAPITAL (+ RDN CASH)',
+                          'INVESTMENT CAPITAL',
                           style: NaivesTypography.uiText(
                             context,
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
-                            letterSpacing: 0.85,
+                            letterSpacing: 0.9,
                             color: c.ink2,
                           ),
                         ),
@@ -615,11 +678,9 @@ class _PortfolioTabState extends State<PortfolioTab> {
                         FittedBox(
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerLeft,
-                          child: Text(
-                            IdrFormatters.formatRp(
-                              comp.portfolioTotalIdr,
-                              masked: masked,
-                            ),
+                          child: KakeiboRollingMoney(
+                            valueIdr: comp.portfolioTotalIdr,
+                            masked: masked,
                             style: NaivesTypography.money(
                               context,
                               fontSize: 26,
@@ -628,33 +689,38 @@ class _PortfolioTabState extends State<PortfolioTab> {
                             ),
                           ),
                         ),
-                        const SizedBox(height: 3),
-                        Text(
-                          '${IdrFormatters.formatRp(totalPnl, masked: masked, showPlus: true)} (${IdrFormatters.formatPercent(totalPct, showPlus: true)})',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: NaivesTypography.money(
-                            context,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: totalPnl >= 0 ? c.sage : c.vermilion,
-                          ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              '${IdrFormatters.formatRp(totalPnl, masked: masked, showPlus: true)} (${IdrFormatters.formatPercent(totalPct, showPlus: true)})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: NaivesTypography.money(
+                                context,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: totalPnl >= 0 ? c.sage : c.vermilion,
+                              ),
+                            ),
+                            if (summary?.portfolioXirrPct != null)
+                              NaivesPill(
+                                text:
+                                    'XIRR ${IdrFormatters.formatPercent(summary!.portfolioXirrPct!, showPlus: true)}',
+                                color: summary.portfolioXirrPct! >=
+                                        summary.benchmarkSbnPct
+                                    ? c.sage
+                                    : c.ochre,
+                                background: summary.portfolioXirrPct! >=
+                                        summary.benchmarkSbnPct
+                                    ? c.sageBg
+                                    : c.ochreBg,
+                              ),
+                          ],
                         ),
-                        if (summary?.portfolioXirrPct != null) ...[
-                          const SizedBox(height: 5),
-                          NaivesPill(
-                            text:
-                                'XIRR ${IdrFormatters.formatPercent(summary!.portfolioXirrPct!, showPlus: true)} p.a. vs ${IdrFormatters.formatPercent(summary.benchmarkSbnPct)} SBN',
-                            color: summary.portfolioXirrPct! >=
-                                    summary.benchmarkSbnPct
-                                ? c.sage
-                                : c.ochre,
-                            background: summary.portfolioXirrPct! >=
-                                    summary.benchmarkSbnPct
-                                ? c.sageBg
-                                : c.ochreBg,
-                          ),
-                        ],
                       ],
                     ),
                   ),
@@ -662,56 +728,67 @@ class _PortfolioTabState extends State<PortfolioTab> {
                   NaivesMascot(
                     mood: MascotMood.portfolioGrow,
                     persona: store.activeMascotPersona,
-                    size: 62,
+                    size: 50,
                     preferLineSticker: store.settings.preferLineSticker,
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              Divider(color: c.border, height: 1),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Asset Market P&L',
-                          style: NaivesTypography.uiText(
+              Divider(color: c.border, height: 1),
+              InkWell(
+                key: const ValueKey('portfolio_hero_details_toggle'),
+                onTap: () => setState(
+                  () => _heroDetailsExpanded = !_heroDetailsExpanded,
+                ),
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 8, bottom: 2),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'IDR $idrPct% • USD $usdPct%${summary?.portfolioXirrPct != null ? ' • SBN ${IdrFormatters.formatPercent(summary!.benchmarkSbnPct)}' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: NaivesTypography.money(
                             context,
                             fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
                             color: c.ink2,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          IdrFormatters.formatCompactRp(
-                            comp.marketPnlIdr,
-                            masked: masked,
-                            showPlus: true,
-                          ),
-                          style: NaivesTypography.money(
-                            context,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
-                            color: comp.marketPnlIdr >= 0
-                                ? c.sage
-                                : c.vermilion,
-                          ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _heroDetailsExpanded ? 'Hide' : 'Details',
+                        style: NaivesTypography.uiText(
+                          context,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: c.indigo,
                         ),
-                      ],
-                    ),
+                      ),
+                      Icon(
+                        _heroDetailsExpanded
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: c.indigo,
+                      ),
+                    ],
                   ),
-                  Container(width: 1, height: 34, color: c.border),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(left: 12),
+                ),
+              ),
+              if (_heroDetailsExpanded) ...[
+                const SizedBox(height: 9),
+                Row(
+                  children: [
+                    Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'FX Translation P&L',
+                            'Asset Market P&L',
                             style: NaivesTypography.uiText(
                               context,
                               fontSize: 10.5,
@@ -721,292 +798,594 @@ class _PortfolioTabState extends State<PortfolioTab> {
                           const SizedBox(height: 2),
                           Text(
                             IdrFormatters.formatCompactRp(
-                              comp.fxPnlIdr,
+                              comp.marketPnlIdr,
                               masked: masked,
                               showPlus: true,
                             ),
                             style: NaivesTypography.money(
                               context,
-                              fontSize: 13.5,
+                              fontSize: 13,
                               fontWeight: FontWeight.w700,
-                              color: comp.fxPnlIdr >= 0
-                                  ? c.indigo
+                              color: comp.marketPnlIdr >= 0
+                                  ? c.sage
                                   : c.vermilion,
                             ),
                           ),
                         ],
                       ),
                     ),
-                  ),
-                ],
-              ),
-              if (hasEventAttribution) ...[
-                const SizedBox(height: 9),
-                Divider(color: c.border, height: 1),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 14,
-                  runSpacing: 4,
-                  children: [
-                    _MiniStat(
-                      label: 'Realized',
-                      value: IdrFormatters.formatCompactRp(
-                        summary.totalRealizedPnlIdr,
-                        masked: masked,
-                        showPlus: true,
+                    Container(width: 1, height: 32, color: c.border),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'FX Translation P&L',
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 10.5,
+                                color: c.ink2,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              IdrFormatters.formatCompactRp(
+                                comp.fxPnlIdr,
+                                masked: masked,
+                                showPlus: true,
+                              ),
+                              style: NaivesTypography.money(
+                                context,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: comp.fxPnlIdr >= 0
+                                    ? c.indigo
+                                    : c.vermilion,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      color: summary.totalRealizedPnlIdr >= 0
-                          ? c.sage
-                          : c.vermilion,
-                    ),
-                    _MiniStat(
-                      label: 'Dividends',
-                      value: IdrFormatters.formatCompactRp(
-                        summary.totalDividendsIdr,
-                        masked: masked,
-                        showPlus: true,
-                      ),
-                      color: c.indigo,
-                    ),
-                    _MiniStat(
-                      label: 'Fees & Tax',
-                      value: IdrFormatters.formatCompactRp(
-                        -(summary.totalFeesIdr + summary.totalTaxesIdr),
-                        masked: masked,
-                      ),
-                      color: c.ochre,
                     ),
                   ],
                 ),
-              ],
-              const SizedBox(height: 12),
-              Divider(color: c.border, height: 1),
-              const SizedBox(height: 9),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Flexible(
-                    child: Text(
-                      'IDR $idrPct% (${IdrFormatters.formatCompactRp(comp.idrExposureIdr, masked: masked)})',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: NaivesTypography.money(
-                        context,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        color: c.sage,
+                if (hasEventAttribution) ...[
+                  const SizedBox(height: 9),
+                  Divider(color: c.border, height: 1),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 14,
+                    runSpacing: 4,
+                    children: [
+                      _MiniStat(
+                        label: 'Realized',
+                        value: IdrFormatters.formatCompactRp(
+                          summary.totalRealizedPnlIdr,
+                          masked: masked,
+                          showPlus: true,
+                        ),
+                        color: summary.totalRealizedPnlIdr >= 0
+                            ? c.sage
+                            : c.vermilion,
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      'USD $usdPct% (${IdrFormatters.formatCompactRp(comp.usdExposureIdr, masked: masked)})',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: NaivesTypography.money(
-                        context,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
+                      _MiniStat(
+                        label: 'Dividends',
+                        value: IdrFormatters.formatCompactRp(
+                          summary.totalDividendsIdr,
+                          masked: masked,
+                          showPlus: true,
+                        ),
                         color: c.indigo,
                       ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(99),
-                child: SizedBox(
-                  height: 6,
-                  child: Row(
-                    children: [
-                      if (idrPct > 0)
-                        Expanded(
-                          flex: idrPct,
-                          child: Container(color: c.sage),
+                      _MiniStat(
+                        label: 'Fees & Tax',
+                        value: IdrFormatters.formatCompactRp(
+                          -(summary.totalFeesIdr + summary.totalTaxesIdr),
+                          masked: masked,
                         ),
-                      if (usdPct > 0)
-                        Expanded(
-                          flex: usdPct,
-                          child: Container(color: c.indigo),
-                        ),
+                        color: c.ochre,
+                      ),
                     ],
                   ),
+                ],
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'IDR ${IdrFormatters.formatCompactRp(comp.idrExposureIdr, masked: masked)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: NaivesTypography.money(
+                          context,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: c.sage,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'USD ${IdrFormatters.formatCompactRp(comp.usdExposureIdr, masked: masked)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: NaivesTypography.money(
+                          context,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: c.indigo,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
+                const SizedBox(height: 5),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(99),
+                  child: SizedBox(
+                    height: 6,
+                    child: Row(
+                      children: [
+                        if (idrPct > 0)
+                          Expanded(
+                            flex: idrPct,
+                            child: Container(color: c.sage),
+                          ),
+                        if (usdPct > 0)
+                          Expanded(
+                            flex: usdPct,
+                            child: Container(color: c.indigo),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
         const SizedBox(height: 12),
+
+        // Unified Allocation Card: Proportional Bar (default) / Donut toggle + Tap-to-Filter
         NaivesSemanticCard(
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                'Asset Allocation',
-                style: NaivesTypography.display(
-                  context,
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.w700,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Allocation',
+                      style: NaivesTypography.display(
+                        context,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                      color: c.elevated,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: c.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _MiniToggleChip(
+                          key: const ValueKey('portfolio_alloc_bar'),
+                          label: 'Bar',
+                          active: !_showDonutChart,
+                          onTap: () => setState(() => _showDonutChart = false),
+                        ),
+                        _MiniToggleChip(
+                          key: const ValueKey('portfolio_alloc_donut'),
+                          label: 'Donut',
+                          active: _showDonutChart,
+                          onTap: () => setState(() => _showDonutChart = true),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
-              InteractiveDonutChart(
-                slices: allocSlices,
-                totalIdr: comp.portfolioTotalIdr,
-                masked: masked,
-                showCompactValue: false,
-              ),
+              if (allocEntries.isEmpty || allocSum <= 0)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Text(
+                    'Add a holding or fund your RDN to visualize asset mix.',
+                    style: NaivesTypography.uiText(
+                      context,
+                      fontSize: 11.5,
+                      color: c.ink2,
+                    ),
+                  ),
+                )
+              else if (_showDonutChart)
+                InteractiveDonutChart(
+                  slices: allocSlices,
+                  totalIdr: comp.portfolioTotalIdr,
+                  masked: masked,
+                  showCompactValue: false,
+                )
+              else ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(99),
+                  child: SizedBox(
+                    height: 12,
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < allocEntries.length; i++)
+                          if (allocEntries[i].value > 0)
+                            Expanded(
+                              flex: allocEntries[i].value,
+                              child: Opacity(
+                                opacity: activeFilter == null ||
+                                        activeFilter == allocEntries[i].key
+                                    ? 1.0
+                                    : 0.25,
+                                child: Container(
+                                  margin: EdgeInsets.only(
+                                    right:
+                                        i == allocEntries.length - 1 ? 0 : 1.5,
+                                  ),
+                                  color: _bucketColor(
+                                    c,
+                                    allocEntries[i].key,
+                                    fallback: palette[i % palette.length],
+                                  ),
+                                ),
+                              ),
+                            ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (var i = 0; i < allocEntries.length; i++)
+                      () {
+                        final entry = allocEntries[i];
+                        final pct = (entry.value / allocSum) * 100.0;
+                        final selected = activeFilter == entry.key;
+                        final dotColor = _bucketColor(
+                          c,
+                          entry.key,
+                          fallback: palette[i % palette.length],
+                        );
+                        return InkWell(
+                          key: ValueKey('portfolio_filter_${entry.key}'),
+                          onTap: () => setState(() {
+                            _selectedClassFilter =
+                                selected ? null : entry.key;
+                          }),
+                          borderRadius: BorderRadius.circular(999),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? dotColor.withValues(alpha: 0.16)
+                                  : c.elevated,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: selected ? dotColor : c.border,
+                                width: selected ? 1.4 : 1,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: dotColor,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '${_shortBucketLabel(entry.key)} ${pct.toStringAsFixed(0)}%',
+                                  style: NaivesTypography.money(
+                                    context,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: selected ? dotColor : c.ink,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }(),
+                  ],
+                ),
+              ],
+              if (topUnderweight.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Divider(color: c.border, height: 1),
+                InkWell(
+                  onTap: () => store.setWealthSub(0),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 8, bottom: 2),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.balance_rounded,
+                          size: 13,
+                          color: c.sage,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            'IPS drift: ${topUnderweight.first.bucketKey} ${topUnderweight.first.driftPct.toStringAsFixed(1)}% vs target',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: NaivesTypography.uiText(
+                              context,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.ink2,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          'Plan',
+                          style: NaivesTypography.uiText(
+                            context,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.sage,
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 14,
+                          color: c.sage,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
-        const SizedBox(height: 14),
-        Padding(
-          padding: const EdgeInsets.only(left: 2, bottom: 7),
-          child: Text(
-            'HOLDINGS • FROZEN TRADE-FX BASIS',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: NaivesTypography.uiText(
-              context,
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.9,
-              color: c.ink2,
-            ),
-          ),
+        const SizedBox(height: 13),
+
+        // Group Mode Bar (Class | Tier | Broker)
+        NaivesSegmentBar(
+          key: const ValueKey('portfolio_group_bar'),
+          labels: [for (final m in PortfolioGroupMode.values) m.label],
+          selectedIndex: _groupMode.index,
+          onChanged: (idx) => setState(() {
+            _groupMode = PortfolioGroupMode.values[idx];
+            _collapsedGroups.clear();
+          }),
         ),
-        if (comp.holdingValuations.isEmpty)
+        const SizedBox(height: 8),
+
+        // Utility row: group count / active filter + 1-tap Sort pill
+        Row(
+          children: [
+            Expanded(
+              child: activeFilter != null
+                  ? Align(
+                      alignment: Alignment.centerLeft,
+                      child: InkWell(
+                        onTap: () =>
+                            setState(() => _selectedClassFilter = null),
+                        borderRadius: BorderRadius.circular(999),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: c.indigoBg,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: c.indigo.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  'Filter: $activeFilter',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: NaivesTypography.uiText(
+                                    context,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: c.indigo,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(Icons.close_rounded,
+                                  size: 13, color: c.indigo),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  : Text(
+                      'HOLDINGS • ${groups.length} ${groups.length == 1 ? 'GROUP' : 'GROUPS'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.9,
+                        color: c.ink2,
+                      ),
+                    ),
+            ),
+            const SizedBox(width: 8),
+            InkWell(
+              key: const ValueKey('portfolio_sort_pill'),
+              onTap: () => setState(() => _sortMode = _sortMode.next),
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: c.elevated,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: c.borderStrong),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.sort_rounded, size: 13, color: c.ink2),
+                    const SizedBox(width: 4),
+                    Text(
+                      _sortMode.label,
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.ink,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+
+        // Grouped Collapsible Kakeibo Holding Cards (+ visible RDN Custody Cash)
+        if (groups.isEmpty)
           NaivesSemanticCard(
             padding: const EdgeInsets.all(22),
             child: Center(
               child: Text(
-                'No holdings yet. Tap + Holding to add IDX, US, SBN, or Crypto positions.',
+                activeFilter != null
+                    ? 'No items in $activeFilter. Tap the filter chip above to show all.'
+                    : 'No holdings yet. Tap + Holding to add Deposito, SBN, Reksadana, IDX, US, Gold, or Crypto.',
                 textAlign: TextAlign.center,
                 style: NaivesTypography.uiText(context, color: c.ink2),
               ),
             ),
           )
         else
-          KakeiboPaperSheet(
-            children: [
-              for (final hv in comp.holdingValuations)
-                Builder(
-                  builder: (_) {
-                    final h = hv.holding;
-                    final replay = summary?.holdingResults[h.id];
-                    final st = replay?.priceStaleness ?? PriceStaleness.unknown;
-                    final days = replay?.daysSincePriceUpdate;
-                    final stColor = switch (st) {
-                      PriceStaleness.fresh => c.sage,
-                      PriceStaleness.aging => c.ochre,
-                      PriceStaleness.stale => c.vermilion,
-                      PriceStaleness.unknown => c.ink3,
-                    };
-                    final shortSym = h.symbol.length > 4
-                        ? h.symbol.substring(0, 4)
-                        : h.symbol;
-                    final canEditHolding =
-                        store.canEditOwnedRecord(h.ownerUserId);
-                    final ownerName = store.resolveAuthorName(
-                      createdByName: h.createdByName,
-                      createdByUserId: h.createdByUserId,
-                      ownerUserId: h.ownerUserId,
-                    );
-                    return InkWell(
-                      onTap: () => showHoldingHistorySheet(
-                        context,
-                        store: store,
-                        holding: h,
-                        onToast: onToast,
-                      ),
+          for (var gi = 0; gi < groups.length; gi++) ...[
+            if (gi > 0) const SizedBox(height: 10),
+            () {
+              final g = groups[gi];
+              final isCollapsed = _collapsedGroups.contains(g.key);
+              final accent = _bucketColor(
+                c,
+                g.colorKey,
+                fallback: palette[gi % palette.length],
+              );
+              return NaivesSemanticCard(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    InkWell(
+                      key: ValueKey('portfolio_group_${g.key}'),
+                      onTap: () => setState(() {
+                        if (isCollapsed) {
+                          _collapsedGroups.remove(g.key);
+                        } else {
+                          _collapsedGroups.add(g.key);
+                        }
+                      }),
+                      borderRadius: isCollapsed
+                          ? BorderRadius.circular(16)
+                          : const BorderRadius.vertical(
+                              top: Radius.circular(16),
+                            ),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 13,
-                          vertical: 11,
-                        ),
+                        padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
                         child: Row(
                           children: [
                             Container(
-                              width: 38,
-                              height: 38,
+                              width: 30,
+                              height: 30,
                               alignment: Alignment.center,
                               decoration: BoxDecoration(
-                                color: c.indigoBg,
-                                borderRadius: BorderRadius.circular(11),
-                                border: Border.all(
-                                  color: c.indigo.withValues(alpha: 0.25),
-                                ),
+                                color: accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(9),
                               ),
-                              child: Text(
-                                shortSym,
-                                style: NaivesTypography.money(
-                                  context,
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: c.indigo,
-                                ),
+                              child: Icon(
+                                _bucketIcon(g.colorKey),
+                                size: 16,
+                                color: accent,
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: 9),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          g.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: NaivesTypography.uiText(
+                                            context,
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        '${g.itemCount}',
+                                        style: NaivesTypography.money(
+                                          context,
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: c.ink2,
+                                        ),
+                                      ),
+                                      if (g.staleCount > 0) ...[
+                                        const SizedBox(width: 5),
+                                        Container(
+                                          width: 6,
+                                          height: 6,
+                                          decoration: BoxDecoration(
+                                            color: c.vermilion,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
                                   Text(
-                                    '${h.symbol} • ${h.name}',
+                                    g.subtitle,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: NaivesTypography.uiText(
                                       context,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
+                                      fontSize: 10,
+                                      color: c.ink2,
                                     ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Wrap(
-                                    spacing: 5,
-                                    runSpacing: 2,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    children: [
-                                      NaivesPill(text: h.broker),
-                                      if (!canEditHolding &&
-                                          ownerName.isNotEmpty)
-                                        NaivesPill(
-                                          text: 'View only • $ownerName',
-                                          color: c.sakura,
-                                          background: c.sakuraBg,
-                                        ),
-                                      if (days != null)
-                                        NaivesPill(
-                                          text: '${days}d',
-                                          color: stColor,
-                                          background:
-                                              stColor.withValues(alpha: 0.12),
-                                        ),
-                                      if (replay?.xirrPct != null)
-                                        NaivesPill(
-                                          text:
-                                              'XIRR ${IdrFormatters.formatPercent(replay!.xirrPct!, showPlus: true)}',
-                                          color: replay.xirrPct! >= 6.0
-                                              ? c.sage
-                                              : c.ochre,
-                                          background: replay.xirrPct! >= 6.0
-                                              ? c.sageBg
-                                              : c.ochreBg,
-                                        ),
-                                      Text(
-                                        'Qty ${h.quantity == h.quantity.truncateToDouble() ? IdrFormatters.formatInt(h.quantity.round()) : h.quantity}${h.currency == Currency.usd ? ' • FX ${IdrFormatters.formatInt(h.tradeFxRate)}' : ''}',
-                                        style: NaivesTypography.money(
-                                          context,
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w500,
-                                          color: c.ink2,
-                                        ),
-                                      ),
-                                    ],
                                   ),
                                 ],
                               ),
@@ -1017,48 +1396,300 @@ class _PortfolioTabState extends State<PortfolioTab> {
                               children: [
                                 Text(
                                   IdrFormatters.formatRp(
-                                    hv.marketValueIdr,
+                                    g.totalIdr,
                                     masked: masked,
                                   ),
                                   style: NaivesTypography.money(
                                     context,
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
+                                    color: g.totalIdr < 0 ? c.vermilion : c.ink,
                                   ),
                                 ),
                                 Text(
-                                  IdrFormatters.formatPercent(
-                                    hv.nativeReturnPct,
-                                    showPlus: true,
-                                  ),
+                                  g.isRdnCash
+                                      ? '${g.weightPct.toStringAsFixed(1)}% • Cash'
+                                      : '${g.weightPct.toStringAsFixed(1)}% • ${IdrFormatters.formatPercent(g.returnPct, showPlus: true)}',
                                   style: NaivesTypography.money(
                                     context,
-                                    fontSize: 10.5,
+                                    fontSize: 10,
                                     fontWeight: FontWeight.w600,
-                                    color: hv.nativeReturnPct >= 0
-                                        ? c.sage
-                                        : c.vermilion,
+                                    color: g.isRdnCash
+                                        ? c.ink2
+                                        : (g.returnPct >= 0
+                                            ? c.sage
+                                            : c.vermilion),
                                   ),
                                 ),
                               ],
                             ),
-                            const SizedBox(width: 3),
+                            const SizedBox(width: 2),
                             Icon(
-                              canEditHolding
-                                  ? Icons.chevron_right_rounded
-                                  : Icons.lock_outline_rounded,
-                              color: canEditHolding ? c.ink3 : c.sakura,
-                              size: canEditHolding ? 18 : 15,
+                              isCollapsed
+                                  ? Icons.expand_more_rounded
+                                  : Icons.expand_less_rounded,
+                              size: 18,
+                              color: c.ink3,
                             ),
                           ],
                         ),
                       ),
-                    );
-                  },
+                    ),
+                    if (!isCollapsed) ...[
+                      for (final hv in g.holdings) ...[
+                        Divider(height: 1, color: c.border),
+                        _buildHoldingRow(
+                          context,
+                          hv: hv,
+                          summary: summary,
+                          masked: masked,
+                          accent: _bucketColor(
+                            c,
+                            hv.holding.assetClass.dbValue,
+                            fallback: accent,
+                          ),
+                        ),
+                      ],
+                      for (final rdn in g.rdnEntries) ...[
+                        Divider(height: 1, color: c.border),
+                        _buildRdnCashRow(
+                          context,
+                          entry: rdn,
+                          masked: masked,
+                        ),
+                      ],
+                    ],
+                  ],
                 ),
-            ],
-          ),
+              );
+            }(),
+          ],
       ],
+    );
+  }
+
+  Widget _buildHoldingRow(
+    BuildContext context, {
+    required HoldingValuation hv,
+    required PortfolioSummary? summary,
+    required bool masked,
+    required Color accent,
+  }) {
+    final store = widget.store;
+    final c = NaivesColors.of(context);
+    final h = hv.holding;
+    final replay = summary?.holdingResults[h.id];
+    final isStale = replay?.priceStaleness == PriceStaleness.stale;
+    final shortSym = h.symbol.length > 4 ? h.symbol.substring(0, 4) : h.symbol;
+    final canEditHolding = store.canEditOwnedRecord(h.ownerUserId);
+    final ownerName = store.resolveAuthorName(
+      createdByName: h.createdByName,
+      createdByUserId: h.createdByUserId,
+      ownerUserId: h.ownerUserId,
+    );
+    final qtyText = h.assetClass.isSingleUnitFixedValue && h.quantity == 1.0
+        ? h.assetClass.shortLabel
+        : 'Qty ${h.quantity == h.quantity.truncateToDouble() ? IdrFormatters.formatInt(h.quantity.round()) : h.quantity}';
+    final subMeta =
+        '${h.broker} • $qtyText${h.currency == Currency.usd ? ' • USD' : ''}';
+
+    return InkWell(
+      onTap: () => showHoldingHistorySheet(
+        context,
+        store: store,
+        holding: h,
+        onToast: widget.onToast,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: accent.withValues(alpha: 0.25)),
+              ),
+              child: Text(
+                shortSym,
+                style: NaivesTypography.money(
+                  context,
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w700,
+                  color: accent,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          '${h.symbol} • ${h.name}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: NaivesTypography.uiText(
+                            context,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (isStale) ...[
+                        const SizedBox(width: 5),
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: c.vermilion,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text.rich(
+                    TextSpan(
+                      text: subMeta,
+                      style: NaivesTypography.uiText(
+                        context,
+                        fontSize: 10.5,
+                        color: c.ink2,
+                      ),
+                      children: [
+                        if (!canEditHolding && ownerName.isNotEmpty)
+                          TextSpan(
+                            text: ' • $ownerName',
+                            style: NaivesTypography.uiText(
+                              context,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: c.sakura,
+                            ),
+                          ),
+                      ],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  IdrFormatters.formatRp(hv.marketValueIdr, masked: masked),
+                  style: NaivesTypography.money(
+                    context,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  IdrFormatters.formatPercent(
+                    hv.nativeReturnPct,
+                    showPlus: true,
+                  ),
+                  style: NaivesTypography.money(
+                    context,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: hv.nativeReturnPct >= 0 ? c.sage : c.vermilion,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(width: 2),
+            Icon(
+              canEditHolding
+                  ? Icons.chevron_right_rounded
+                  : Icons.lock_outline_rounded,
+              color: canEditHolding ? c.ink3 : c.sakura,
+              size: canEditHolding ? 17 : 14,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRdnCashRow(
+    BuildContext context, {
+    required PortfolioRdnEntry entry,
+    required bool masked,
+  }) {
+    final c = NaivesColors.of(context);
+    final a = entry.account;
+    final neg = entry.balanceIdr < 0;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: neg ? c.vermilionBg : c.sageBg,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              Icons.account_balance_wallet_outlined,
+              size: 16,
+              color: neg ? c.vermilion : c.sage,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  a.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: NaivesTypography.uiText(
+                    context,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  '${a.institution} • Settlement Cash',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: NaivesTypography.uiText(
+                    context,
+                    fontSize: 10.5,
+                    color: c.ink2,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            IdrFormatters.formatRp(entry.balanceIdr, masked: masked),
+            style: NaivesTypography.money(
+              context,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: neg ? c.vermilion : c.ink,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1415,7 +2046,7 @@ class _PortfolioActionPill extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(999),
       child: Container(
-        height: 32,
+        height: 36,
         padding: const EdgeInsets.symmetric(horizontal: 11),
         decoration: BoxDecoration(
           color: c.elevated,
@@ -1423,17 +2054,21 @@ class _PortfolioActionPill extends StatelessWidget {
           border: Border.all(color: color.withValues(alpha: 0.65)),
         ),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(icon, size: 14, color: color),
             const SizedBox(width: 5),
-            Text(
-              label,
-              style: NaivesTypography.uiText(
-                context,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: color,
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: NaivesTypography.uiText(
+                  context,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: color,
+                ),
               ),
             ),
           ],
@@ -1441,6 +2076,89 @@ class _PortfolioActionPill extends StatelessWidget {
       ),
     );
   }
+}
+
+class _MiniToggleChip extends StatelessWidget {
+  const _MiniToggleChip({
+    super.key,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: active ? c.surface : Colors.transparent,
+          borderRadius: BorderRadius.circular(999),
+          border: active ? Border.all(color: c.borderStrong) : null,
+        ),
+        child: Text(
+          label,
+          style: NaivesTypography.uiText(
+            context,
+            fontSize: 10.5,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+            color: active ? c.ink : c.ink2,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Color _bucketColor(NaivesColors c, String key, {required Color fallback}) {
+  return switch (key) {
+    'Deposito' || 'cashYield' =>
+      c.isDark ? const Color(0xFF56B6A9) : const Color(0xFF1F7A6E),
+    'Reksadana' || 'Reksadana & SBN' || 'fixedIncome' || 'RDN / RDL Cash' =>
+      c.sage,
+    'SBN / Obligasi' =>
+      c.isDark ? const Color(0xFF7CA4CE) : const Color(0xFF39638E),
+    'IDX Stocks' || 'growth' => c.indigo,
+    'US / Global' =>
+      c.isDark ? const Color(0xFF8B9FE8) : const Color(0xFF3E52A4),
+    'Gold' => c.ochre,
+    'Crypto' || 'alternatives' =>
+      c.isDark ? const Color(0xFFB38BD4) : const Color(0xFF6B4691),
+    'P2P Lending' =>
+      c.isDark ? const Color(0xFFD98A6C) : const Color(0xFF9F4D2F),
+    _ => fallback,
+  };
+}
+
+IconData _bucketIcon(String key) {
+  return switch (key) {
+    'Deposito' || 'cashYield' => Icons.savings_outlined,
+    'Reksadana' || 'Reksadana & SBN' => Icons.pie_chart_outline_rounded,
+    'SBN / Obligasi' || 'fixedIncome' => Icons.verified_outlined,
+    'IDX Stocks' || 'growth' => Icons.trending_up_rounded,
+    'US / Global' => Icons.public_rounded,
+    'Gold' => Icons.workspace_premium_outlined,
+    'Crypto' => Icons.currency_bitcoin_rounded,
+    'P2P Lending' => Icons.handshake_outlined,
+    'alternatives' => Icons.auto_awesome_mosaic_outlined,
+    'RDN / RDL Cash' => Icons.account_balance_wallet_outlined,
+    _ => Icons.business_center_outlined,
+  };
+}
+
+String _shortBucketLabel(String key) {
+  for (final cls in PortfolioAssetClass.values) {
+    if (cls.dbValue == key) return cls.shortLabel;
+  }
+  if (key == PortfolioGrouper.rdnCashBucketKey) return 'RDN Cash';
+  return key;
 }
 
 class _MiniStat extends StatelessWidget {
