@@ -95,6 +95,15 @@ class NaivesRepository {
     }
   }
 
+  bool _isForeignOwned(String? recordOwnerUserId) {
+    final me = _ownerUserId?.trim();
+    final owner = recordOwnerUserId?.trim();
+    if (me == null || me.isEmpty || owner == null || owner.isEmpty) {
+      return false;
+    }
+    return owner != me;
+  }
+
   int _nowUtcMs() {
     final candidate =
         DateTime.now().toUtc().millisecondsSinceEpoch + _serverClockOffsetMs;
@@ -1893,6 +1902,7 @@ class NaivesRepository {
       );
       for (final r in rows) {
         final rule = RecurringRule.fromMap(r);
+        if (_isForeignOwned(rule.ownerUserId)) continue;
         if (onlyRuleIds != null && !onlyRuleIds.contains(rule.id)) {
           continue;
         }
@@ -2633,6 +2643,7 @@ class NaivesRepository {
         final existing = await getRawEntityRow('portfolio_holdings', entry.key);
         if (existing == null || existing['deleted_at_ms'] != null) continue;
         final h = PortfolioHolding.fromMap(existing);
+        if (_isForeignOwned(h.ownerUserId)) continue;
         final causalMs = _nextCausalUtcMs(h.updatedAtMs);
         final updated = h.copyWith(
           currentPriceNative: entry.value,
@@ -2966,13 +2977,19 @@ class NaivesRepository {
     required String nowTs,
   }) async {
     final lockVal = locked ? 1 : 0;
+    final me = _ownerUserId?.trim();
+    final hasSignedInOwner = me != null && me.isNotEmpty;
     final affected = await driftDb.queryMaps(
-      'SELECT * FROM transactions WHERE tx_date LIKE ? AND deleted_at_ms IS NULL AND is_locked != ?',
-      ['$periodYm%', lockVal],
+      hasSignedInOwner
+          ? "SELECT * FROM transactions WHERE tx_date LIKE ? AND deleted_at_ms IS NULL AND is_locked != ? AND (owner_user_id IS NULL OR owner_user_id = '' OR owner_user_id = ?)"
+          : 'SELECT * FROM transactions WHERE tx_date LIKE ? AND deleted_at_ms IS NULL AND is_locked != ?',
+      hasSignedInOwner ? ['$periodYm%', lockVal, me] : ['$periodYm%', lockVal],
     );
     if (affected.isEmpty) return;
     await driftDb.executeUpdate(
-      "UPDATE transactions SET is_locked = ?, updated_at = ?, updated_at_ms = ?, updated_by_user_id = COALESCE(?, updated_by_user_id), updated_by_name = CASE WHEN ? != '' THEN ? ELSE updated_by_name END WHERE tx_date LIKE ? AND deleted_at_ms IS NULL AND is_locked != ?",
+      hasSignedInOwner
+          ? "UPDATE transactions SET is_locked = ?, updated_at = ?, updated_at_ms = ?, updated_by_user_id = COALESCE(?, updated_by_user_id), updated_by_name = CASE WHEN ? != '' THEN ? ELSE updated_by_name END WHERE tx_date LIKE ? AND deleted_at_ms IS NULL AND is_locked != ? AND (owner_user_id IS NULL OR owner_user_id = '' OR owner_user_id = ?)"
+          : "UPDATE transactions SET is_locked = ?, updated_at = ?, updated_at_ms = ?, updated_by_user_id = COALESCE(?, updated_by_user_id), updated_by_name = CASE WHEN ? != '' THEN ? ELSE updated_by_name END WHERE tx_date LIKE ? AND deleted_at_ms IS NULL AND is_locked != ?",
       [
         lockVal,
         nowTs,
@@ -2982,6 +2999,7 @@ class NaivesRepository {
         _actorDisplayName,
         '$periodYm%',
         lockVal,
+        if (hasSignedInOwner) me,
       ],
     );
     for (final row in affected) {
@@ -3248,6 +3266,7 @@ class NaivesRepository {
       );
       for (final loanRow in linkedLoans) {
         final loan = LoanPayable.fromMap(loanRow);
+        if (_isForeignOwned(loan.ownerUserId)) continue;
         final loanMs = _nextCausalUtcMs(math.max(nowMs, loan.updatedAtMs));
         final cleared = loan.copyWith(
           clearLinkedAssetId: true,
@@ -3726,6 +3745,7 @@ class NaivesRepository {
         final raw = await getRawEntityRow('accounts', accId);
         if (raw == null || raw['deleted_at_ms'] != null) continue;
         final acc = Account.fromMap(raw);
+        if (_isForeignOwned(acc.ownerUserId)) continue;
         final accMs = _nextCausalUtcMs(acc.updatedAtMs);
         final stampBal = actualBalancesByAccountId.containsKey(accId)
             ? actualBalancesByAccountId[accId]

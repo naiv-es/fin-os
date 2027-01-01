@@ -1532,7 +1532,7 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Version: v5.9.0+590 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
+                    'Version: v5.9.1+591 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
                     style: NaivesTypography.money(
                       ctx,
                       fontSize: 10.5,

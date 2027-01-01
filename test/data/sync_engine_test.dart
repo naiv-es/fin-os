@@ -2005,6 +2005,532 @@ void main() {
       },
     );
   });
+
+  group('v5.9.1 Strict RLS Owner-Only Sync & Self-Healing Outbox', () {
+    HouseholdSyncGateway strictRlsGateway(
+      FakeSupabaseServer server,
+      FakeSupabaseGateway inner, {
+      required void Function(String table, String id, String? owner) onAttempt,
+    }) {
+      return _InterceptingGateway(
+        inner,
+        onProbeHealth: () async => (
+          reachable: true,
+          supportsV45: true,
+          schemaVersion: 56,
+          serverNowMs: server._nowUtc().millisecondsSinceEpoch,
+        ),
+        onUpsert: (table, row) async {
+          final sess = inner.currentSession;
+          final keyCol = SyncableTables.primaryKeyColumn(table);
+          final id = row[keyCol]?.toString() ?? '';
+          final owner = row['owner_user_id']?.toString();
+          onAttempt(table, id, owner);
+
+          if (sess != null && SyncableTables.isOwnerOnlyTable(table)) {
+            if (owner != sess.userId) {
+              throw StateError(
+                'PostgrestException(message: new row violates row-level security policy for table "$table", code: 42501, details: Forbidden, hint: null)',
+              );
+            }
+            final existing = server.tables[table]?[id];
+            if (existing != null && existing['owner_user_id'] != sess.userId) {
+              throw StateError(
+                'PostgrestException(message: new row violates row-level security policy (USING expression) for table "$table", code: 42501, details: Forbidden, hint: null)',
+              );
+            }
+          }
+          await inner.upsertRemoteRow(table: table, row: row);
+        },
+      );
+    }
+
+    test(
+      'Monthly close/lock/unlock ignores partner transactions under strict v5.5 RLS and syncs cleanly',
+      () async {
+        final server = FakeSupabaseServer();
+        final repoVian = NaivesRepository.inMemory();
+        final repoShella = NaivesRepository.inMemory();
+        await repoVian.init();
+        await repoShella.init();
+        await repoVian.loadOrSeed(includeDemoData: false);
+        await repoShella.loadOrSeed(includeDemoData: false);
+
+        final attempts = <({String table, String id, String? owner})>[];
+        final innerVian = FakeSupabaseGateway(server);
+        final innerShella = FakeSupabaseGateway(server);
+        final syncVian = SyncEngine(
+          repository: repoVian,
+          gateway: strictRlsGateway(
+            server,
+            innerVian,
+            onAttempt: (t, id, o) => attempts.add((table: t, id: id, owner: o)),
+          ),
+          autoJoinDefaultHousehold: true,
+          defaultIdentity: HouseholdIdentity.vianAndroid,
+        );
+        final syncShella = SyncEngine(
+          repository: repoShella,
+          gateway: strictRlsGateway(
+            server,
+            innerShella,
+            onAttempt: (_, _, _) {},
+          ),
+          autoJoinDefaultHousehold: true,
+          defaultIdentity: HouseholdIdentity.shellaWeb,
+        );
+
+        final vSess = await syncVian.signUp(
+          email: 'vian-rls@example.com',
+          password: 'password123',
+          displayName: 'Vian',
+        );
+        final sSess = await syncShella.signUp(
+          email: 'shella-rls@example.com',
+          password: 'password123',
+          displayName: 'Shella',
+        );
+
+        const ts = '2026-12-29T10:00:00+07:00';
+        await repoShella.upsertAccount(
+          Account(
+            id: 'shella_cash_rls',
+            name: 'Shella Cash',
+            institution: 'Cash',
+            accountType: AccountType.cash,
+            openingBalanceIdr: 1000000,
+            openingBalanceDate: '2026-12-01',
+            ownerUserId: sSess.userId,
+            createdAt: ts,
+            updatedAt: ts,
+          ),
+        );
+        final shellaTxIds = ['s_tx_1', 's_tx_2', 's_tx_3'];
+        for (final id in shellaTxIds) {
+          await repoShella.upsertTransaction(
+            LedgerTransaction(
+              id: id,
+              txDate: '2026-12-15',
+              txType: TxType.expense,
+              accountId: 'shella_cash_rls',
+              amountIdr: 50000,
+              categoryId: 'meals',
+              merchant: 'Shella Meal $id',
+              ownerUserId: sSess.userId,
+              createdAt: ts,
+              updatedAt: ts,
+            ),
+          );
+        }
+        expect((await syncShella.syncNow(reason: 'shella_push')).failedOps, 0);
+
+        await syncVian.syncNow(reason: 'vian_pull_shella');
+        final shellaBefore = {
+          for (final id in shellaTxIds)
+            id: await repoVian.getRawEntityRow('transactions', id),
+        };
+        for (final id in shellaTxIds) {
+          expect(shellaBefore[id]?['owner_user_id'], sSess.userId);
+        }
+
+        final vianTxIds = ['v_tx_1', 'v_tx_2'];
+        for (final id in vianTxIds) {
+          await repoVian.upsertTransaction(
+            LedgerTransaction(
+              id: id,
+              txDate: '2026-12-20',
+              txType: TxType.expense,
+              accountId: 'krom',
+              amountIdr: 25000,
+              categoryId: 'coffee',
+              merchant: 'Vian Coffee $id',
+              ownerUserId: vSess.userId,
+              createdAt: ts,
+              updatedAt: ts,
+            ),
+          );
+        }
+        expect((await syncVian.syncNow(reason: 'vian_push_own')).failedOps, 0);
+        attempts.clear();
+
+        await repoVian.saveMonthlyClosing(
+          const MonthlyClosing(
+            periodYm: '2026-12',
+            closedAt: '2027-01-01T11:00:00+07:00',
+            closingUsdIdr: 16200,
+            liquidCashIdr: 900000,
+            shortTermDebtIdr: 0,
+            portfolioIdr: 0,
+            investableNetWorthIdr: 900000,
+            incomeIdr: 0,
+            coreExpenseIdr: 200000,
+            investedIdr: 0,
+            savingsRateBps: 0,
+            tracingAccuracyBps: 10000,
+            runwayMonthsX10: 45,
+            grade: 'A',
+            isLocked: true,
+          ),
+        );
+
+        final lockOps = await repoVian.rawQuery(
+          "SELECT entity_table, entity_id FROM pending_ops WHERE status = 'pending'",
+        );
+        expect(lockOps.any((r) => r['entity_table'] == 'monthly_closings'), isTrue);
+        for (final id in vianTxIds) {
+          expect(
+            lockOps.any((r) => r['entity_table'] == 'transactions' && r['entity_id'] == id),
+            isTrue,
+          );
+        }
+        for (final id in shellaTxIds) {
+          expect(
+            lockOps.any((r) => r['entity_table'] == 'transactions' && r['entity_id'] == id),
+            isFalse,
+          );
+          final afterRow = await repoVian.getRawEntityRow('transactions', id);
+          expect(afterRow?['is_locked'], shellaBefore[id]?['is_locked']);
+          expect(afterRow?['updated_at_ms'], shellaBefore[id]?['updated_at_ms']);
+        }
+
+        final lockReport = await syncVian.syncNow(reason: 'vian_push_lock');
+        expect(lockReport.failedOps, 0, reason: '${lockReport.errorMessage}');
+        expect(lockReport.hasError, isFalse);
+        expect(await repoVian.countUnflushedOps(), 0);
+        expect(attempts.any((a) => shellaTxIds.contains(a.id)), isFalse);
+
+        await repoVian.setMonthlyClosingLock('2026-12', false);
+        final unlockOps = await repoVian.rawQuery(
+          "SELECT entity_table, entity_id FROM pending_ops WHERE status = 'pending'",
+        );
+        expect(unlockOps.any((r) => r['entity_table'] == 'monthly_closings'), isTrue);
+        for (final id in shellaTxIds) {
+          expect(
+            unlockOps.any((r) => r['entity_table'] == 'transactions' && r['entity_id'] == id),
+            isFalse,
+          );
+        }
+        final unlockReport = await syncVian.syncNow(reason: 'vian_push_unlock');
+        expect(unlockReport.failedOps, 0);
+        expect(await repoVian.countUnflushedOps(), 0);
+
+        await syncShella.syncNow(reason: 'shella_pull_closing');
+        final shellaClosing =
+            await repoShella.getRawEntityRow('monthly_closings', '2026-12');
+        expect(shellaClosing, isNotNull);
+        expect(shellaClosing?['is_locked'], 0);
+
+        await syncVian.dispose();
+        await syncShella.dispose();
+        await repoVian.close();
+        await repoShella.close();
+        server.dispose();
+      },
+    );
+
+    test(
+      'Self-heals pre-existing quarantined partner ops (known member & remote USING 42501 fallback) while keeping own-row 42501 loud',
+      () async {
+        final server = FakeSupabaseServer();
+        final repoVian = NaivesRepository.inMemory();
+        final repoShella = NaivesRepository.inMemory();
+        await repoVian.init();
+        await repoShella.init();
+        await repoVian.loadOrSeed(includeDemoData: false);
+        await repoShella.loadOrSeed(includeDemoData: false);
+
+        final vianAttempts = <String>[];
+        final innerVian = FakeSupabaseGateway(server);
+        final innerShella = FakeSupabaseGateway(server);
+        final syncVian = SyncEngine(
+          repository: repoVian,
+          gateway: strictRlsGateway(
+            server,
+            innerVian,
+            onAttempt: (t, id, _) {
+              if (t == 'transactions') vianAttempts.add(id);
+            },
+          ),
+          autoJoinDefaultHousehold: true,
+          defaultIdentity: HouseholdIdentity.vianAndroid,
+        );
+        final syncShella = SyncEngine(
+          repository: repoShella,
+          gateway: strictRlsGateway(
+            server,
+            innerShella,
+            onAttempt: (_, _, _) {},
+          ),
+          autoJoinDefaultHousehold: true,
+          defaultIdentity: HouseholdIdentity.shellaWeb,
+        );
+
+        final vSess = await syncVian.signUp(
+          email: 'vian-heal@example.com',
+          password: 'password123',
+          displayName: 'Vian',
+        );
+        final sSess = await syncShella.signUp(
+          email: 'shella-heal@example.com',
+          password: 'password123',
+          displayName: 'Shella',
+        );
+
+        const ts = '2026-12-29T10:00:00+07:00';
+        await repoShella.upsertTransaction(
+          LedgerTransaction(
+            id: 'tx_shella_stuck',
+            txDate: '2026-12-18',
+            txType: TxType.expense,
+            accountId: 'krom',
+            amountIdr: 80000,
+            categoryId: 'meals',
+            merchant: 'Stuck Partner Tx',
+            ownerUserId: sSess.userId,
+            createdAt: ts,
+            updatedAt: ts,
+          ),
+        );
+        expect((await syncShella.syncNow(reason: 'shella_seed')).failedOps, 0);
+        await syncVian.syncNow(reason: 'vian_pull');
+
+        // Path A: Simulate previously quarantined failed op for known partner Shella.
+        final shellaLocal =
+            await repoVian.getRawEntityRow('transactions', 'tx_shella_stuck');
+        expect(shellaLocal, isNotNull);
+        await repoVian.driftDb.insertIgnoreRow('pending_ops', {
+          'op_id': UuidV7.generate(),
+          'entity_table': 'transactions',
+          'entity_id': 'tx_shella_stuck',
+          'op_type': 'upsert',
+          'payload_json': '{"id":"tx_shella_stuck","owner_user_id":"${sSess.userId}","visibility":"shared","is_locked":1}',
+          'household_id': vSess.householdId,
+          'owner_user_id': sSess.userId,
+          'updated_at_ms': 9999999999999,
+          'created_at_ms': DateTime.now().toUtc().millisecondsSinceEpoch,
+          'retry_count': 2,
+          'status': 'failed',
+          'last_error': 'PostgrestException(code: 42501)',
+        });
+        vianAttempts.clear();
+
+        final healKnown = await syncVian.syncNow(reason: 'heal_known_partner');
+        expect(healKnown.failedOps, 0);
+        expect(await repoVian.countUnflushedOps(), 0);
+        expect(vianAttempts.contains('tx_shella_stuck'), isFalse);
+        expect(
+          await repoVian.getRawEntityRow('transactions', 'tx_shella_stuck'),
+          isNotNull,
+        );
+
+        // Path B: Empty _memberNames fallback hitting remote USING expression 42501.
+        final repoFallback = NaivesRepository.inMemory();
+        await repoFallback.init();
+        await repoFallback.loadOrSeed(includeDemoData: false);
+        final innerFallback = FakeSupabaseGateway(server);
+        final gwFallback = _InterceptingGateway(
+          innerFallback,
+          onUpsert: (table, row) async {
+            final id = row['id']?.toString() ?? '';
+            final owner = row['owner_user_id']?.toString();
+            final me = innerFallback.currentSession?.userId;
+            if (table == 'transactions' && id == 'tx_shella_stuck') {
+              if (owner != me) {
+                throw StateError(
+                  'PostgrestException(message: new row violates row-level security policy for table "transactions", code: 42501, details: Forbidden, hint: null)',
+                );
+              }
+              throw StateError(
+                'PostgrestException(message: new row violates row-level security policy (USING expression) for table "transactions", code: 42501, details: Forbidden, hint: null)',
+              );
+            }
+            if (table == 'transactions' && id == 'tx_own_real_42501') {
+              throw StateError(
+                'PostgrestException(message: new row violates row-level security policy for table "transactions", code: 42501, details: Forbidden, hint: null)',
+              );
+            }
+            await innerFallback.upsertRemoteRow(table: table, row: row);
+          },
+        );
+        final syncFallback = SyncEngine(
+          repository: repoFallback,
+          gateway: gwFallback,
+          autoJoinDefaultHousehold: true,
+          defaultIdentity: HouseholdIdentity.vianAndroid,
+        );
+        final fSess = await syncFallback.signIn(
+          email: 'vian-heal@example.com',
+          password: 'password123',
+        );
+        // Directly queue a foreign op without calling syncNow (so _memberNames stays empty).
+        await repoFallback.driftDb.insertIgnoreRow('pending_ops', {
+          'op_id': UuidV7.generate(),
+          'entity_table': 'transactions',
+          'entity_id': 'tx_shella_stuck',
+          'op_type': 'upsert',
+          'payload_json': '{"id":"tx_shella_stuck","tx_date":"2026-12-18","tx_type":"expense","account_id":"krom","amount_idr":80000,"category_id":"meals","merchant":"Stuck","owner_user_id":"${sSess.userId}","visibility":"shared","created_at":"$ts","updated_at":"$ts"}',
+          'household_id': fSess.householdId,
+          'owner_user_id': sSess.userId,
+          'updated_at_ms': 9999999999999,
+          'created_at_ms': DateTime.now().toUtc().millisecondsSinceEpoch,
+          'retry_count': 0,
+          'status': 'failed',
+        });
+        final flushFallback = await syncFallback.flushPendingOps();
+        expect(flushFallback.failed, 0, reason: '${flushFallback.lastError}');
+        expect(await repoFallback.countUnflushedOps(), 0);
+
+        // Genuine own-row 42501 must still fail loudly (never silently swallowed).
+        await repoFallback.upsertTransaction(
+          LedgerTransaction(
+            id: 'tx_own_real_42501',
+            txDate: '2026-12-21',
+            txType: TxType.expense,
+            accountId: 'krom',
+            amountIdr: 15000,
+            categoryId: 'coffee',
+            merchant: 'Own Blocked Tx',
+            ownerUserId: fSess.userId,
+            createdAt: ts,
+            updatedAt: ts,
+          ),
+        );
+        final ownFail = await syncFallback.flushPendingOps();
+        expect(ownFail.failed, 1);
+        expect(ownFail.lastError, contains('42501'));
+
+        await syncFallback.dispose();
+        await repoFallback.close();
+        await syncVian.dispose();
+        await syncShella.dispose();
+        await repoVian.close();
+        await repoShella.close();
+        server.dispose();
+      },
+    );
+
+    test(
+      'Sibling multi-row repository methods never mutate or enqueue partner-owned records',
+      () async {
+        final repo = NaivesRepository.inMemory();
+        await repo.init();
+        await repo.loadOrSeed(includeDemoData: false);
+        repo.setSyncIdentity(
+          householdId: 'hh-1',
+          ownerUserId: 'vian-uid',
+          actorDisplayName: 'Vian',
+        );
+
+        const ts = '2026-12-29T10:00:00+07:00';
+        await repo.upsertFixedAsset(
+          const FixedAsset(
+            id: 'asset_vian',
+            name: 'Vian Car',
+            assetCategory: FixedAssetCategory.vehicle,
+            purchaseDate: '2026-01-01',
+            purchasePriceIdr: 300000000,
+            currentValueIdr: 280000000,
+            ownerUserId: 'vian-uid',
+            createdAt: ts,
+            updatedAt: ts,
+          ),
+        );
+        await repo.upsertLoanPayable(
+          const LoanPayable(
+            id: 'loan_shella',
+            name: 'Shella Loan',
+            lender: 'Bank',
+            loanType: LoanType.autoLoan,
+            initialPrincipalIdr: 100000000,
+            monthlyPaymentIdr: 3000000,
+            totalMonths: 36,
+            dueDay: 10,
+            startDate: '2026-01-01',
+            linkedAssetId: 'asset_vian',
+            ownerUserId: 'shella-uid',
+            createdAt: ts,
+            updatedAt: ts,
+          ),
+        );
+        await repo.upsertRecurringRule(
+          const RecurringRule(
+            id: 'rec_shella',
+            title: 'Shella Sub',
+            txType: TxType.expense,
+            accountId: 'krom',
+            amountIdr: 99000,
+            categoryId: 'meals',
+            dayOfMonth: 5,
+            ownerUserId: 'shella-uid',
+          ),
+        );
+        await repo.upsertHolding(
+          const PortfolioHolding(
+            id: 'hold_shella',
+            symbol: 'BBCA',
+            name: 'Bank Central Asia',
+            assetClass: PortfolioAssetClass.idxStocks,
+            broker: 'Stockbit',
+            currency: Currency.idr,
+            quantity: 100,
+            avgCostNative: 9000,
+            currentPriceNative: 9500,
+            tradeFxRate: 1,
+            ownerUserId: 'shella-uid',
+            updatedAt: ts,
+          ),
+        );
+        await repo.upsertAccount(
+          const Account(
+            id: 'acc_shella_pool',
+            name: 'Shella Bank',
+            institution: 'BCA',
+            accountType: AccountType.bank,
+            openingBalanceIdr: 500000,
+            openingBalanceDate: '2026-12-01',
+            isInCashPool: true,
+            ownerUserId: 'shella-uid',
+            createdAt: ts,
+            updatedAt: ts,
+          ),
+        );
+        final poolVian = await repo.ensureMainCashPoolAccount(
+          userKey: 'vian',
+          ownerUserId: 'vian-uid',
+        );
+        await repo.driftDb.executeUpdate('DELETE FROM pending_ops');
+
+        await repo.deleteFixedAsset('asset_vian');
+        await repo.postDueRecurringRules('2026-12');
+        final updatedHoldings = await repo.batchUpdateHoldingPrices(
+          pricesByHoldingId: {'hold_shella': 10000},
+          asOfDateIso: '2026-12-30',
+        );
+        await repo.recordPoolCheckpoint(
+          poolMaster: poolVian,
+          bookTotalPoolIdr: 0,
+          actualTotalPoolIdr: 0,
+          actualBalancesByAccountId: {'acc_shella_pool': 500000},
+        );
+
+        expect(updatedHoldings, 0);
+        final ops = await repo.rawQuery('SELECT entity_table, entity_id FROM pending_ops');
+        expect(ops.any((r) => r['entity_id'] == 'loan_shella'), isFalse);
+        expect(ops.any((r) => r['entity_id'] == 'rec_shella'), isFalse);
+        expect(ops.any((r) => r['entity_id'] == 'hold_shella'), isFalse);
+        expect(ops.any((r) => r['entity_id'] == 'acc_shella_pool'), isFalse);
+        expect(
+          (await repo.getRawEntityRow('loan_payables', 'loan_shella'))?['linked_asset_id'],
+          'asset_vian',
+        );
+        expect(
+          (await repo.getRawEntityRow('portfolio_holdings', 'hold_shella'))?['current_price_native'],
+          9500,
+        );
+        await repo.close();
+      },
+    );
+  });
 }
 
 class _InterceptingGateway implements HouseholdSyncGateway {

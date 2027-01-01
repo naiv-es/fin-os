@@ -75,6 +75,7 @@ class SyncEngine {
       _cloudSchemaVersion > 0 && _cloudSchemaVersion < 51;
   bool get needsV58PortfolioSqlUpgrade =>
       _cloudSchemaVersion > 0 && _cloudSchemaVersion < 56;
+  bool get enforcesStrictOwnerRls => _cloudSchemaVersion >= 55;
   Map<String, int> get syncCursors => Map.unmodifiable(_syncCursors);
   Map<String, String> get memberNames => Map.unmodifiable(_memberNames);
   int get lifecycleResumedCount => _lifecycleResumedCount;
@@ -141,6 +142,14 @@ class SyncEngine {
     final mapped = _memberNames[s.userId]?.trim() ?? '';
     if (mapped.isNotEmpty) return mapped;
     return defaultIdentity?.selfName ?? '';
+  }
+
+  bool _isKnownPartnerOwner(String? ownerUserId, HouseholdSession session) {
+    final owner = ownerUserId?.trim();
+    if (owner == null || owner.isEmpty || owner == session.userId) {
+      return false;
+    }
+    return _memberNames.containsKey(owner);
   }
 
   Future<void> _resetCursorsInSettings(NaivesSettings base) async {
@@ -868,6 +877,16 @@ class SyncEngine {
         final rawOwner = (mergedLocal['owner_user_id'] as String?)?.trim();
         mergedLocal['owner_user_id'] =
             (rawOwner != null && rawOwner.isNotEmpty) ? rawOwner : s.userId;
+        final effectiveRowOwner = mergedLocal['owner_user_id'] as String?;
+        if (enforcesStrictOwnerRls &&
+            SyncableTables.isOwnerOnlyTable(op.entityTable) &&
+            _isKnownPartnerOwner(effectiveRowOwner, s)) {
+          // Strict v5.5 RLS forbids modifying another household member's row on
+          // owner-only tables. Drop stale/quarantined partner ops cleanly without
+          // mutating local data or hijacking ownership.
+          await repository.markPendingOpStatus(op.opId, PendingOpStatus.synced);
+          continue;
+        }
         mergedLocal['visibility'] =
             (mergedLocal['visibility'] as String?) ?? 'shared';
         mergedLocal['updated_at_ms'] = op.updatedAtMs;
@@ -882,6 +901,10 @@ class SyncEngine {
           session: s,
           visitedFkKeys: <String>{},
         );
+        if (status == _UpsertOutcome.foreignOwnerSkipped) {
+          await repository.markPendingOpStatus(op.opId, PendingOpStatus.synced);
+          continue;
+        }
         if (status == _UpsertOutcome.duplicateSkipped) {
           await repository.markPendingOpStatus(op.opId, PendingOpStatus.synced);
           pushed++;
@@ -1064,6 +1087,11 @@ class SyncEngine {
     final rawOwner = (workingRow['owner_user_id'] as String?)?.trim();
     workingRow['owner_user_id'] =
         (rawOwner != null && rawOwner.isNotEmpty) ? rawOwner : session.userId;
+    if (enforcesStrictOwnerRls &&
+        SyncableTables.isOwnerOnlyTable(table) &&
+        _isKnownPartnerOwner(workingRow['owner_user_id'] as String?, session)) {
+      return _UpsertOutcome.foreignOwnerSkipped;
+    }
     workingRow['visibility'] =
         (workingRow['visibility'] as String?) ?? 'shared';
 
@@ -1100,6 +1128,14 @@ class SyncEngine {
           return _UpsertOutcome.upserted;
         } catch (retryErr) {
           final rMsg = retryErr.toString();
+          final rLower = rMsg.toLowerCase();
+          final isForeignUsingRls = SyncableTables.isOwnerOnlyTable(table) &&
+              (rMsg.contains('42501') || rLower.contains('row-level security')) &&
+              rLower.contains('using expression');
+          if (isForeignUsingRls) {
+            // Row already exists remotely under a different owner; never poison the outbox.
+            return _UpsertOutcome.foreignOwnerSkipped;
+          }
           if (!(rMsg.contains('23503') || rMsg.contains('foreign key constraint'))) {
             rethrow;
           }
@@ -1162,13 +1198,15 @@ class SyncEngine {
       final parentLocal =
           await repository.getRawEntityRow(spec.parentTable, parentId);
       if (parentLocal != null) {
-        await _upsertWithRecovery(
+        final parentStatus = await _upsertWithRecovery(
           table: spec.parentTable,
           localRow: parentLocal,
           session: session,
           visitedFkKeys: visitedFkKeys,
         );
-        madeProgress = true;
+        if (parentStatus != _UpsertOutcome.foreignOwnerSkipped) {
+          madeProgress = true;
+        }
       } else if (spec.nullable) {
         workingRow[spec.col] = null;
         madeProgress = true;
@@ -1309,4 +1347,4 @@ class SyncEngine {
   }
 }
 
-enum _UpsertOutcome { upserted, duplicateSkipped }
+enum _UpsertOutcome { upserted, duplicateSkipped, foreignOwnerSkipped }
