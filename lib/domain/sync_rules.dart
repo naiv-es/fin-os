@@ -75,6 +75,17 @@ class SyncableTables {
     'savings_goals',
   };
 
+  /// Tables editable by any household member when `visibility == 'shared'`
+  /// (matches `docs/SUPABASE_V5_UPGRADE.sql` strict RLS policies).
+  /// All other 11 syncable tables enforce strict owner-only INSERT/UPDATE.
+  static const Set<String> collaborativeTables = {
+    'categories',
+    'monthly_closings',
+  };
+
+  static bool isOwnerOnlyTable(String table) =>
+      isKnown(table) && !collaborativeTables.contains(table);
+
   /// New `portfolio_holdings.asset_class` values introduced in Supabase v5.8
   /// (`docs/SUPABASE_V5_8_PORTFOLIO.sql`, `schema_version = 56`).
   static const Set<String> v58PortfolioAssetClasses = {
