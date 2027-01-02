@@ -284,8 +284,8 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
 
-          // Portfolio tab
-          await tester.tap(find.text('Portfolio'));
+          // Wealth (Portfolio) tab
+          await tester.tap(find.text('Wealth'));
           await tester.pumpAndSettle();
           expect(find.text('Wealth & Portfolio'), findsOneWidget);
           expect(tester.takeException(), isNull);

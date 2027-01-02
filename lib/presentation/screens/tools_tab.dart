@@ -34,11 +34,15 @@ class ToolsTab extends StatefulWidget {
     required this.store,
     required this.onToast,
     required this.onOpenQuickRecord,
+    this.scrollController,
+    this.onRefresh,
   });
 
   final NaivesStore store;
   final ToastCallback onToast;
   final void Function({TxType presetType}) onOpenQuickRecord;
+  final ScrollController? scrollController;
+  final Future<void> Function()? onRefresh;
 
   @override
   State<ToolsTab> createState() => _ToolsTabState();
@@ -89,11 +93,12 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
     final st = widget.store;
     final sub = st.toolsSubIndex;
 
-    return NaivesTabStage(
-      key: ValueKey('tools_$sub'),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(15, 13, 15, 100),
-        children: [
+    final c = NaivesColors.of(context);
+    final scrollView = ListView(
+      controller: widget.scrollController,
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(15, 13, 15, 100),
+      children: [
           Text(
             'Tools, Close & Identity',
             style: NaivesTypography.display(
@@ -121,8 +126,18 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
           if (sub == 0) _buildCloseSub(context),
           if (sub == 1) _buildImportSub(context),
           if (sub >= 2) _buildVaultSub(context),
-        ],
-      ),
+      ],
+    );
+    return NaivesTabStage(
+      key: ValueKey('tools_$sub'),
+      child: widget.onRefresh != null
+          ? RefreshIndicator(
+              color: c.sage,
+              backgroundColor: c.surface,
+              onRefresh: widget.onRefresh!,
+              child: scrollView,
+            )
+          : scrollView,
     );
   }
 
@@ -1532,7 +1547,7 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Version: v5.9.1+591 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
+                    'Version: v6.0.0+600 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
                     style: NaivesTypography.money(
                       ctx,
                       fontSize: 10.5,

@@ -107,11 +107,14 @@ class NaivesStore extends ChangeNotifier {
       syncing: false,
     ),
   );
+  /// Granular notifier for the root MaterialApp theme so ledger edits never rebuild ThemeData.
+  final ValueNotifier<bool> isSumiDarkNotifier = ValueNotifier<bool>(true);
   Timer? _notifDebounceTimer;
 
   bool _ready = false;
   bool _locked = false;
   bool _showSplash = true;
+  bool _splashAutoDismiss = true;
   NaivesLedgerSnapshot? _snapshot;
   LedgerComputation? _computed;
   Map<String, Account> _accountById = const {};
@@ -147,6 +150,7 @@ class NaivesStore extends ChangeNotifier {
   bool get ready => _ready;
   bool get locked => _locked;
   bool get showSplash => _showSplash;
+  bool get splashAutoDismiss => _splashAutoDismiss;
   NaivesLedgerSnapshot get snapshot => _snapshot!;
   LedgerComputation get computed => _computed!;
   List<MonthlyCashflowPoint> get cashflowHistory6m => _cashflowHistory6m;
@@ -553,6 +557,7 @@ class NaivesStore extends ChangeNotifier {
     bool startWithSplash = true,
   }) async {
     _showSplash = startWithSplash;
+    _splashAutoDismiss = true;
     _selectedYm = clock.currentYm();
     await repository.init();
     repository.setSyncIdentity(
@@ -565,6 +570,7 @@ class NaivesStore extends ChangeNotifier {
     await _refreshPendingOpsCount();
     _locked = _snapshot!.settings.biometricLock;
     _ready = true;
+    _syncThemeNotifier();
     notifyListeners();
 
     await notifications.init(onPayloadTap: _handleNotificationPayload);
@@ -578,13 +584,22 @@ class NaivesStore extends ChangeNotifier {
       await ensureOwnCashPoolIfNeeded();
     }
     await _refreshPendingOpsCount();
+    _syncThemeNotifier();
     notifyListeners();
+  }
+
+  void _syncThemeNotifier() {
+    final dark = !_ready || settings.isSumiDark;
+    if (isSumiDarkNotifier.value != dark) {
+      isSumiDarkNotifier.value = dark;
+    }
   }
 
   @override
   void dispose() {
     _notifDebounceTimer?.cancel();
     syncBadgeNotifier.dispose();
+    isSumiDarkNotifier.dispose();
     syncEngine.dispose();
     super.dispose();
   }
@@ -710,6 +725,7 @@ class NaivesStore extends ChangeNotifier {
           includeDemoData: false,
         );
     _recompute();
+    _syncThemeNotifier();
     await _refreshPendingOpsCount();
     notifyListeners();
     _scheduleNotificationSync(checkAnomalies: checkAnomalies);
@@ -829,6 +845,7 @@ class NaivesStore extends ChangeNotifier {
   }
 
   void openSplash() {
+    _splashAutoDismiss = false;
     _showSplash = true;
     notifyListeners();
   }
@@ -902,6 +919,7 @@ class NaivesStore extends ChangeNotifier {
   }
 
   void setLedgerSearch(String q) {
+    if (_ledgerSearch == q) return;
     _ledgerSearch = q;
     notifyListeners();
   }
@@ -1047,6 +1065,7 @@ class NaivesStore extends ChangeNotifier {
       _scheduleNotificationSync();
     }
     _updateSyncBadge();
+    _syncThemeNotifier();
     notifyListeners();
     if (prev.lastSeenPartnerTxMs == next.lastSeenPartnerTxMs) {
       syncEngine.schedulePush();

@@ -16,7 +16,7 @@ Future<void> main() async {
   runApp(const NaivesAccountantApp());
 }
 
-/// Naives Accountant v5.9.1 — Production Application Entrypoint.
+/// Naives Accountant v6.0.0 — Production Application Entrypoint.
 class NaivesAccountantApp extends StatefulWidget {
   const NaivesAccountantApp({
     super.key,
@@ -34,11 +34,15 @@ class NaivesAccountantApp extends StatefulWidget {
 class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
   late NaivesStore _store;
   late bool _ownsStore;
+  late final ThemeData _washiTheme;
+  late final ThemeData _sumiTheme;
   bool? _lastSyncedWebTheme;
 
   @override
   void initState() {
     super.initState();
+    _washiTheme = NaivesTheme.build(NaivesColors.washiLight);
+    _sumiTheme = NaivesTheme.build(NaivesColors.sumiDark);
     if (widget.storeOverride != null) {
       _store = widget.storeOverride!;
       _ownsStore = false;
@@ -73,10 +77,9 @@ class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: _store,
-      builder: (context, _) {
-        final isSumiDark = !_store.ready || _store.settings.isSumiDark;
+    return ValueListenableBuilder<bool>(
+      valueListenable: _store.isSumiDarkNotifier,
+      builder: (context, isSumiDark, _) {
         if (kIsWeb && _lastSyncedWebTheme != isSumiDark) {
           _lastSyncedWebTheme = isSumiDark;
           syncWebTheme(isSumiDark);
@@ -85,8 +88,8 @@ class _NaivesAccountantAppState extends State<NaivesAccountantApp> {
           title: 'naives accountant',
           debugShowCheckedModeBanner: false,
           scrollBehavior: const _NaivesScrollBehavior(),
-          theme: NaivesTheme.build(NaivesColors.washiLight),
-          darkTheme: NaivesTheme.build(NaivesColors.sumiDark),
+          theme: _washiTheme,
+          darkTheme: _sumiTheme,
           themeMode: isSumiDark ? ThemeMode.dark : ThemeMode.light,
           builder: kIsWeb
               ? (context, child) {

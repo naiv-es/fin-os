@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../domain/idr_formatters.dart';
 import '../../domain/models.dart';
+import '../../domain/sync_rules.dart';
 import '../mascot/naives_mascot.dart';
 import '../motion/naives_motion.dart';
 import '../state/naives_store.dart';
@@ -25,7 +26,7 @@ import 'reconcile_sheet.dart';
 import 'splash_screen.dart';
 import 'tools_tab.dart';
 
-/// Main Naives Accountant v5.5 "Tokyo Kakeibo" Shell:
+/// Main Naives Accountant v6.0 "Tokyo Kakeibo" Shell:
 /// - `KakeiboCanvas` with Washi dot-grid + kozo grain / Sumi lens-tinted ambient wash
 /// - Fixed `56dp` header extending edge-to-edge behind Dynamic Island (`barBg`)
 /// - 5-slot ergonomic bottom dock extending edge-to-edge behind Home Indicator (`barBg`)
@@ -41,7 +42,8 @@ class NaivesShell extends StatefulWidget {
 class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
   WebSafeAreaInsets _webInsets = readWebSafeAreaInsets();
   final List<Timer> _webInsetTimers = [];
-  final List<bool> _mountedTabs = [true, false, false, false];
+  final List<ScrollController> _tabScrollControllers =
+      List.generate(4, (_) => ScrollController());
 
   @override
   void initState() {
@@ -58,6 +60,9 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    for (final c in _tabScrollControllers) {
+      c.dispose();
+    }
     for (final t in _webInsetTimers) {
       t.cancel();
     }
@@ -263,6 +268,266 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
     });
   }
 
+  void _handleTabTap(int index) {
+    final st = widget.store;
+    if (st.tabIndex == index) {
+      final ctrl = _tabScrollControllers[index];
+      if (ctrl.positions.length == 1 && ctrl.offset > 0) {
+        HapticFeedback.lightImpact();
+        ctrl.animateTo(
+          0,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    } else {
+      st.setTab(index);
+    }
+  }
+
+  Future<void> _handlePullToRefresh() async {
+    final st = widget.store;
+    HapticFeedback.mediumImpact();
+    if (st.householdSession?.hasHousehold == true) {
+      final report = await st.syncHouseholdNow();
+      if (!mounted) return;
+      if (report.errorMessage != null || report.failedOps > 0) {
+        _showToast(
+          report.errorMessage ?? 'Sync pending (${report.failedOps} failed)',
+        );
+      } else if (report.pushedOps > 0 || report.appliedRows > 0) {
+        _showToast(
+          'Synced ${report.pushedOps}↑ / ${report.appliedRows}↓',
+        );
+      }
+    } else {
+      await st.reload(checkAnomalies: true, scheduleRemotePush: false);
+    }
+  }
+
+  void _openProfileHubSheet() {
+    final st = widget.store;
+    HapticFeedback.selectionClick();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => ListenableBuilder(
+        listenable: st,
+        builder: (ctx, _) {
+          final c = NaivesColors.of(ctx);
+          final accent = _lensAccent(c, st);
+          final hasCloud = st.householdSession?.hasHousehold == true;
+          final badgeColor = st.failedOpsCount > 0
+              ? c.vermilion
+              : st.pendingOpsCount > 0
+                  ? c.ochre
+                  : hasCloud
+                      ? c.sage
+                      : c.ink2;
+          final badgeLabel = st.failedOpsCount > 0
+              ? '${st.failedOpsCount} Blocked'
+              : st.pendingOpsCount > 0
+                  ? '${st.pendingOpsCount} Pending'
+                  : hasCloud
+                      ? 'Cloud Synced'
+                      : 'Local-Only';
+          return SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: Material(
+                key: const ValueKey('profile_hub_sheet'),
+                color: c.surface,
+                clipBehavior: Clip.antiAlias,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                  side: BorderSide(color: c.borderStrong),
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: c.elevated,
+                                border: Border.all(
+                                  color: accent.withValues(alpha: 0.55),
+                                ),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: NaivesLensAvatar(
+                                persona: st.activeMascotPersona,
+                                size: 44,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 11),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  st.identity.selfName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: NaivesTypography.display(
+                                    ctx,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                Text(
+                                  '${st.identity.platformLabel} • ${HouseholdIdentity.defaultHouseholdName}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: NaivesTypography.uiText(
+                                    ctx,
+                                    fontSize: 11,
+                                    color: c.ink2,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: badgeColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              badgeLabel,
+                              style: NaivesTypography.uiText(
+                                ctx,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: badgeColor,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SizedBox(
+                              height: 44,
+                              child: ElevatedButton.icon(
+                                onPressed: () async {
+                                  Navigator.of(ctx).pop();
+                                  final report = await st.syncHouseholdNow();
+                                  if (!mounted) return;
+                                  _showToast(
+                                    report.errorMessage == null &&
+                                            report.failedOps == 0
+                                        ? 'Household synced (${st.pendingOpsCount} pending)'
+                                        : (report.errorMessage ??
+                                            'Sync pending (${report.failedOps} failed)'),
+                                  );
+                                },
+                                icon: const Icon(Icons.sync_rounded, size: 17),
+                                label: const Text(
+                                  'Sync Now',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: SizedBox(
+                              height: 44,
+                              child: OutlinedButton(
+                                onPressed: () {
+                                  Navigator.of(ctx).pop();
+                                  st.setTab(3);
+                                  st.setToolsSub(2);
+                                },
+                                child: const Text(
+                                  'Sync Settings',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Divider(height: 1, color: c.border),
+                      const SizedBox(height: 6),
+                      _ProfileHubRow(
+                        icon: Icons.currency_exchange_rounded,
+                        label: 'USD / IDR Rate',
+                        value: 'USD ${IdrFormatters.formatInt(st.settings.usdIdr)}',
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          showFxRateSheet(
+                            context,
+                            store: st,
+                            onToast: _showToast,
+                          );
+                        },
+                      ),
+                      _ProfileHubRow(
+                        icon: st.settings.isSumiDark
+                            ? Icons.dark_mode_outlined
+                            : Icons.light_mode_outlined,
+                        label: 'Appearance',
+                        value: st.settings.isSumiDark
+                            ? 'Sumi Dark'
+                            : 'Washi Light',
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          st.toggleTheme();
+                        },
+                      ),
+                      _ProfileHubRow(
+                        icon: Icons.auto_awesome_outlined,
+                        label: 'Mascot Pack',
+                        value: st.settings.preferLineSticker
+                            ? 'LINE Stickers'
+                            : 'v3 SVG',
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          st.toggleMascotStyle();
+                        },
+                      ),
+                      _ProfileHubRow(
+                        icon: Icons.waving_hand_outlined,
+                        label: 'Welcome Splash',
+                        value: 'Preview',
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          st.openSplash();
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Color _lensAccent(NaivesColors c, NaivesStore st) {
     if (st.activeLens == HouseholdLens.household) return c.indigo;
     return st.activeMascotPersona == MascotPersona.marshella
@@ -291,6 +556,9 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
         if (st.showSplash) {
           return NaivesSplashScreen(
             persona: st.activeMascotPersona,
+            autoDismissDelay: st.splashAutoDismiss
+                ? const Duration(milliseconds: 800)
+                : null,
             onEnter: st.dismissSplash,
           );
         }
@@ -361,47 +629,62 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
         _checkDeepLink();
 
         final safeTab = st.tabIndex.clamp(0, 3);
-        _mountedTabs[safeTab] = true;
 
         final Widget bodyTab = IndexedStack(
           index: safeTab,
           children: [
-            _mountedTabs[0]
-                ? OverviewTab(
-                    store: st,
-                    onToast: _showToast,
-                    onOpenQuickRecord: ({
-                      TxType presetType = TxType.expense,
-                      String? targetCcId,
-                    }) =>
-                        _openQuickRecord(
-                      presetType: presetType,
-                      targetCcId: targetCcId,
-                    ),
-                    onOpenLoanPayment: (loanId) => _openQuickRecord(
-                      presetType: TxType.loanPayment,
-                      targetLoanId: loanId,
-                    ),
-                  )
-                : const SizedBox.shrink(),
-            _mountedTabs[1]
-                ? CashTab(
-                    store: st,
-                    onToast: _showToast,
-                    onOpenQuickRecord: _openQuickRecord,
-                  )
-                : const SizedBox.shrink(),
-            _mountedTabs[2]
-                ? PortfolioTab(store: st, onToast: _showToast)
-                : const SizedBox.shrink(),
-            _mountedTabs[3]
-                ? ToolsTab(
-                    store: st,
-                    onToast: _showToast,
-                    onOpenQuickRecord: ({TxType presetType = TxType.expense}) =>
-                        _openQuickRecord(presetType: presetType),
-                  )
-                : const SizedBox.shrink(),
+            _ActiveTabGate(
+              active: safeTab == 0,
+              builder: (_) => OverviewTab(
+                store: st,
+                onToast: _showToast,
+                scrollController: _tabScrollControllers[0],
+                onRefresh: _handlePullToRefresh,
+                onLaunchOcr: () => _openQuickRecord(autoLaunchOcr: true),
+                onOpenQuickRecord: ({
+                  TxType presetType = TxType.expense,
+                  String? targetCcId,
+                }) =>
+                    _openQuickRecord(
+                  presetType: presetType,
+                  targetCcId: targetCcId,
+                ),
+                onOpenLoanPayment: (loanId) => _openQuickRecord(
+                  presetType: TxType.loanPayment,
+                  targetLoanId: loanId,
+                ),
+              ),
+            ),
+            _ActiveTabGate(
+              active: safeTab == 1,
+              builder: (_) => CashTab(
+                store: st,
+                onToast: _showToast,
+                onOpenQuickRecord: _openQuickRecord,
+                scrollController: _tabScrollControllers[1],
+                onRefresh: _handlePullToRefresh,
+              ),
+            ),
+            _ActiveTabGate(
+              active: safeTab == 2,
+              builder: (_) => PortfolioTab(
+                store: st,
+                onToast: _showToast,
+                scrollController: _tabScrollControllers[2],
+                onRefresh: _handlePullToRefresh,
+              ),
+            ),
+            _ActiveTabGate(
+              active: safeTab == 3,
+              builder: (_) => ToolsTab(
+                store: st,
+                onToast: _showToast,
+                scrollController: _tabScrollControllers[3],
+                onRefresh: _handlePullToRefresh,
+                onOpenQuickRecord: ({TxType presetType = TxType.expense}) =>
+                    _openQuickRecord(presetType: presetType),
+              ),
+            ),
           ],
         );
 
@@ -413,6 +696,13 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
             _webInsets.screenH >= 800) {
           effectiveBottom = 20.0;
         }
+
+        final cashBadgeColor = st.computed.hasOverdueCc ? c.vermilion : null;
+        final toolsBadgeColor = st.failedOpsCount > 0
+            ? c.vermilion
+            : st.activePendingCaptures.isNotEmpty
+                ? c.ochre
+                : null;
 
         return Scaffold(
           backgroundColor: c.canvas,
@@ -433,7 +723,8 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                     child: Row(
                       children: [
                         GestureDetector(
-                          onTap: st.openSplash,
+                          key: const ValueKey('header_avatar_btn'),
+                          onTap: _openProfileHubSheet,
                           onLongPress: () async {
                             HapticFeedback.mediumImpact();
                             final report = await st.syncHouseholdNow();
@@ -498,7 +789,7 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                             ],
                           ),
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: Align(
                             alignment: Alignment.centerLeft,
@@ -510,16 +801,16 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        _FxHeaderPill(
-                          usdIdr: st.settings.usdIdr,
-                          onTap: () => showFxRateSheet(
-                            context,
-                            store: st,
-                            onToast: _showToast,
-                          ),
+                        const SizedBox(width: 4),
+                        _HeaderIconBtn(
+                          key: const ValueKey('header_search_btn'),
+                          icon: Icons.search_rounded,
+                          tooltip: 'Search Ledger',
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            st.openLedgerForOverview(monthOnly: false);
+                          },
                         ),
-                        const SizedBox(width: 2),
                         _HeaderIconBtn(
                           icon: st.settings.privacyMode
                               ? Icons.visibility_off_outlined
@@ -529,16 +820,6 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                           onTap: () {
                             HapticFeedback.selectionClick();
                             st.togglePrivacy();
-                          },
-                        ),
-                        _HeaderIconBtn(
-                          icon: st.settings.isSumiDark
-                              ? Icons.light_mode_outlined
-                              : Icons.contrast_rounded,
-                          tooltip: 'Toggle Sumi Dark / Washi Light',
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            st.toggleTheme();
                           },
                         ),
                       ],
@@ -567,17 +848,21 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                   children: [
                     _NavSlot(
                       icon: Icons.donut_large_outlined,
+                      activeIcon: Icons.donut_large_rounded,
                       label: 'Overview',
                       active: st.tabIndex == 0,
                       accent: lensAccent,
-                      onTap: () => st.setTab(0),
+                      onTap: () => _handleTabTap(0),
                     ),
                     _NavSlot(
                       icon: Icons.account_balance_wallet_outlined,
+                      activeIcon: Icons.account_balance_wallet_rounded,
                       label: 'Cash',
                       active: st.tabIndex == 1,
                       accent: lensAccent,
-                      onTap: () => st.setTab(1),
+                      badgeColor: cashBadgeColor,
+                      badgeKey: const ValueKey('nav_badge_cash'),
+                      onTap: () => _handleTabTap(1),
                     ),
                     Expanded(
                       child: Center(
@@ -629,18 +914,22 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                       ),
                     ),
                     _NavSlot(
-                      icon: Icons.show_chart_rounded,
-                      label: 'Portfolio',
+                      icon: Icons.pie_chart_outline_rounded,
+                      activeIcon: Icons.pie_chart_rounded,
+                      label: 'Wealth',
                       active: st.tabIndex == 2,
                       accent: lensAccent,
-                      onTap: () => st.setTab(2),
+                      onTap: () => _handleTabTap(2),
                     ),
                     _NavSlot(
-                      icon: Icons.tune_rounded,
+                      icon: Icons.tune_outlined,
+                      activeIcon: Icons.tune_rounded,
                       label: 'Tools',
                       active: st.tabIndex == 3,
                       accent: lensAccent,
-                      onTap: () => st.setTab(3),
+                      badgeColor: toolsBadgeColor,
+                      badgeKey: const ValueKey('nav_badge_tools'),
+                      onTap: () => _handleTabTap(3),
                     ),
                   ],
                 ),
@@ -653,51 +942,9 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
   }
 }
 
-class _FxHeaderPill extends StatelessWidget {
-  const _FxHeaderPill({
-    required this.usdIdr,
-    required this.onTap,
-  });
-
-  final int usdIdr;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = NaivesColors.of(context);
-    return KakeiboPressScale(
-      onTap: onTap,
-      child: Container(
-        height: 32,
-        padding: const EdgeInsets.symmetric(horizontal: 9),
-        decoration: BoxDecoration(
-          color: c.surface,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: c.border),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'USD ${IdrFormatters.formatInt(usdIdr)}',
-              style: NaivesTypography.money(
-                context,
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                color: c.ink,
-              ),
-            ),
-            const SizedBox(width: 2),
-            Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: c.ink2),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _HeaderIconBtn extends StatelessWidget {
   const _HeaderIconBtn({
+    super.key,
     required this.icon,
     required this.tooltip,
     required this.onTap,
@@ -733,20 +980,118 @@ class _HeaderIconBtn extends StatelessWidget {
   }
 }
 
-class _NavSlot extends StatelessWidget {
-  const _NavSlot({
+class _ProfileHubRow extends StatelessWidget {
+  const _ProfileHubRow({
     required this.icon,
     required this.label,
-    required this.active,
-    required this.accent,
+    required this.value,
     required this.onTap,
   });
 
   final IconData icon;
   final String label;
+  final String value;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: SizedBox(
+        height: 48,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Row(
+            children: [
+              Icon(icon, size: 19, color: c.ink2),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: NaivesTypography.uiText(
+                    context,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: c.ink,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: NaivesTypography.money(
+                    context,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: c.ink2,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.chevron_right_rounded, size: 18, color: c.ink3),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Lazily mounts a tab on first visit and freezes its widget reference while
+/// inactive so unrelated store notifications never trigger off-screen rebuilds.
+class _ActiveTabGate extends StatefulWidget {
+  const _ActiveTabGate({
+    required this.active,
+    required this.builder,
+  });
+
+  final bool active;
+  final WidgetBuilder builder;
+
+  @override
+  State<_ActiveTabGate> createState() => _ActiveTabGateState();
+}
+
+class _ActiveTabGateState extends State<_ActiveTabGate> {
+  Widget? _cached;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.active) {
+      _cached = widget.builder(context);
+      return _cached!;
+    }
+    return _cached ?? const SizedBox.shrink();
+  }
+}
+
+class _NavSlot extends StatelessWidget {
+  const _NavSlot({
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+    required this.active,
+    required this.accent,
+    required this.onTap,
+    this.badgeColor,
+    this.badgeKey,
+  });
+
+  final IconData icon;
+  final IconData activeIcon;
+  final String label;
   final bool active;
   final Color accent;
   final VoidCallback onTap;
+  final Color? badgeColor;
+  final Key? badgeKey;
 
   @override
   Widget build(BuildContext context) {
@@ -775,7 +1120,27 @@ class _NavSlot extends StatelessWidget {
                   borderRadius: BorderRadius.circular(99),
                 ),
               ),
-              Icon(icon, size: 21, color: color),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(active ? activeIcon : icon, size: 21, color: color),
+                  if (badgeColor != null)
+                    Positioned(
+                      right: -4,
+                      top: -2,
+                      child: Container(
+                        key: badgeKey,
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: badgeColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: c.barBg, width: 1.2),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
               const SizedBox(height: 2),
               Text(
                 label,
