@@ -641,6 +641,9 @@ class _NaivesShellState extends State<NaivesShell> with WidgetsBindingObserver {
                 scrollController: _tabScrollControllers[0],
                 onRefresh: _handlePullToRefresh,
                 onLaunchOcr: () => _openQuickRecord(autoLaunchOcr: true),
+                onEditTransaction: (tx) => st.canEditTransaction(tx)
+                    ? _openQuickRecord(presetType: tx.txType, editing: tx)
+                    : _showToast(st.partnerReadOnlyMessage),
                 onOpenQuickRecord: ({
                   TxType presetType = TxType.expense,
                   String? targetCcId,

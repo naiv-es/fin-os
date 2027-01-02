@@ -126,80 +126,76 @@ class PartnerReadOnlyBanner extends StatelessWidget {
     final c = NaivesColors.of(context);
     return Container(
       key: const ValueKey('partner_read_only_banner'),
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      margin: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
         color: c.sakuraBg,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: c.sakura.withValues(alpha: 0.45)),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
         children: [
-          Row(
-            children: [
-              Icon(Icons.lock_outline_rounded, size: 15, color: c.sakura),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  "Viewing $partnerName's Ledger (Read-Only)",
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: c.ink,
-                  ),
-                ),
+          Icon(Icons.lock_outline_rounded, size: 14, color: c.sakura),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              "Viewing $partnerName's Ledger (Read-Only)",
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: c.ink,
               ),
-            ],
+            ),
           ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              InkWell(
-                onTap: onSwitchToMe,
+          const SizedBox(width: 6),
+          InkWell(
+            key: const ValueKey('partner_banner_me_btn'),
+            onTap: onSwitchToMe,
+            borderRadius: BorderRadius.circular(999),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: c.surface,
                 borderRadius: BorderRadius.circular(999),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: c.surface,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: c.sage.withValues(alpha: 0.55)),
-                  ),
-                  child: Text(
-                    'My Ledger ($selfName)',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: c.sage,
-                    ),
-                  ),
+                border: Border.all(color: c.sage.withValues(alpha: 0.55)),
+              ),
+              child: Text(
+                selfName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: c.sage,
                 ),
               ),
-              InkWell(
-                onTap: onSwitchToHousehold,
+            ),
+          ),
+          const SizedBox(width: 4),
+          InkWell(
+            key: const ValueKey('partner_banner_hh_btn'),
+            onTap: onSwitchToHousehold,
+            borderRadius: BorderRadius.circular(999),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: c.surface,
                 borderRadius: BorderRadius.circular(999),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: c.surface,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: c.indigo.withValues(alpha: 0.55)),
-                  ),
-                  child: Text(
-                    'Household',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: c.indigo,
-                    ),
-                  ),
+                border: Border.all(color: c.indigo.withValues(alpha: 0.55)),
+              ),
+              child: Text(
+                'Household',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: c.indigo,
                 ),
               ),
-            ],
+            ),
           ),
         ],
       ),

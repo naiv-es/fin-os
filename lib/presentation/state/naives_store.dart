@@ -950,6 +950,21 @@ class NaivesStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  void clearLedgerFilters() {
+    final changed = _ledgerSearch.isNotEmpty ||
+        _ledgerFilterAcc != 'all' ||
+        _ledgerFilterType != 'all' ||
+        _ledgerAuthorFilter != 'all' ||
+        _ledgerFilterSourceTag != 'all';
+    if (!changed) return;
+    _ledgerSearch = '';
+    _ledgerFilterAcc = 'all';
+    _ledgerFilterType = 'all';
+    _ledgerAuthorFilter = 'all';
+    _ledgerFilterSourceTag = 'all';
+    notifyListeners();
+  }
+
   Future<bool> unlockBiometric() async {
     final ok = await security.authenticateBiometric();
     if (ok) {

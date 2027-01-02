@@ -1354,11 +1354,14 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
             ? c.vermilion
             : c.indigo;
 
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final keyboardOpen = bottomInset > 100;
+
     return SafeArea(
       top: false,
       child: Container(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.93,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.93,
         ),
         decoration: BoxDecoration(
           color: c.surface,
@@ -1369,7 +1372,7 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
           16,
           10,
           16,
-          16 + MediaQuery.of(context).viewInsets.bottom,
+          16 + bottomInset,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1966,6 +1969,9 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                   Expanded(
                     child: TextField(
                       controller: _merchCtrl,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
                       decoration: const InputDecoration(
                         hintText: 'Merchant (Fore Coffee, SPBU...)',
                       ),
@@ -2615,6 +2621,9 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
               const SizedBox(height: 7),
               TextField(
                 controller: _noteCtrl,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) =>
+                    FocusManager.instance.primaryFocus?.unfocus(),
                 decoration: const InputDecoration(
                   hintText: 'Optional note...',
                   isDense: true,
@@ -2622,78 +2631,79 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
               ),
               const SizedBox(height: 10),
 
-              // Tactile Calculator Numpad (80ms press scale 0.95 + selectionClick)
-              GridView.count(
-                crossAxisCount: 4,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                mainAxisSpacing: 6,
-                crossAxisSpacing: 6,
-                childAspectRatio: 2.05,
-                children: const [
-                  '7', '8', '9', '⌫',
-                  '4', '5', '6', '+',
-                  '1', '2', '3', '-',
-                  '000', '0', 'C', '✓',
-                ].map((k) {
-                  final isOk = k == '✓';
-                  final is000 = k == '000';
-                  final isOp = k == '⌫' || k == '+' || k == '-' || k == 'C';
-                  return KakeiboPressScale(
-                    scale: 0.95,
-                    enableHaptics: false, // _onNumpadKey triggers selectionClick
-                    onTap: () => _onNumpadKey(k),
-                    child: Container(
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: isOk ? c.sage : c.elevated,
-                        borderRadius: BorderRadius.circular(11),
-                        border: isOk ? null : Border.all(color: c.border),
-                      ),
-                      child: k == '⌫'
-                          ? Icon(
-                              Icons.backspace_outlined,
-                              size: 18,
-                              color: c.indigo,
-                            )
-                          : isOk
-                              ? Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.check_rounded,
-                                      size: 16,
-                                      color: c.onPrimary,
-                                    ),
-                                    const SizedBox(width: 3),
-                                    Text(
-                                      widget.editing != null ? 'Save' : 'Log',
-                                      style: NaivesTypography.money(
-                                        context,
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w700,
+              if (!keyboardOpen)
+                // Tactile Calculator Numpad (80ms press scale 0.95 + selectionClick)
+                GridView.count(
+                  crossAxisCount: 4,
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  mainAxisSpacing: 6,
+                  crossAxisSpacing: 6,
+                  childAspectRatio: 2.05,
+                  children: const [
+                    '7', '8', '9', '⌫',
+                    '4', '5', '6', '+',
+                    '1', '2', '3', '-',
+                    '000', '0', 'C', '✓',
+                  ].map((k) {
+                    final isOk = k == '✓';
+                    final is000 = k == '000';
+                    final isOp = k == '⌫' || k == '+' || k == '-' || k == 'C';
+                    return KakeiboPressScale(
+                      scale: 0.95,
+                      enableHaptics: false, // _onNumpadKey triggers selectionClick
+                      onTap: () => _onNumpadKey(k),
+                      child: Container(
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: isOk ? c.sage : c.elevated,
+                          borderRadius: BorderRadius.circular(11),
+                          border: isOk ? null : Border.all(color: c.border),
+                        ),
+                        child: k == '⌫'
+                            ? Icon(
+                                Icons.backspace_outlined,
+                                size: 18,
+                                color: c.indigo,
+                              )
+                            : isOk
+                                ? Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.check_rounded,
+                                        size: 16,
                                         color: c.onPrimary,
                                       ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        widget.editing != null ? 'Save' : 'Log',
+                                        style: NaivesTypography.money(
+                                          context,
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: c.onPrimary,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Text(
+                                    k,
+                                    style: NaivesTypography.money(
+                                      context,
+                                      fontSize: is000 ? 13 : 15.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: is000
+                                          ? c.sage
+                                          : isOp
+                                              ? c.indigo
+                                              : c.ink,
                                     ),
-                                  ],
-                                )
-                              : Text(
-                                  k,
-                                  style: NaivesTypography.money(
-                                    context,
-                                    fontSize: is000 ? 13 : 15.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: is000
-                                        ? c.sage
-                                        : isOp
-                                            ? c.indigo
-                                            : c.ink,
                                   ),
-                                ),
-                    ),
-                  );
-                }).toList(),
-              ),
+                      ),
+                    );
+                  }).toList(),
+                ),
 
               if (widget.editing != null) ...[
                 const SizedBox(height: 10),
@@ -2720,6 +2730,52 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                   ),
                 ),
               ),
+              if (keyboardOpen) ...[
+                const SizedBox(height: 8),
+                Row(
+                  key: const ValueKey('quick_record_keyboard_bar'),
+                  children: [
+                    SizedBox(
+                      height: 44,
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('quick_record_show_numpad_btn'),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          FocusManager.instance.primaryFocus?.unfocus();
+                        },
+                        icon: const Icon(Icons.dialpad_rounded, size: 17),
+                        label: const Text('Numpad'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: SizedBox(
+                        height: 44,
+                        child: ElevatedButton.icon(
+                          key: const ValueKey(
+                            'quick_record_keyboard_submit_btn',
+                          ),
+                          onPressed: _submit,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: c.sage,
+                            foregroundColor: c.onPrimary,
+                          ),
+                          icon: const Icon(Icons.check_rounded, size: 17),
+                          label: Text(
+                            val > 0
+                                ? '${widget.editing != null ? 'Save' : 'Log'} ${IdrFormatters.formatCompactRp(val)}'
+                                : (widget.editing != null
+                                    ? 'Save Entry'
+                                    : 'Log Entry'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
       ),

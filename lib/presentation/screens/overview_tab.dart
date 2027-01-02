@@ -39,6 +39,7 @@ class OverviewTab extends StatelessWidget {
     this.scrollController,
     this.onRefresh,
     this.onLaunchOcr,
+    this.onEditTransaction,
   });
 
   final NaivesStore store;
@@ -48,6 +49,7 @@ class OverviewTab extends StatelessWidget {
   final ScrollController? scrollController;
   final Future<void> Function()? onRefresh;
   final VoidCallback? onLaunchOcr;
+  final ValueChanged<LedgerTransaction>? onEditTransaction;
 
   Future<void> _showBudgetCapDialog(BuildContext context) async {
     if (store.isReadOnlyPartnerView) {
@@ -253,6 +255,75 @@ class OverviewTab extends StatelessWidget {
                   size: 54,
                   enableFloat: true,
                   preferLineSticker: store.settings.preferLineSticker,
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 8),
+          Container(
+            key: const ValueKey('overview_period_bar'),
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'ACTIVE PERIOD',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: NaivesTypography.uiText(
+                            context,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.9,
+                            color: c.ink2,
+                          ),
+                        ),
+                      ),
+                      if (store.selectedYm != store.clock.currentYm()) ...[
+                        const SizedBox(width: 6),
+                        InkWell(
+                          key: const ValueKey('overview_jump_today_btn'),
+                          onTap: () =>
+                              store.setSelectedYm(store.clock.currentYm()),
+                          borderRadius: BorderRadius.circular(999),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.sageBg,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: c.sage.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Text(
+                              'Today',
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: c.sage,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                MonthDropdownPill(
+                  selectedYm: store.selectedYm,
+                  currentYm: store.clock.currentYm(),
+                  lockedPeriods: lockedPeriods,
+                  onSelectedYm: store.setSelectedYm,
+                  onShiftMonth: store.shiftMonth,
                 ),
               ],
             ),
@@ -861,51 +932,255 @@ class OverviewTab extends StatelessWidget {
 
           const SizedBox(height: 12),
 
+          // 3c. Recent Activity Card (max 5 newest-first entries)
+          Builder(
+            builder: (context) {
+              final allLive = store.visibleTransactions
+                  .where((t) => !t.isDeleted)
+                  .toList();
+              final inMonth = allLive
+                  .where((t) => t.txDate.startsWith(store.selectedYm))
+                  .toList();
+              final usedFallbackAllMonths =
+                  inMonth.isEmpty && allLive.isNotEmpty;
+              final pool = usedFallbackAllMonths ? allLive : inMonth;
+              pool.sort((a, b) {
+                final dc = b.txDate.compareTo(a.txDate);
+                if (dc != 0) return dc;
+                return b.createdAt.compareTo(a.createdAt);
+              });
+              final recentTxs = pool.take(5).toList();
+              return NaivesSemanticCard(
+                key: const ValueKey('overview_recent_activity_card'),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  'Recent Activity',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: NaivesTypography.display(
+                                    context,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              if (usedFallbackAllMonths) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: c.elevated,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    'All months',
+                                    style: NaivesTypography.uiText(
+                                      context,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: c.ink2,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        InkWell(
+                          key: const ValueKey('overview_see_all_ledger_btn'),
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => store.openLedgerForOverview(
+                            monthOnly: !usedFallbackAllMonths,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 3,
+                            ),
+                            child: Text(
+                              'See all →',
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: c.sage,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    if (recentTxs.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(
+                          'No entries yet — tap + below to log your first rupiah',
+                          style: NaivesTypography.uiText(
+                            context,
+                            fontSize: 11.5,
+                            color: c.ink2,
+                          ),
+                        ),
+                      )
+                    else
+                      for (var i = 0; i < recentTxs.length; i++) ...[
+                        if (i > 0) Divider(height: 1, color: c.border),
+                        Builder(
+                          builder: (context) {
+                            final tx = recentTxs[i];
+                            final cat = store.categoryById(tx.categoryId);
+                            final isSplit = tx.splits.length > 1;
+                            final isOutflow = tx.txType == TxType.expense ||
+                                tx.txType == TxType.installmentBill ||
+                                tx.txType == TxType.loanPayment ||
+                                tx.txType == TxType.assetPurchase;
+                            final amountColor = tx.txType.isInflow
+                                ? c.sage
+                                : isOutflow
+                                    ? c.vermilion
+                                    : c.indigo;
+                            final sign = tx.txType.isInflow
+                                ? '+'
+                                : isOutflow
+                                    ? '-'
+                                    : '';
+                            final dateShort = tx.txDate.length >= 10
+                                ? tx.txDate.substring(5)
+                                : tx.txDate;
+                            final catLabel = isSplit
+                                ? 'Split (${tx.splits.length})'
+                                : cat.name;
+                            final tag = tx.paymentSourceTag?.trim() ?? '';
+                            final meta = tag.isNotEmpty
+                                ? '$dateShort • $catLabel • $tag'
+                                : '$dateShort • $catLabel';
+                            return InkWell(
+                              key: ValueKey('overview_recent_tx_${tx.id}'),
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () {
+                                if (onEditTransaction != null) {
+                                  onEditTransaction!(tx);
+                                } else if (store.isReadOnlyPartnerView) {
+                                  onToast(store.partnerReadOnlyMessage);
+                                } else {
+                                  store.openLedgerForOverview(
+                                    monthOnly: !usedFallbackAllMonths,
+                                  );
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 7,
+                                  horizontal: 2,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 32,
+                                      height: 32,
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: c.elevated,
+                                        borderRadius: BorderRadius.circular(9),
+                                      ),
+                                      child: Text(
+                                        isSplit ? '✂️' : cat.emoticon,
+                                        style: const TextStyle(fontSize: 15),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 9),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            tx.merchant,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: NaivesTypography.uiText(
+                                              context,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: c.ink,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 1),
+                                          Text(
+                                            meta,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: NaivesTypography.uiText(
+                                              context,
+                                              fontSize: 10.5,
+                                              color: c.ink2,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      masked
+                                          ? 'Rp •••'
+                                          : '$sign${IdrFormatters.formatRp(tx.amountIdr)}',
+                                      style: NaivesTypography.money(
+                                        context,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: amountColor,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                  ],
+                ),
+              );
+            },
+          ),
+
+          const SizedBox(height: 12),
+
           // 4. Complete Monthly Cashflow Kakeibo Ledger Card
           NaivesSemanticCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      'Monthly Kakeibo',
-                      style: NaivesTypography.display(
-                        context,
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    MonthDropdownPill(
-                      selectedYm: store.selectedYm,
-                      currentYm: store.clock.currentYm(),
-                      lockedPeriods: lockedPeriods,
-                      onSelectedYm: store.setSelectedYm,
-                      onShiftMonth: store.shiftMonth,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
                       child: Text(
-                        'Core Living Pace',
+                        'Monthly Kakeibo',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: NaivesTypography.uiText(
+                        style: NaivesTypography.display(
                           context,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: c.ink2,
+                          fontSize: 16.5,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ),
                     if (!store.isReadOnlyPartnerView) ...[
+                      const SizedBox(width: 6),
                       GestureDetector(
                         onTap: () => _showBudgetCapDialog(context),
                         child: NaivesPill(
@@ -914,14 +1189,26 @@ class OverviewTab extends StatelessWidget {
                           background: c.indigoBg,
                         ),
                       ),
-                      const SizedBox(width: 6),
                     ],
+                    const SizedBox(width: 6),
                     NaivesPill(
                       text: onPace ? 'On Pace' : 'Over Pace',
                       color: onPace ? c.sage : c.vermilion,
                       background: onPace ? c.sageBg : c.vermilionBg,
                     ),
                   ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Core Living Pace',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: NaivesTypography.uiText(
+                    context,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: c.ink2,
+                  ),
                 ),
                 const SizedBox(height: 6),
                 SafeToSpendPaceBar(
