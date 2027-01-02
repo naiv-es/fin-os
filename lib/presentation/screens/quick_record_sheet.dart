@@ -1821,85 +1821,64 @@ class _QuickRecordSheetBodyState extends State<_QuickRecordSheetBody> {
                       ),
                     ),
                     Expanded(
-                      child: Container(
+                      child: KakeiboOptionPill<String>(
+                        pillKey: const ValueKey('quick_record_loan_pill'),
+                        fullWidth: true,
                         height: 48,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        decoration: BoxDecoration(
-                          color: c.inputBg,
-                          borderRadius: BorderRadius.circular(13),
-                          border: Border.all(color: c.borderStrong),
-                        ),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            isExpanded: true,
-                            value: activeLoans.any((l) => l.id == _loanId)
-                                ? _loanId
-                                : (activeLoans.isNotEmpty
-                                    ? activeLoans.first.id
-                                    : null),
-                            hint: Text(
-                              'No active loans',
-                              style: NaivesTypography.uiText(
-                                context,
-                                fontSize: 11.5,
-                                color: c.ink3,
-                              ),
-                            ),
-                            items: activeLoans
-                                .map((l) => DropdownMenuItem(
-                                      value: l.id,
-                                      child: Text(
-                                        l.name,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: NaivesTypography.uiText(
-                                          context,
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ))
-                                .toList(),
-                            onChanged: (id) {
-                              if (id == null) return;
-                              setState(() {
-                                _loanId = id;
-                                _principalTouched = false;
-                                _interestTouched = false;
-                                final pos =
-                                    widget.store.computed.loanPositions[id];
-                                final loan = pos?.loan;
-                                if (loan != null) {
-                                  final rem = pos!.remainingPrincipalIdr;
-                                  final suggested = loan.monthlyPaymentIdr > 0
-                                      ? (loan.monthlyPaymentIdr < rem
-                                          ? loan.monthlyPaymentIdr
-                                          : rem)
-                                      : rem;
-                                  if (suggested > 0) {
-                                    _expr = suggested.toString();
-                                    final split =
-                                        _autoSplitLoan(loan, rem, suggested);
-                                    _principalCtrl.text = split.principal > 0
-                                        ? IdrFormatters.formatInt(
-                                            split.principal,
-                                          )
-                                        : '';
-                                    _interestCtrl.text = split.interest > 0
-                                        ? IdrFormatters.formatInt(
-                                            split.interest,
-                                          )
-                                        : '';
-                                  }
-                                  if (_merchCtrl.text.trim().isEmpty ||
-                                      _merchCtrl.text.startsWith('Pay ')) {
-                                    _merchCtrl.text = 'Pay ${loan.name}';
-                                  }
-                                }
-                              });
-                            },
-                          ),
-                        ),
+                        emptyLabel: 'No active loans',
+                        sheetTitle: 'Select Active Loan',
+                        sheetSubtitle: 'Auto-fills payment & principal/interest split',
+                        selectedValue: activeLoans.any((l) => l.id == _loanId)
+                            ? _loanId
+                            : (activeLoans.isNotEmpty
+                                ? activeLoans.first.id
+                                : null),
+                        options: activeLoans.map((l) {
+                          final rem = widget
+                                  .store
+                                  .computed
+                                  .loanPositions[l.id]
+                                  ?.remainingPrincipalIdr ??
+                              l.initialPrincipalIdr;
+                          return KakeiboOptionItem<String>(
+                            value: l.id,
+                            label: l.name,
+                            subtitle:
+                                'Rem ${IdrFormatters.formatCompactRp(rem)}',
+                          );
+                        }).toList(),
+                        onSelected: (id) {
+                          setState(() {
+                            _loanId = id;
+                            _principalTouched = false;
+                            _interestTouched = false;
+                            final pos = widget.store.computed.loanPositions[id];
+                            final loan = pos?.loan;
+                            if (loan != null) {
+                              final rem = pos!.remainingPrincipalIdr;
+                              final suggested = loan.monthlyPaymentIdr > 0
+                                  ? (loan.monthlyPaymentIdr < rem
+                                      ? loan.monthlyPaymentIdr
+                                      : rem)
+                                  : rem;
+                              if (suggested > 0) {
+                                _expr = suggested.toString();
+                                final split =
+                                    _autoSplitLoan(loan, rem, suggested);
+                                _principalCtrl.text = split.principal > 0
+                                    ? IdrFormatters.formatInt(split.principal)
+                                    : '';
+                                _interestCtrl.text = split.interest > 0
+                                    ? IdrFormatters.formatInt(split.interest)
+                                    : '';
+                              }
+                              if (_merchCtrl.text.trim().isEmpty ||
+                                  _merchCtrl.text.startsWith('Pay ')) {
+                                _merchCtrl.text = 'Pay ${loan.name}';
+                              }
+                            }
+                          });
+                        },
                       ),
                     ),
                   ],

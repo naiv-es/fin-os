@@ -7,6 +7,7 @@ import '../../domain/wib_clock.dart';
 import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
 import '../widgets/idr_input_formatter.dart';
+import '../widgets/kakeibo_pickers.dart';
 import 'quick_record_sheet.dart';
 
 /// 1. Live USD/IDR FX Editor Sheet (preserves historical frozen trade_fx_rate).
@@ -1404,30 +1405,48 @@ Future<void> showCategoriesBudgetsSheet(
                               cat.monthlyBudgetIdr ?? 0,
                             ),
                           );
-                          final updated = await showDialog<int>(
+                          final updated = await showKakeiboModalSheet<int>(
                             context: ctx,
-                            builder: (dCtx) => AlertDialog(
-                              title: Text('${cat.emoticon} ${cat.name} Cap'),
-                              content: TextField(
-                                controller: capCtrl,
-                                keyboardType: TextInputType.number,
-                                inputFormatters: [IdrThousandsInputFormatter()],
-                                decoration: const InputDecoration(
-                                  labelText: 'Monthly Cap (IDR)',
-                                ),
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.of(dCtx).pop(),
-                                  child: const Text('Cancel'),
-                                ),
-                                ElevatedButton(
-                                  onPressed: () => Navigator.of(dCtx).pop(
-                                    IdrFormatters.readFormattedInt(
-                                      capCtrl.text,
-                                    ),
+                            title: '${cat.emoticon} ${cat.name} Cap',
+                            subtitle: 'Optional monthly spending target',
+                            onDispose: capCtrl.dispose,
+                            builder: (dCtx) => Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                TextField(
+                                  controller: capCtrl,
+                                  keyboardType: TextInputType.number,
+                                  inputFormatters: [
+                                    IdrThousandsInputFormatter(),
+                                  ],
+                                  decoration: const InputDecoration(
+                                    labelText: 'Monthly Cap (IDR)',
                                   ),
-                                  child: const Text('Save'),
+                                ),
+                                const SizedBox(height: 14),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton(
+                                        onPressed: () =>
+                                            Navigator.of(dCtx).pop(),
+                                        child: const Text('Cancel'),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: ElevatedButton(
+                                        onPressed: () =>
+                                            Navigator.of(dCtx).pop(
+                                          IdrFormatters.readFormattedInt(
+                                            capCtrl.text,
+                                          ),
+                                        ),
+                                        child: const Text('Save'),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),

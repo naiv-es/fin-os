@@ -12,6 +12,7 @@ import '../state/naives_store.dart';
 import '../theme/naives_theme.dart';
 import '../theme/naives_typography.dart';
 import '../widgets/household_lens_switcher.dart';
+import '../widgets/kakeibo_pickers.dart';
 import '../widgets/naives_charts.dart';
 import 'crud_sheets.dart';
 import 'fixed_asset_crud_sheet.dart';
@@ -405,35 +406,28 @@ class _PortfolioTabState extends State<PortfolioTab> {
                       ),
                     ),
                   ),
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<int>(
-                      value: const [
-                        5000000,
-                        10000000,
-                        25000000,
-                        50000000,
-                      ].contains(inflowPlanIdr)
-                          ? inflowPlanIdr
-                          : 10000000,
-                      isDense: true,
-                      style: NaivesTypography.money(
-                        context,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: c.sage,
-                      ),
-                      items: const [
-                        DropdownMenuItem(value: 5000000, child: Text('Rp 5 Jt')),
-                        DropdownMenuItem(value: 10000000, child: Text('Rp 10 Jt')),
-                        DropdownMenuItem(value: 25000000, child: Text('Rp 25 Jt')),
-                        DropdownMenuItem(value: 50000000, child: Text('Rp 50 Jt')),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) {
-                          store.setIpsConfig(inflowPlanIdr: v);
-                        }
-                      },
-                    ),
+                  KakeiboOptionPill<int>(
+                    pillKey: const ValueKey('ips_inflow_pill'),
+                    selectedValue: const [
+                      5000000,
+                      10000000,
+                      25000000,
+                      50000000,
+                    ].contains(inflowPlanIdr)
+                        ? inflowPlanIdr
+                        : 10000000,
+                    sheetTitle: 'Monthly Inflow Plan',
+                    sheetSubtitle:
+                        'New cash is directed to underweight classes first',
+                    accent: c.sage,
+                    height: 30,
+                    options: const [
+                      KakeiboOptionItem(value: 5000000, label: 'Rp 5 Jt'),
+                      KakeiboOptionItem(value: 10000000, label: 'Rp 10 Jt'),
+                      KakeiboOptionItem(value: 25000000, label: 'Rp 25 Jt'),
+                      KakeiboOptionItem(value: 50000000, label: 'Rp 50 Jt'),
+                    ],
+                    onSelected: (v) => store.setIpsConfig(inflowPlanIdr: v),
                   ),
                 ],
               ),

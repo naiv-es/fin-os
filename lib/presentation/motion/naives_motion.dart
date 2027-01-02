@@ -598,3 +598,81 @@ class NaivesPill extends StatelessWidget {
     );
   }
 }
+
+/// Tactile *Hanko* ink-stamp animation fired strictly when [stamped] flips
+/// from `false` to `true` (zero idle overhead, respects `disableAnimations`).
+class KakeiboHankoStamp extends StatefulWidget {
+  const KakeiboHankoStamp({
+    super.key,
+    required this.stamped,
+    required this.child,
+    this.duration = const Duration(milliseconds: 260),
+  });
+
+  final bool stamped;
+  final Widget child;
+  final Duration duration;
+
+  @override
+  State<KakeiboHankoStamp> createState() => _KakeiboHankoStampState();
+}
+
+class _KakeiboHankoStampState extends State<KakeiboHankoStamp>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: widget.duration,
+      value: 1.0,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant KakeiboHankoStamp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.stamped && widget.stamped) {
+      final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      if (!reduceMotion) {
+        _ctrl.forward(from: 0.0);
+      } else {
+        _ctrl.value = 1.0;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        child: widget.child,
+        builder: (context, child) {
+          if (!_ctrl.isAnimating) return child!;
+          final t = _ctrl.value;
+          final scaleT = Curves.easeOutBack.transform(t);
+          final scale = 1.36 - (0.36 * scaleT);
+          final angle = -0.08 * (1.0 - t);
+          final opacity = (0.35 + 0.65 * t).clamp(0.0, 1.0);
+          return Opacity(
+            opacity: opacity,
+            child: Transform.rotate(
+              angle: angle,
+              child: Transform.scale(scale: scale, child: child),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+

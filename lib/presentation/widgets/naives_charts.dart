@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../domain/idr_formatters.dart';
@@ -270,6 +271,7 @@ class CashflowMonthBarData {
     required this.incomeIdr,
     required this.expenseIdr,
     required this.investedIdr,
+    this.periodYm,
     this.isCurrent = false,
   });
 
@@ -277,20 +279,23 @@ class CashflowMonthBarData {
   final int incomeIdr;
   final int expenseIdr;
   final int investedIdr;
+  final String? periodYm;
   final bool isCurrent;
 }
 
 /// 3. 6-Month Grouped Cashflow Bars (Income = Sage, Spending = Vermilion, Invested = Indigo)
-/// with always-visible legend and tap-to-inspect monthly readout.
+/// with always-visible legend, column highlight, tap-to-inspect readout, and 1-tap month jump.
 class CashflowSixMonthBars extends StatefulWidget {
   const CashflowSixMonthBars({
     super.key,
     required this.months,
     this.masked = false,
+    this.onJumpToMonth,
   });
 
   final List<CashflowMonthBarData> months;
   final bool masked;
+  final ValueChanged<String>? onJumpToMonth;
 
   @override
   State<CashflowSixMonthBars> createState() => _CashflowSixMonthBarsState();
@@ -301,6 +306,7 @@ class _CashflowSixMonthBarsState extends State<CashflowSixMonthBars> {
 
   void _handleTap(double localX, double width) {
     if (widget.months.isEmpty || width <= 0) return;
+    HapticFeedback.selectionClick();
     final colW = width / widget.months.length;
     final idx = (localX / colW).floor().clamp(0, widget.months.length - 1);
     setState(() {
@@ -336,6 +342,7 @@ class _CashflowSixMonthBarsState extends State<CashflowSixMonthBars> {
                     child: CustomPaint(
                       painter: _CashflowBarsPainter(
                         months: months,
+                        selectedIndex: _selectedIdx,
                         sage: c.sage,
                         vermilion: c.vermilion,
                         indigo: c.indigo,
@@ -350,6 +357,7 @@ class _CashflowSixMonthBarsState extends State<CashflowSixMonthBars> {
         if (selected != null) ...[
           const SizedBox(height: 5),
           Container(
+            key: const ValueKey('cashflow_bar_readout'),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
               color: c.elevated,
@@ -358,8 +366,9 @@ class _CashflowSixMonthBarsState extends State<CashflowSixMonthBars> {
             ),
             child: Wrap(
               spacing: 8,
-              runSpacing: 2,
+              runSpacing: 4,
               alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
                   selected.label,
@@ -396,6 +405,38 @@ class _CashflowSixMonthBarsState extends State<CashflowSixMonthBars> {
                     color: c.indigo,
                   ),
                 ),
+                if (selected.periodYm != null &&
+                    !selected.isCurrent &&
+                    widget.onJumpToMonth != null)
+                  InkWell(
+                    key: const ValueKey('cashflow_bar_jump_btn'),
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      widget.onJumpToMonth!(selected.periodYm!);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.sageBg,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: c.sage.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Text(
+                        'View ${selected.label} →',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: c.sage,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -447,6 +488,7 @@ class _BarLegendDot extends StatelessWidget {
 class _CashflowBarsPainter extends CustomPainter {
   _CashflowBarsPainter({
     required this.months,
+    required this.selectedIndex,
     required this.sage,
     required this.vermilion,
     required this.indigo,
@@ -454,6 +496,7 @@ class _CashflowBarsPainter extends CustomPainter {
   });
 
   final List<CashflowMonthBarData> months;
+  final int? selectedIndex;
   final Color sage;
   final Color vermilion;
   final Color indigo;
@@ -478,7 +521,20 @@ class _CashflowBarsPainter extends CustomPainter {
       final m = months[i];
       final cx = i * colW + colW / 2;
       final x0 = cx - (barW * 3 + gap * 2) / 2;
-      final alpha = m.isCurrent ? 1.0 : 0.72;
+      final isSelected = selectedIndex == i;
+      if (isSelected) {
+        final colRect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(i * colW + 3, 2, math.max(0, colW - 6), size.height - 4),
+          const Radius.circular(8),
+        );
+        canvas.drawRRect(
+          colRect,
+          Paint()..color = labelColor.withValues(alpha: 0.09),
+        );
+      }
+      final alpha = selectedIndex != null
+          ? (isSelected ? 1.0 : 0.50)
+          : (m.isCurrent ? 1.0 : 0.72);
 
       void drawBar(double x, int val, Color color) {
         final h = math.max(3.0, (val / maxVal) * (chartH - 6));
@@ -498,7 +554,9 @@ class _CashflowBarsPainter extends CustomPainter {
           text: m.label,
           style: TextStyle(
             fontSize: 9.5,
-            fontWeight: m.isCurrent ? FontWeight.w800 : FontWeight.w600,
+            fontWeight: (m.isCurrent || isSelected)
+                ? FontWeight.w800
+                : FontWeight.w600,
             color: labelColor,
           ),
         ),
@@ -510,7 +568,9 @@ class _CashflowBarsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CashflowBarsPainter oldDelegate) =>
-      oldDelegate.months != months || oldDelegate.sage != sage;
+      oldDelegate.selectedIndex != selectedIndex ||
+      oldDelegate.months != months ||
+      oldDelegate.sage != sage;
 }
 
 class DonutSlice {
