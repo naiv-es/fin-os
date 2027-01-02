@@ -153,7 +153,7 @@ class _NaivesSplashScreenState extends State<NaivesSplashScreen> {
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      'v6.0.1 Tokyo Kakeibo • Local-First • Zero Double-Counting • WIB',
+                      'v6.1.0 Tokyo Kakeibo • Local-First • Zero Double-Counting • WIB',
                       textAlign: TextAlign.center,
                       style: NaivesTypography.uiText(
                         context,

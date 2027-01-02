@@ -1515,3 +1515,354 @@ class _PaymentSourceTagSheetState extends State<_PaymentSourceTagSheet> {
   }
 }
 
+/// Unified Tokyo Kakeibo modal bottom sheet replacing raw Material `AlertDialog`s.
+Future<T?> showKakeiboModalSheet<T>({
+  required BuildContext context,
+  required String title,
+  String? subtitle,
+  bool isDanger = false,
+  Key? sheetKey,
+  VoidCallback? onDispose,
+  required Widget Function(BuildContext sheetCtx) builder,
+}) {
+  var mountedOnce = false;
+  var disposed = false;
+  void runDisposeOnce() {
+    if (!disposed) {
+      disposed = true;
+      onDispose?.call();
+    }
+  }
+
+  return showModalBottomSheet<T>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (sheetCtx) {
+      final c = NaivesColors.of(sheetCtx);
+      return _KakeiboModalHost(
+        onMount: () => mountedOnce = true,
+        onDispose: runDisposeOnce,
+        child: SafeArea(
+          top: false,
+          child: Container(
+            key: sheetKey ?? const ValueKey('kakeibo_modal_sheet'),
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetCtx).height * 0.88,
+            ),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+              border: Border(
+                top: BorderSide(
+                  color: isDanger
+                      ? c.vermilion.withValues(alpha: 0.65)
+                      : c.borderStrong,
+                ),
+              ),
+            ),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              12,
+              16,
+              18 + MediaQuery.viewInsetsOf(sheetCtx).bottom,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const _SheetHandle(),
+                  Text(
+                    title,
+                    style: NaivesTypography.display(
+                      sheetCtx,
+                      fontSize: 17.5,
+                      fontWeight: FontWeight.w700,
+                      color: isDanger ? c.vermilion : c.ink,
+                    ),
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: NaivesTypography.uiText(
+                        sheetCtx,
+                        fontSize: 12,
+                        color: c.ink2,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  builder(sheetCtx),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  ).whenComplete(() {
+    if (!mountedOnce) runDisposeOnce();
+  });
+}
+
+class _KakeiboModalHost extends StatefulWidget {
+  const _KakeiboModalHost({
+    required this.onMount,
+    required this.onDispose,
+    required this.child,
+  });
+
+  final VoidCallback onMount;
+  final VoidCallback onDispose;
+  final Widget child;
+
+  @override
+  State<_KakeiboModalHost> createState() => _KakeiboModalHostState();
+}
+
+class _KakeiboModalHostState extends State<_KakeiboModalHost> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onMount();
+  }
+
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+class KakeiboOptionItem<T> {
+  const KakeiboOptionItem({
+    required this.value,
+    required this.label,
+    this.subtitle,
+    this.leading,
+  });
+
+  final T value;
+  final String label;
+  final String? subtitle;
+  final Widget? leading;
+}
+
+Future<T?> showKakeiboOptionPicker<T>({
+  required BuildContext context,
+  required String title,
+  String? subtitle,
+  required List<KakeiboOptionItem<T>> options,
+  T? selectedValue,
+}) {
+  HapticFeedback.selectionClick();
+  return showKakeiboModalSheet<T>(
+    context: context,
+    title: title,
+    subtitle: subtitle,
+    builder: (ctx) {
+      final c = NaivesColors.of(ctx);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < options.length; i++) ...[
+            if (i > 0) const SizedBox(height: 6),
+            Builder(
+              builder: (_) {
+                final opt = options[i];
+                final selected = opt.value == selectedValue;
+                return InkWell(
+                  borderRadius: BorderRadius.circular(13),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    Navigator.of(ctx).pop(opt.value);
+                  },
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 46),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected ? c.sageBg : c.elevated,
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(
+                        color: selected ? c.sage : c.border,
+                        width: selected ? 1.3 : 1,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        if (opt.leading != null) ...[
+                          opt.leading!,
+                          const SizedBox(width: 9),
+                        ],
+                        Expanded(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                opt.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: NaivesTypography.uiText(
+                                  ctx,
+                                  fontSize: 13,
+                                  fontWeight: selected
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                  color: selected ? c.sage : c.ink,
+                                ),
+                              ),
+                              if (opt.subtitle != null &&
+                                  opt.subtitle!.isNotEmpty) ...[
+                                const SizedBox(height: 1),
+                                Text(
+                                  opt.subtitle!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: NaivesTypography.uiText(
+                                    ctx,
+                                    fontSize: 11,
+                                    color: c.ink2,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (selected) ...[
+                          const SizedBox(width: 8),
+                          Icon(Icons.check_rounded, size: 18, color: c.sage),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ],
+      );
+    },
+  );
+}
+
+/// Compact Kakeibo selector pill opening [showKakeiboOptionPicker] instead of raw `DropdownButton`.
+class KakeiboOptionPill<T> extends StatelessWidget {
+  const KakeiboOptionPill({
+    super.key,
+    this.pillKey,
+    required this.selectedValue,
+    required this.options,
+    required this.sheetTitle,
+    required this.onSelected,
+    this.sheetSubtitle,
+    this.height = 32,
+    this.accent,
+    this.emptyLabel = 'None',
+    this.fullWidth = false,
+  });
+
+  final Key? pillKey;
+  final T? selectedValue;
+  final List<KakeiboOptionItem<T>> options;
+  final String sheetTitle;
+  final String? sheetSubtitle;
+  final ValueChanged<T> onSelected;
+  final double height;
+  final Color? accent;
+  final String emptyLabel;
+  final bool fullWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    KakeiboOptionItem<T>? active;
+    for (final opt in options) {
+      if (opt.value == selectedValue) {
+        active = opt;
+        break;
+      }
+    }
+    final displayText = active?.label ??
+        (options.isNotEmpty ? options.first.label : emptyLabel);
+    final fg = accent ?? c.ink;
+
+    return InkWell(
+      key: pillKey,
+      borderRadius: BorderRadius.circular(fullWidth ? 13 : 999),
+      onTap: options.isEmpty
+          ? null
+          : () async {
+              final picked = await showKakeiboOptionPicker<T>(
+                context: context,
+                title: sheetTitle,
+                subtitle: sheetSubtitle,
+                options: options,
+                selectedValue: selectedValue,
+              );
+              if (picked != null) onSelected(picked);
+            },
+      child: Container(
+        height: height,
+        width: fullWidth ? double.infinity : null,
+        padding: EdgeInsets.symmetric(horizontal: fullWidth ? 11 : 10),
+        decoration: BoxDecoration(
+          color: fullWidth ? c.inputBg : c.elevated,
+          borderRadius: BorderRadius.circular(fullWidth ? 13 : 999),
+          border: Border.all(color: c.borderStrong),
+        ),
+        child: Row(
+          mainAxisSize: fullWidth ? MainAxisSize.max : MainAxisSize.min,
+          children: [
+            if (fullWidth)
+              Expanded(
+                child: Text(
+                  displayText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: NaivesTypography.money(
+                    context,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: options.isEmpty ? c.ink3 : fg,
+                  ),
+                ),
+              )
+            else
+              Flexible(
+                child: Text(
+                  displayText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: NaivesTypography.money(
+                    context,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: options.isEmpty ? c.ink3 : fg,
+                  ),
+                ),
+              ),
+            const SizedBox(width: 3),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 16,
+              color: options.isEmpty ? c.ink3 : c.ink2,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+

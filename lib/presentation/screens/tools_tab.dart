@@ -57,6 +57,7 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
   int? _sptTaxYearOverride;
   int? _sptFxOverride;
   AutoCaptureStatus? _listenerStatus;
+  bool _dangerZoneExpanded = false;
 
   @override
   void initState() {
@@ -160,11 +161,15 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
             children: [
               Row(
                 children: [
-                  HankoSeal(
-                    glyph: isLocked ? '済' : comp.grade,
-                    size: 46,
-                    color: isLocked ? c.vermilion : c.sage,
-                    borderWidth: 1.5,
+                  KakeiboHankoStamp(
+                    key: const ValueKey('close_scorecard_hanko'),
+                    stamped: isLocked,
+                    child: HankoSeal(
+                      glyph: isLocked ? '済' : comp.grade,
+                      size: 46,
+                      color: isLocked ? c.vermilion : c.sage,
+                      borderWidth: 1.5,
+                    ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -378,6 +383,7 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                         background: c.sakuraBg,
                       )
                     : _ActionChip(
+                        key: const ValueKey('close_lock_month_btn'),
                         label: isLocked ? 'Unlock Period' : 'Close & Lock',
                         accent: isLocked ? c.ochre : c.sage,
                         onTap: () async {
@@ -478,39 +484,21 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                     runSpacing: 6,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Container(
+                      KakeiboOptionPill<int>(
+                        pillKey: const ValueKey('spt_tax_year_pill'),
+                        selectedValue: activeTaxYear,
+                        sheetTitle: 'Coretax SPT Tax Year',
+                        sheetSubtitle: 'Time-travels balances strictly to 31 Dec',
                         height: 30,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        decoration: BoxDecoration(
-                          color: c.elevated,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: c.border),
-                        ),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<int>(
-                            value: activeTaxYear,
-                            isDense: true,
-                            style: NaivesTheme.tabular(
-                              ctx,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: c.ink,
+                        options: [
+                          for (final y in yearOptions)
+                            KakeiboOptionItem<int>(
+                              value: y,
+                              label: 'Tax Year $y',
                             ),
-                            items: yearOptions
-                                .map(
-                                  (y) => DropdownMenuItem(
-                                    value: y,
-                                    child: Text('Tax Year $y'),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (y) {
-                              if (y != null) {
-                                setState(() => _sptTaxYearOverride = y);
-                              }
-                            },
-                          ),
-                        ),
+                        ],
+                        onSelected: (y) =>
+                            setState(() => _sptTaxYearOverride = y),
                       ),
                       GestureDetector(
                         onTap: () => _showSptFxDialog(ctx, effectiveFx),
@@ -932,7 +920,15 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 1. HyperOS 3.1 Notification & Battery Health Card (M3)
+        const _VaultSectionHeader('HOUSEHOLD & SYNC'),
+        HouseholdSyncCard(
+          store: st,
+          onToast: widget.onToast,
+        ),
+        const SizedBox(height: 16),
+
+        const _VaultSectionHeader('DEVICE & AUTOMATION'),
+        // Device & Notifications Health Card
         NaivesSemanticCard(
           stripColor: c.sage,
           child: Column(
@@ -957,8 +953,8 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                         const SizedBox(height: 2),
                         Text(
                           kIsWeb
-                              ? 'Browser local-first Drift SQLite (Wasm) + instant cloud sync on focus.'
-                              : '4 WIB Channels: CC Due (H-5/H-2/H-0), Sunday 19:30, 1st Close, Pace/Flip.',
+                              ? 'Local-first Drift SQLite (Wasm) + instant cloud sync on focus.'
+                              : '4 WIB reminders: CC Due, Sunday review, 1st Close, and Pace alerts.',
                           style: TextStyle(fontSize: 10.5, color: c.ink2),
                         ),
                       ],
@@ -1045,7 +1041,7 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 12),
 
-        // 2. Milestone 4 Feature-Flagged Opt-In Modules (Auto-Capture & Household Sync)
+        // Bank Auto-Capture & Alerts (preserves Android 16 2-step guide & status pill)
         NaivesSemanticCard(
           stripColor: c.indigo,
           child: Column(
@@ -1055,7 +1051,7 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                 children: [
                   Expanded(
                     child: Text(
-                      'Optional Automation (Feature-Flagged)',
+                      'Bank Auto-Capture & Alerts',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1151,7 +1147,7 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
               ),
               if (st.settings.autoCaptureEnabled)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.only(bottom: 4),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -1245,41 +1241,13 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: Text(
-                  'Legacy E2E Bundle Export Flag',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: c.ink,
-                  ),
-                ),
-                subtitle: Text(
-                  'Optional offline AES-256-GCM JSON export flag (separate from Supabase Cloud Sync below).',
-                  style: TextStyle(fontSize: 10.5, color: c.ink2),
-                ),
-                value: st.settings.householdSyncEnabled,
-                onChanged: (v) async {
-                  await st.updateSettings(
-                    st.settings.copyWith(householdSyncEnabled: v),
-                  );
-                },
-              ),
             ],
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
 
-        // 2b. Supabase Household v4.5 Cloud Sync
-        HouseholdSyncCard(
-          store: st,
-          onToast: widget.onToast,
-        ),
-        const SizedBox(height: 12),
-
-        // 3. Security, BYOK Keystore & Encrypted Backup
+        const _VaultSectionHeader('BOOKS, BACKUP & APPEARANCE'),
+        // Security, BYOK Keystore & Encrypted Backup
         NaivesSemanticCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1417,110 +1385,38 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                   onTap: st.togglePrivacy,
                 ),
               ),
+              const SizedBox(height: 4),
+              Divider(color: c.border, height: 1),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  'Legacy E2E Bundle Export',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: c.ink,
+                  ),
+                ),
+                subtitle: Text(
+                  'Offline AES-256-GCM JSON export flag (separate from Supabase sync).',
+                  style: TextStyle(fontSize: 10.5, color: c.ink2),
+                ),
+                value: st.settings.householdSyncEnabled,
+                onChanged: (v) async {
+                  await st.updateSettings(
+                    st.settings.copyWith(householdSyncEnabled: v),
+                  );
+                },
+              ),
             ],
           ),
         ),
         const SizedBox(height: 12),
         _buildMascotSub(context),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
 
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: () async {
-                  final hasCloud = st.householdSession?.hasHousehold == true;
-                  final choice = await showDialog<String>(
-                    context: context,
-                    builder: (dCtx) => AlertDialog(
-                      title: const Text('Start Fresh from Zero?'),
-                      content: Text(
-                        hasCloud
-                            ? 'Choose whether to clear only this device or wipe ALL dummy/test data from the shared ${HouseholdIdentity.defaultHouseholdName} cloud database too (bumps ledger epoch so partner devices auto-clear).'
-                            : 'Clears all local transactions, cicilan, holdings, and resets all opening balances to Rp 0.',
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.of(dCtx).pop(),
-                          child: const Text('Cancel'),
-                        ),
-                        OutlinedButton(
-                          onPressed: () => Navigator.of(dCtx).pop('local'),
-                          child: const Text('Local Only'),
-                        ),
-                        if (hasCloud)
-                          ElevatedButton(
-                            onPressed: () => Navigator.of(dCtx).pop('cloud'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: c.vermilion,
-                              foregroundColor: Colors.white,
-                            ),
-                            child: const Text('Local + Cloud'),
-                          ),
-                      ],
-                    ),
-                  );
-                  if (choice == 'local') {
-                    await st.resetBooks(includeDemoData: false);
-                    widget.onToast(
-                      'Started fresh local books (Rp 0 opening balances)',
-                    );
-                  } else if (choice == 'cloud') {
-                    try {
-                      await st.resetBooks(
-                        includeDemoData: false,
-                        resetCloudHousehold: true,
-                      );
-                      widget.onToast(
-                        'Cleared local + cloud household cleanly (epoch #${st.ledgerEpoch})',
-                      );
-                    } catch (e) {
-                      widget.onToast('Cloud reset failed: $e');
-                    }
-                  }
-                },
-                child: const Text('Start Fresh Books'),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: OutlinedButton(
-                onPressed: () async {
-                  final confirm = await showDialog<bool>(
-                    context: context,
-                    builder: (dCtx) => AlertDialog(
-                      title: const Text('Load Dummy Demo Data?'),
-                      content: const Text(
-                        'Replaces local books with sample Indonesian demo transactions. Do NOT use on your live household books.',
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.of(dCtx).pop(false),
-                          child: const Text('Cancel'),
-                        ),
-                        ElevatedButton(
-                          onPressed: () => Navigator.of(dCtx).pop(true),
-                          child: const Text('Load Demo'),
-                        ),
-                      ],
-                    ),
-                  );
-                  if (confirm == true) {
-                    await st.resetBooks(includeDemoData: true);
-                    widget.onToast('Loaded local sample demo data');
-                  }
-                },
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: c.vermilion,
-                  backgroundColor: c.vermilionBg,
-                  side: BorderSide(color: c.vermilion),
-                ),
-                child: const Text('Load Demo Data'),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
+        const _VaultSectionHeader('DIAGNOSTICS & DANGER ZONE'),
         Builder(
           builder: (ctx) {
             final insets = readWebSafeAreaInsets();
@@ -1547,7 +1443,7 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Version: v6.0.1+601 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
+                    'Version: v6.1.0+610 • Schema: v${st.cloudSchemaVersion > 0 ? st.cloudSchemaVersion : 'local'}',
                     style: NaivesTypography.money(
                       ctx,
                       fontSize: 10.5,
@@ -1568,6 +1464,193 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
               ),
             );
           },
+        ),
+        const SizedBox(height: 12),
+
+        // Protected Collapsible Danger Zone
+        NaivesSemanticCard(
+          stripColor: c.vermilion,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              InkWell(
+                key: const ValueKey('vault_danger_zone_toggle'),
+                borderRadius: BorderRadius.circular(10),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _dangerZoneExpanded = !_dangerZoneExpanded);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        size: 19,
+                        color: c.vermilion,
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Danger Zone',
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: c.vermilion,
+                              ),
+                            ),
+                            Text(
+                              'Reset books or load sample data',
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 10.5,
+                                color: c.ink2,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        _dangerZoneExpanded
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        color: c.ink2,
+                        size: 20,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_dangerZoneExpanded)
+                Container(
+                  key: const ValueKey('vault_danger_zone_content'),
+                  margin: const EdgeInsets.only(top: 10),
+                  padding: const EdgeInsets.only(top: 10),
+                  decoration: BoxDecoration(
+                    border: Border(top: BorderSide(color: c.border)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () async {
+                            final hasCloud =
+                                st.householdSession?.hasHousehold == true;
+                            final choice = await showKakeiboModalSheet<String>(
+                              context: context,
+                              title: 'Start Fresh from Zero?',
+                              subtitle: hasCloud
+                                  ? 'Choose whether to clear only this device or wipe ALL dummy/test data from the shared ${HouseholdIdentity.defaultHouseholdName} cloud database too (bumps ledger epoch so partner devices auto-clear).'
+                                  : 'Clears all local transactions, cicilan, holdings, and resets all opening balances to Rp 0.',
+                              isDanger: true,
+                              builder: (dCtx) => Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (hasCloud) ...[
+                                    ElevatedButton(
+                                      onPressed: () =>
+                                          Navigator.of(dCtx).pop('cloud'),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: c.vermilion,
+                                        foregroundColor: Colors.white,
+                                      ),
+                                      child: const Text('Local + Cloud'),
+                                    ),
+                                    const SizedBox(height: 8),
+                                  ],
+                                  OutlinedButton(
+                                    onPressed: () =>
+                                        Navigator.of(dCtx).pop('local'),
+                                    child: const Text('Local Only'),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  TextButton(
+                                    onPressed: () => Navigator.of(dCtx).pop(),
+                                    child: const Text('Cancel'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (choice == 'local') {
+                              await st.resetBooks(includeDemoData: false);
+                              widget.onToast(
+                                'Started fresh local books (Rp 0 opening balances)',
+                              );
+                            } else if (choice == 'cloud') {
+                              try {
+                                await st.resetBooks(
+                                  includeDemoData: false,
+                                  resetCloudHousehold: true,
+                                );
+                                widget.onToast(
+                                  'Cleared local + cloud household cleanly (epoch #${st.ledgerEpoch})',
+                                );
+                              } catch (e) {
+                                widget.onToast('Cloud reset failed: $e');
+                              }
+                            }
+                          },
+                          child: const Text('Start Fresh Books'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () async {
+                            final confirm = await showKakeiboModalSheet<bool>(
+                              context: context,
+                              title: 'Load Dummy Demo Data?',
+                              subtitle:
+                                  'Replaces local books with sample Indonesian demo transactions. Do NOT use on your live household books.',
+                              isDanger: true,
+                              builder: (dCtx) => Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed: () =>
+                                          Navigator.of(dCtx).pop(false),
+                                      child: const Text('Cancel'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: ElevatedButton(
+                                      onPressed: () =>
+                                          Navigator.of(dCtx).pop(true),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: c.vermilion,
+                                        foregroundColor: Colors.white,
+                                      ),
+                                      child: const Text('Load Demo'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (confirm == true) {
+                              await st.resetBooks(includeDemoData: true);
+                              widget.onToast('Loaded local sample demo data');
+                            }
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: c.vermilion,
+                            backgroundColor: c.vermilionBg,
+                            side: BorderSide(color: c.vermilion),
+                          ),
+                          child: const Text('Load Demo Data'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         ),
       ],
     );
@@ -1775,12 +1858,16 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
     final fxCtrl = TextEditingController(
       text: IdrFormatters.formatInt(currentFx),
     );
-    try {
-      final result = await showDialog<int?>(
-        context: context,
-        builder: (dCtx) => AlertDialog(
-          title: const Text('31 Dec Kurs Tengah BI (USD/IDR)'),
-          content: TextField(
+    final result = await showKakeiboModalSheet<int?>(
+      context: context,
+      title: '31 Dec Kurs Tengah BI (USD/IDR)',
+      subtitle: 'Override year-end exchange rate for SPT valuation',
+      onDispose: fxCtrl.dispose,
+      builder: (dCtx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
             controller: fxCtrl,
             keyboardType: TextInputType.number,
             decoration: const InputDecoration(
@@ -1788,70 +1875,86 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
               hintText: 'e.g. 16.200',
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dCtx).pop(-1),
-              child: const Text('Use Live FX'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(dCtx).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                final v = IdrFormatters.readFormattedInt(fxCtrl.text);
-                Navigator.of(dCtx).pop(v > 0 ? v : null);
-              },
-              child: const Text('Apply'),
-            ),
-          ],
-        ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(dCtx).pop(),
+                  child: const Text('Cancel'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: () {
+                    final v = IdrFormatters.readFormattedInt(fxCtrl.text);
+                    Navigator.of(dCtx).pop(v > 0 ? v : null);
+                  },
+                  child: const Text('Apply'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(-1),
+            child: const Text('Use Live FX'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || result == null) return;
+    if (result == -1) {
+      setState(() => _sptFxOverride = null);
+      widget.onToast('Reset SPT FX rate to live USD/IDR');
+    } else {
+      setState(() => _sptFxOverride = result);
+      widget.onToast(
+        'Set 31 Dec SPT FX override: ${IdrFormatters.formatRp(result)}',
       );
-      if (!mounted || result == null) return;
-      if (result == -1) {
-        setState(() => _sptFxOverride = null);
-        widget.onToast('Reset SPT FX rate to live USD/IDR');
-      } else {
-        setState(() => _sptFxOverride = result);
-        widget.onToast(
-          'Set 31 Dec SPT FX override: ${IdrFormatters.formatRp(result)}',
-        );
-      }
-    } finally {
-      fxCtrl.dispose();
     }
   }
 
   Future<void> _showBackupDialog(BuildContext context) async {
     final passCtrl = TextEditingController();
-    String? pass;
-    try {
-      pass = await showDialog<String>(
-        context: context,
-        builder: (dCtx) => AlertDialog(
-          title: const Text('Encrypted .naives.enc Backup'),
-          content: TextField(
+    final pass = await showKakeiboModalSheet<String>(
+      context: context,
+      title: 'Encrypted .naives.enc Backup',
+      subtitle: 'AES-256-GCM envelope copied to clipboard',
+      onDispose: passCtrl.dispose,
+      builder: (dCtx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
             controller: passCtrl,
             obscureText: true,
             decoration: const InputDecoration(
               labelText: 'Backup Passphrase (>= 6 chars)',
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dCtx).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.of(dCtx).pop(passCtrl.text),
-              child: const Text('Encrypt & Copy'),
-            ),
-          ],
-        ),
-      );
-    } finally {
-      passCtrl.dispose();
-    }
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(dCtx).pop(),
+                  child: const Text('Cancel'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(dCtx).pop(passCtrl.text),
+                  child: const Text('Encrypt & Copy'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
     if (pass == null || pass.trim().length < 6) return;
     final enc = await widget.store.exportEncryptedBackup(pass);
     await Clipboard.setData(ClipboardData(text: enc));
@@ -1863,53 +1966,57 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
   Future<void> _showRestoreDialog(BuildContext context) async {
     final envCtrl = TextEditingController();
     final passCtrl = TextEditingController();
-    bool? ok;
-    String rawEnv = '';
-    String rawPass = '';
-    try {
-      ok = await showDialog<bool>(
-        context: context,
-        builder: (dCtx) => AlertDialog(
-          title: const Text('Restore .naives.enc Backup'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
+    final res = await showKakeiboModalSheet<({String env, String pass})>(
+      context: context,
+      title: 'Restore .naives.enc Backup',
+      subtitle: 'Decrypts locally and replaces current device books',
+      onDispose: () {
+        envCtrl.dispose();
+        passCtrl.dispose();
+      },
+      builder: (dCtx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: envCtrl,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'Paste Encrypted JSON Envelope',
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: passCtrl,
+            obscureText: true,
+            decoration: const InputDecoration(labelText: 'Passphrase'),
+          ),
+          const SizedBox(height: 14),
+          Row(
             children: [
-              TextField(
-                controller: envCtrl,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Paste Encrypted JSON Envelope',
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(dCtx).pop(),
+                  child: const Text('Cancel'),
                 ),
               ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: passCtrl,
-                obscureText: true,
-                decoration: const InputDecoration(labelText: 'Passphrase'),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(dCtx).pop(
+                    (env: envCtrl.text, pass: passCtrl.text),
+                  ),
+                  child: const Text('Decrypt & Restore'),
+                ),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dCtx).pop(false),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.of(dCtx).pop(true),
-              child: const Text('Decrypt & Restore'),
-            ),
-          ],
-        ),
-      );
-      rawEnv = envCtrl.text;
-      rawPass = passCtrl.text;
-    } finally {
-      envCtrl.dispose();
-      passCtrl.dispose();
-    }
-    if (ok != true) return;
+        ],
+      ),
+    );
+    if (res == null) return;
     try {
-      await widget.store.restoreEncryptedBackup(rawEnv, rawPass);
+      await widget.store.restoreEncryptedBackup(res.env, res.pass);
       widget.onToast('Restored books cleanly from encrypted backup!');
     } catch (e) {
       widget.onToast('Restore failed: $e');
@@ -1924,80 +2031,77 @@ class _ToolsTabState extends State<ToolsTab> with WidgetsBindingObserver {
     final modelCtrl = TextEditingController(text: st.settings.ocrModel);
     var provider = st.settings.ocrProvider;
 
-    try {
-      await showDialog<void>(
-        context: context,
-        builder: (dCtx) => StatefulBuilder(
-          builder: (dCtx, setState) => AlertDialog(
-            title: const Text('BYOK Vision OCR (OS Keystore)'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    initialValue: provider,
-                    decoration: const InputDecoration(labelText: 'Provider'),
-                    items: const [
-                      DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
-                      DropdownMenuItem(
-                        value: 'openrouter',
-                        child: Text('OpenRouter / OpenAI-Compatible'),
-                      ),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => provider = v);
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: modelCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Model ID',
-                      hintText: NaivesOcrService.defaultModel,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: keyCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'API Key (Stored in Keystore only)',
-                    ),
-                  ),
-                ],
+    await showKakeiboModalSheet<void>(
+      context: context,
+      title: 'BYOK Vision OCR (OS Keystore)',
+      subtitle: 'API key stays strictly inside your device keystore',
+      onDispose: () {
+        keyCtrl.dispose();
+        modelCtrl.dispose();
+      },
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            NaivesSegmentBar(
+              labels: const ['Google Gemini', 'OpenRouter'],
+              selectedIndex: provider == 'openrouter' ? 1 : 0,
+              onChanged: (idx) => setState(
+                () => provider = idx == 1 ? 'openrouter' : 'gemini',
               ),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dCtx).pop(),
-                child: const Text('Cancel'),
+            const SizedBox(height: 10),
+            TextField(
+              controller: modelCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Model ID',
+                hintText: NaivesOcrService.defaultModel,
               ),
-              ElevatedButton(
-                onPressed: () async {
-                  await st.security.saveOcrApiKey(keyCtrl.text);
-                  await st.updateSettings(st.settings.copyWith(
-                    ocrProvider: provider,
-                    ocrModel: modelCtrl.text.trim().isEmpty
-                        ? NaivesOcrService.defaultModel
-                        : modelCtrl.text.trim(),
-                    ocrBaseUrl: provider == 'gemini'
-                        ? 'https://generativelanguage.googleapis.com/v1beta'
-                        : 'https://openrouter.ai/api/v1',
-                  ));
-                  if (dCtx.mounted) Navigator.of(dCtx).pop();
-                  widget.onToast('Saved BYOK OCR settings to OS Keystore');
-                },
-                child: const Text('Save'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: keyCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'API Key (Stored in Keystore only)',
               ),
-            ],
-          ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.of(dCtx).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: () async {
+                      await st.security.saveOcrApiKey(keyCtrl.text);
+                      await st.updateSettings(st.settings.copyWith(
+                        ocrProvider: provider,
+                        ocrModel: modelCtrl.text.trim().isEmpty
+                            ? NaivesOcrService.defaultModel
+                            : modelCtrl.text.trim(),
+                        ocrBaseUrl: provider == 'gemini'
+                            ? 'https://generativelanguage.googleapis.com/v1beta'
+                            : 'https://openrouter.ai/api/v1',
+                      ));
+                      if (dCtx.mounted) Navigator.of(dCtx).pop();
+                      widget.onToast('Saved BYOK OCR settings to OS Keystore');
+                    },
+                    child: const Text('Save Key'),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
-      );
-    } finally {
-      keyCtrl.dispose();
-      modelCtrl.dispose();
-    }
+      ),
+    );
   }
 }
 
@@ -2096,6 +2200,7 @@ class _PrefRow extends StatelessWidget {
 
 class _ActionChip extends StatelessWidget {
   const _ActionChip({
+    super.key,
     required this.label,
     required this.onTap,
     this.accent,
@@ -2127,6 +2232,29 @@ class _ActionChip extends StatelessWidget {
             fontWeight: FontWeight.w700,
             color: accent ?? c.ink,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VaultSectionHeader extends StatelessWidget {
+  const _VaultSectionHeader(this.title);
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NaivesColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 0, 2, 7),
+      child: Text(
+        title,
+        style: NaivesTypography.uiText(
+          context,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1.0,
+          color: c.ink2,
         ),
       ),
     );

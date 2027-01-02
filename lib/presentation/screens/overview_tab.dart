@@ -61,35 +61,48 @@ class OverviewTab extends StatelessWidget {
           ? IdrFormatters.formatInt(store.settings.coreMonthlyBudgetIdr)
           : '',
     );
-    final updated = await showDialog<int>(
+    final updated = await showKakeiboModalSheet<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Core Monthly Budget Cap'),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: TextInputType.number,
-          inputFormatters: [IdrThousandsInputFormatter()],
-          decoration: const InputDecoration(
-            labelText: 'Monthly Cap (Rp)',
-            prefixText: 'Rp ',
+      title: 'Core Monthly Budget Cap',
+      subtitle: 'Drives Safe-to-Spend & Core Living Pace',
+      onDispose: ctrl.dispose,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: ctrl,
+            keyboardType: TextInputType.number,
+            inputFormatters: [IdrThousandsInputFormatter()],
+            decoration: const InputDecoration(
+              labelText: 'Monthly Cap (Rp)',
+              prefixText: 'Rp ',
+            ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              final v = IdrFormatters.readFormattedInt(ctrl.text);
-              Navigator.of(ctx).pop(v);
-            },
-            child: const Text('Save Cap'),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('Cancel'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: () {
+                    final v = IdrFormatters.readFormattedInt(ctrl.text);
+                    Navigator.of(ctx).pop(v);
+                  },
+                  child: const Text('Save Cap'),
+                ),
+              ),
+            ],
           ),
         ],
       ),
     );
-    ctrl.dispose();
     if (updated != null && updated > 0) {
       await store.setCoreMonthlyBudget(updated);
       onToast('Updated monthly budget cap to ${IdrFormatters.formatRp(updated)}');
@@ -148,6 +161,7 @@ class OverviewTab extends StatelessWidget {
           incomeIdr: m.incomeIdr,
           expenseIdr: m.expenseIdr,
           investedIdr: m.investedIdr,
+          periodYm: m.periodYm,
           isCurrent: m.isCurrent,
         ),
     ];
@@ -1425,7 +1439,11 @@ class OverviewTab extends StatelessWidget {
                   },
                 ),
                 const SizedBox(height: 10),
-                CashflowSixMonthBars(months: barMonths, masked: masked),
+                CashflowSixMonthBars(
+                  months: barMonths,
+                  masked: masked,
+                  onJumpToMonth: store.setSelectedYm,
+                ),
               ],
             ),
           ),
