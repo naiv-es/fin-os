@@ -137,8 +137,8 @@ void main() {
     expect(tester.takeException(), isNull);
     await _savePng(tester, boundaryKey, 'preview_04_cash_cards.png');
 
-    // 5. Portfolio (Market vs FX P&L)
-    await tester.tap(find.text('Portfolio'));
+    // 5. Wealth / Portfolio (Market vs FX P&L)
+    await tester.tap(find.text('Wealth'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     await _savePng(tester, boundaryKey, 'preview_05_portfolio.png');

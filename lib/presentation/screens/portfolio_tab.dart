@@ -25,10 +25,14 @@ class PortfolioTab extends StatefulWidget {
     super.key,
     required this.store,
     required this.onToast,
+    this.scrollController,
+    this.onRefresh,
   });
 
   final NaivesStore store;
   final ToastCallback onToast;
+  final ScrollController? scrollController;
+  final Future<void> Function()? onRefresh;
 
   @override
   State<PortfolioTab> createState() => _PortfolioTabState();
@@ -47,15 +51,14 @@ class _PortfolioTabState extends State<PortfolioTab> {
     final store = widget.store;
     final onToast = widget.onToast;
     final c = NaivesColors.of(context);
-    final comp = store.computed;
     final masked = store.settings.privacyMode;
     final sub = store.wealthSubIndex;
 
-    return NaivesTabStage(
-      key: ValueKey('wealth_${sub}_${store.activeLens.name}'),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
-        children: [
+    final scrollView = ListView(
+      controller: widget.scrollController,
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
+      children: [
           Row(
             children: [
               Expanded(
@@ -108,14 +111,6 @@ class _PortfolioTabState extends State<PortfolioTab> {
               ],
             ],
           ),
-          const SizedBox(height: 8),
-          HouseholdLensSwitcher(
-            activeLens: store.activeLens,
-            onChanged: store.setLens,
-            eliminatedSpouseTransferIdr: comp.eliminatedSpouseTransferIdr,
-            meLabel: store.identity.selfName,
-            partnerLabel: store.identity.partnerName,
-          ),
           if (store.isReadOnlyPartnerView) ...[
             const SizedBox(height: 8),
             PartnerReadOnlyBanner(
@@ -138,8 +133,18 @@ class _PortfolioTabState extends State<PortfolioTab> {
             _buildInvestmentsView(context, masked)
           else
             _buildFixedAssetsView(context, masked),
-        ],
-      ),
+      ],
+    );
+    return NaivesTabStage(
+      key: ValueKey('wealth_${sub}_${store.activeLens.name}'),
+      child: widget.onRefresh != null
+          ? RefreshIndicator(
+              color: c.sage,
+              backgroundColor: c.surface,
+              onRefresh: widget.onRefresh!,
+              child: scrollView,
+            )
+          : scrollView,
     );
   }
 

@@ -36,12 +36,18 @@ class OverviewTab extends StatelessWidget {
     required this.onToast,
     required this.onOpenQuickRecord,
     this.onOpenLoanPayment,
+    this.scrollController,
+    this.onRefresh,
+    this.onLaunchOcr,
   });
 
   final NaivesStore store;
   final ToastCallback onToast;
   final void Function({TxType presetType, String? targetCcId}) onOpenQuickRecord;
   final ValueChanged<String>? onOpenLoanPayment;
+  final ScrollController? scrollController;
+  final Future<void> Function()? onRefresh;
+  final VoidCallback? onLaunchOcr;
 
   Future<void> _showBudgetCapDialog(BuildContext context) async {
     if (store.isReadOnlyPartnerView) {
@@ -182,29 +188,21 @@ class OverviewTab extends StatelessWidget {
     final extraInvestableDebt =
         comp.unsecuredLongTermDebtIdr + comp.underwaterAssetDebtIdr;
 
-    return NaivesTabStage(
-      key: ValueKey('overview_${store.selectedYm}_${store.activeLens.name}'),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
-        children: [
-          const IosPwaInstallHint(),
-          HouseholdLensSwitcher(
-            activeLens: store.activeLens,
-            onChanged: store.setLens,
-            eliminatedSpouseTransferIdr: comp.eliminatedSpouseTransferIdr,
-            meLabel: store.identity.selfName,
-            partnerLabel: store.identity.partnerName,
+    final scrollView = ListView(
+      controller: scrollController,
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
+      children: [
+        const IosPwaInstallHint(),
+        if (store.isReadOnlyPartnerView) ...[
+          PartnerReadOnlyBanner(
+            partnerName: store.identity.partnerName,
+            selfName: store.identity.selfName,
+            onSwitchToMe: () => store.setLens(HouseholdLens.me),
+            onSwitchToHousehold: () => store.setLens(HouseholdLens.household),
           ),
-          if (store.isReadOnlyPartnerView) ...[
-            const SizedBox(height: 8),
-            PartnerReadOnlyBanner(
-              partnerName: store.identity.partnerName,
-              selfName: store.identity.selfName,
-              onSwitchToMe: () => store.setLens(HouseholdLens.me),
-              onSwitchToHousehold: () => store.setLens(HouseholdLens.household),
-            ),
-          ] else
-            const SizedBox(height: 12),
+          const SizedBox(height: 8),
+        ],
 
           // 1. Truthful Greeting & Grade Ribbon
           Padding(
@@ -569,9 +567,16 @@ class OverviewTab extends StatelessWidget {
               _QuickPill(
                 icon: Icons.document_scanner_outlined,
                 label: 'OCR',
+                muted: store.isReadOnlyPartnerView,
                 onTap: () {
-                  store.setTab(3);
-                  store.setToolsSub(1);
+                  if (store.isReadOnlyPartnerView) {
+                    onToast(store.partnerReadOnlyMessage);
+                  } else if (onLaunchOcr != null) {
+                    onLaunchOcr!();
+                  } else {
+                    store.setTab(3);
+                    store.setToolsSub(1);
+                  }
                 },
               ),
               const SizedBox(width: 6),
@@ -1320,7 +1325,17 @@ class OverviewTab extends StatelessWidget {
             ),
           ),
         ],
-      ),
+    );
+    return NaivesTabStage(
+      key: ValueKey('overview_${store.selectedYm}_${store.activeLens.name}'),
+      child: onRefresh != null
+          ? RefreshIndicator(
+              color: c.sage,
+              backgroundColor: c.surface,
+              onRefresh: onRefresh!,
+              child: scrollView,
+            )
+          : scrollView,
     );
   }
 }

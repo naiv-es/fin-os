@@ -28,6 +28,8 @@ class CashTab extends StatefulWidget {
     required this.store,
     required this.onToast,
     required this.onOpenQuickRecord,
+    this.scrollController,
+    this.onRefresh,
   });
 
   final NaivesStore store;
@@ -38,6 +40,8 @@ class CashTab extends StatefulWidget {
     String? targetCcId,
     String? targetLoanId,
   }) onOpenQuickRecord;
+  final ScrollController? scrollController;
+  final Future<void> Function()? onRefresh;
 
   @override
   State<CashTab> createState() => _CashTabState();
@@ -78,88 +82,80 @@ class _CashTabState extends State<CashTab> {
       (sum, l) => sum + (comp.loanPositions[l.id]?.remainingPrincipalIdr ?? 0),
     );
 
-    return NaivesTabStage(
-      key: ValueKey('cash_${store.cashSubIndex}_${store.activeLens.name}'),
-      child: CustomScrollView(
-        key: PageStorageKey('cash_scroll_${store.cashSubIndex}'),
-        scrollCacheExtent: const ScrollCacheExtent.pixels(600),
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(15, 13, 15, 12),
-            sliver: SliverToBoxAdapter(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
+    final scrollView = CustomScrollView(
+      controller: widget.scrollController,
+      physics: const AlwaysScrollableScrollPhysics(),
+      key: PageStorageKey('cash_scroll_${store.cashSubIndex}'),
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(15, 13, 15, 12),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Cashflow & Cards',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: NaivesTypography.display(
+                          context,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    if (!store.isReadOnlyPartnerView)
+                      TextButton(
+                        onPressed: () {
+                          if (store.cashSubIndex == 1) {
+                            showCicilanCrudSheet(
+                              context,
+                              store: store,
+                              onToast: onToast,
+                            );
+                          } else {
+                            showAccountCrudSheet(
+                              context,
+                              store: store,
+                              onToast: onToast,
+                            );
+                          }
+                        },
                         child: Text(
-                          'Cashflow & Cards',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: NaivesTypography.display(
-                            context,
-                            fontSize: 19,
+                          store.cashSubIndex == 1 ? '+ Cicilan' : '+ Account',
+                          style: TextStyle(
+                            fontSize: 12,
                             fontWeight: FontWeight.w700,
+                            color: c.sage,
                           ),
                         ),
                       ),
-                      if (!store.isReadOnlyPartnerView)
-                        TextButton(
-                          onPressed: () {
-                            if (store.cashSubIndex == 1) {
-                              showCicilanCrudSheet(
-                                context,
-                                store: store,
-                                onToast: onToast,
-                              );
-                            } else {
-                              showAccountCrudSheet(
-                                context,
-                                store: store,
-                                onToast: onToast,
-                              );
-                            }
-                          },
-                          child: Text(
-                            store.cashSubIndex == 1 ? '+ Cicilan' : '+ Account',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: c.sage,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                  ],
+                ),
+                if (store.isReadOnlyPartnerView) ...[
                   const SizedBox(height: 8),
-                  HouseholdLensSwitcher(
-                    activeLens: store.activeLens,
-                    onChanged: store.setLens,
-                    eliminatedSpouseTransferIdr: comp.eliminatedSpouseTransferIdr,
-                    meLabel: store.identity.selfName,
-                    partnerLabel: store.identity.partnerName,
+                  PartnerReadOnlyBanner(
+                    partnerName: store.identity.partnerName,
+                    selfName: store.identity.selfName,
+                    onSwitchToMe: () => store.setLens(HouseholdLens.me),
+                    onSwitchToHousehold: () =>
+                        store.setLens(HouseholdLens.household),
                   ),
-                  if (store.isReadOnlyPartnerView) ...[
-                    const SizedBox(height: 8),
-                    PartnerReadOnlyBanner(
-                      partnerName: store.identity.partnerName,
-                      selfName: store.identity.selfName,
-                      onSwitchToMe: () => store.setLens(HouseholdLens.me),
-                      onSwitchToHousehold: () =>
-                          store.setLens(HouseholdLens.household),
-                    ),
-                  ] else
-                    const SizedBox(height: 8),
-                  NaivesSegmentBar(
-                    labels: const ['Cash & Bills', 'Cicilan', 'Ledger'],
-                    selectedIndex: store.cashSubIndex,
-                    onChanged: store.setCashSub,
-                  ),
-                ],
-              ),
+                ] else
+                  const SizedBox(height: 8),
+                NaivesSegmentBar(
+                  labels: const ['Cash & Bills', 'Cicilan', 'Ledger'],
+                  selectedIndex: store.cashSubIndex,
+                  onChanged: store.setCashSub,
+                ),
+              ],
             ),
           ),
+        ),
 
           if (store.cashSubIndex == 2)
             ..._buildLedgerSlivers(
@@ -1393,7 +1389,17 @@ class _CashTabState extends State<CashTab> {
               ),
             ),
         ],
-      ),
+    );
+    return NaivesTabStage(
+      key: ValueKey('cash_${store.cashSubIndex}_${store.activeLens.name}'),
+      child: widget.onRefresh != null
+          ? RefreshIndicator(
+              color: c.sage,
+              backgroundColor: c.surface,
+              onRefresh: widget.onRefresh!,
+              child: scrollView,
+            )
+          : scrollView,
     );
   }
 
