@@ -50,10 +50,30 @@ class CashTab extends StatefulWidget {
 class _CashTabState extends State<CashTab> {
   bool _sourceExpanded = false;
   bool _archivedExpanded = false;
+  bool _ledgerFiltersExpanded = false;
+  late final TextEditingController _ledgerSearchCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ledgerSearchCtrl = TextEditingController(text: widget.store.ledgerSearch);
+  }
+
+  @override
+  void dispose() {
+    _ledgerSearchCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
+    if (_ledgerSearchCtrl.text != store.ledgerSearch) {
+      _ledgerSearchCtrl.value = TextEditingValue(
+        text: store.ledgerSearch,
+        selection: TextSelection.collapsed(offset: store.ledgerSearch.length),
+      );
+    }
     final onToast = widget.onToast;
     final onOpenQuickRecord = widget.onOpenQuickRecord;
     final c = NaivesColors.of(context);
@@ -162,6 +182,11 @@ class _CashTabState extends State<CashTab> {
               context,
               store: store,
               onToast: onToast,
+              searchController: _ledgerSearchCtrl,
+              filtersExpanded: _ledgerFiltersExpanded,
+              onToggleFilters: () => setState(
+                () => _ledgerFiltersExpanded = !_ledgerFiltersExpanded,
+              ),
               onEditTx: (tx) => store.canEditTransaction(tx)
                   ? onOpenQuickRecord(
                       presetType: tx.txType,
@@ -1590,6 +1615,9 @@ List<Widget> _buildLedgerSlivers(
   BuildContext context, {
   required NaivesStore store,
   required ToastCallback onToast,
+  required TextEditingController searchController,
+  required bool filtersExpanded,
+  required VoidCallback onToggleFilters,
   required ValueChanged<LedgerTransaction> onEditTx,
 }) {
   final c = NaivesColors.of(context);
@@ -1857,74 +1885,255 @@ List<Widget> _buildLedgerSlivers(
             ),
           ),
           const SizedBox(height: 8),
-          TextFormField(
-            initialValue: store.ledgerSearch,
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search_rounded, size: 18),
-              hintText: 'Search merchant, category, or source tag...',
-            ),
-            onChanged: store.setLedgerSearch,
-          ),
-          const SizedBox(height: 8),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: AccountDropdownField(
-                  accounts: visibleAccs,
-                  selectedId: activeFilterAcc,
-                  positions: store.computed.positions,
-                  masked: masked,
-                  label: 'Account',
-                  allowAllOption: true,
-                  height: 48,
-                  onSelected: store.setLedgerFilterAcc,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _LedgerTypePickerPill(
-                  selectedType: store.ledgerFilterType,
-                  onSelected: store.setLedgerFilterType,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 7),
-          PaymentSourceTagDropdownField(
-            tags: store.availablePaymentSourceTags,
-            selectedTag: store.ledgerFilterSourceTag,
-            allowAllOption: true,
-            label: 'Source Rail',
-            height: 44,
-            onSelected: (v) => store.setLedgerSourceTagFilter(v ?? 'all'),
-          ),
-          if (isHouseholdLens) ...[
-            const SizedBox(height: 7),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 4,
+          Builder(
+            builder: (context) {
+              final activeFilterCount = (activeFilterAcc != 'all' ? 1 : 0) +
+                  (store.ledgerFilterType != 'all' ? 1 : 0) +
+                  (store.ledgerFilterSourceTag != 'all' ? 1 : 0) +
+                  (activeAuthor != 'all' ? 1 : 0);
+              final filtersHighlighted =
+                  filtersExpanded || activeFilterCount > 0;
+              final activeLabels = <String>[
+                if (activeFilterAcc != 'all')
+                  allAccountsById[activeFilterAcc]?.name ?? activeFilterAcc,
+                if (store.ledgerFilterType != 'all') store.ledgerFilterType,
+                if (store.ledgerFilterSourceTag != 'all')
+                  '🏷 ${store.ledgerFilterSourceTag}',
+                if (activeAuthor != 'all') 'By $activeAuthor',
+              ];
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final opt in ['all', ...authorOptions])
-                    ChoiceChip(
-                      label: Text(
-                        opt == 'all' ? 'All Entries' : 'By $opt',
-                        style: const TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const ValueKey('ledger_search_field'),
+                          controller: searchController,
+                          textInputAction: TextInputAction.search,
+                          decoration: InputDecoration(
+                            isDense: true,
+                            prefixIcon:
+                                const Icon(Icons.search_rounded, size: 18),
+                            hintText: 'Search merchant, category, tag...',
+                            suffixIcon: store.ledgerSearch.isNotEmpty
+                                ? IconButton(
+                                    key: const ValueKey(
+                                      'ledger_search_clear_btn',
+                                    ),
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 17,
+                                    ),
+                                    tooltip: 'Clear search',
+                                    onPressed: () {
+                                      searchController.clear();
+                                      store.setLedgerSearch('');
+                                    },
+                                  )
+                                : null,
+                          ),
+                          onChanged: store.setLedgerSearch,
                         ),
                       ),
-                      selected: activeAuthor == opt,
-                      onSelected: (_) => store.setLedgerAuthorFilter(opt),
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      const SizedBox(width: 8),
+                      InkWell(
+                        key: const ValueKey('ledger_filters_toggle_btn'),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          onToggleFilters();
+                        },
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          height: 44,
+                          padding: const EdgeInsets.symmetric(horizontal: 11),
+                          decoration: BoxDecoration(
+                            color: filtersHighlighted ? c.indigoBg : c.surface,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color:
+                                  filtersHighlighted ? c.indigo : c.borderStrong,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.tune_rounded,
+                                size: 16,
+                                color: filtersHighlighted ? c.indigo : c.ink2,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                activeFilterCount > 0
+                                    ? 'Filters ($activeFilterCount)'
+                                    : 'Filters',
+                                style: NaivesTypography.uiText(
+                                  context,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: filtersHighlighted ? c.indigo : c.ink,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (!filtersExpanded && activeFilterCount > 0) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        for (final lbl in activeLabels)
+                          NaivesPill(
+                            text: lbl,
+                            color: c.indigo,
+                            background: c.indigoBg,
+                          ),
+                        InkWell(
+                          key: const ValueKey('ledger_filters_reset_btn'),
+                          onTap: () {
+                            searchController.clear();
+                            store.clearLedgerFilters();
+                          },
+                          borderRadius: BorderRadius.circular(999),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
+                            child: Text(
+                              'Reset',
+                              style: NaivesTypography.uiText(
+                                context,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: c.vermilion,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
+                  ],
+                  if (filtersExpanded) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      key: const ValueKey('ledger_filters_drawer'),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: c.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: c.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: AccountDropdownField(
+                                  accounts: visibleAccs,
+                                  selectedId: activeFilterAcc,
+                                  positions: store.computed.positions,
+                                  masked: masked,
+                                  label: 'Account',
+                                  allowAllOption: true,
+                                  height: 48,
+                                  onSelected: store.setLedgerFilterAcc,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: _LedgerTypePickerPill(
+                                  selectedType: store.ledgerFilterType,
+                                  onSelected: store.setLedgerFilterType,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 7),
+                          PaymentSourceTagDropdownField(
+                            tags: store.availablePaymentSourceTags,
+                            selectedTag: store.ledgerFilterSourceTag,
+                            allowAllOption: true,
+                            label: 'Source Rail',
+                            height: 44,
+                            onSelected: (v) =>
+                                store.setLedgerSourceTagFilter(v ?? 'all'),
+                          ),
+                          if (isHouseholdLens) ...[
+                            const SizedBox(height: 7),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  for (final opt in ['all', ...authorOptions])
+                                    ChoiceChip(
+                                      label: Text(
+                                        opt == 'all'
+                                            ? 'All Entries'
+                                            : 'By $opt',
+                                        style: const TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      selected: activeAuthor == opt,
+                                      onSelected: (_) =>
+                                          store.setLedgerAuthorFilter(opt),
+                                      visualDensity: VisualDensity.compact,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          if (activeFilterCount > 0 ||
+                              store.ledgerSearch.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton.icon(
+                                key: const ValueKey(
+                                  'ledger_filters_drawer_reset_btn',
+                                ),
+                                onPressed: () {
+                                  searchController.clear();
+                                  store.clearLedgerFilters();
+                                },
+                                icon: Icon(
+                                  Icons.filter_alt_off_outlined,
+                                  size: 16,
+                                  color: c.vermilion,
+                                ),
+                                label: Text(
+                                  'Reset all filters',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: c.vermilion,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
-              ),
-            ),
-          ],
+              );
+            },
+          ),
         ],
       ),
     ),
@@ -1963,6 +2172,18 @@ List<Widget> _buildLedgerSlivers(
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 11.5, color: c.ink2),
                 ),
+                if (!noExtraFilter) ...[
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    key: const ValueKey('ledger_empty_reset_btn'),
+                    onPressed: () {
+                      searchController.clear();
+                      store.clearLedgerFilters();
+                    },
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: const Text('Reset Filters'),
+                  ),
+                ],
               ],
             ),
           ),
